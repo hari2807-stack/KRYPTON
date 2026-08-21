@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import re
 from datetime import datetime, timezone
 from typing import Any
@@ -8,13 +9,14 @@ import httpx
 
 
 def _strip(text: str) -> str:
-    clean = re.sub(r"<[^>]+>", " ", text or "")
+    clean = html.unescape(text or "")
+    clean = re.sub(r"<[^>]+>", " ", clean)
     return re.sub(r"\s+", " ", clean).strip()
 
 
 def fetch_research(query: str, timeout: float = 12.0) -> dict[str, Any]:
     query = (query or "artificial intelligence").strip() or "artificial intelligence"
-    headers = {"User-Agent": "KRYPTON/2.0"}
+    headers = {"User-Agent": "KRYPTON/3.0"}
     items: list[dict[str, str]] = []
     errors: list[str] = []
     try:
@@ -25,7 +27,7 @@ def fetch_research(query: str, timeout: float = 12.0) -> dict[str, Any]:
             )
             hn.raise_for_status()
             for hit in hn.json().get("hits") or []:
-                title = hit.get("title") or ""
+                title = _strip(hit.get("title") or "")
                 url = hit.get("url") or f"https://news.ycombinator.com/item?id={hit.get('objectID')}"
                 if title:
                     created = hit.get("created_at") or datetime.fromtimestamp(hit.get("created_at_i") or 0, tz=timezone.utc).isoformat()
@@ -36,7 +38,7 @@ def fetch_research(query: str, timeout: float = 12.0) -> dict[str, Any]:
                             "source": "Hacker News",
                             "category": "research",
                             "published_at": created,
-                            "snippet": (hit.get("story_text") or "")[:280],
+                            "snippet": _strip(hit.get("story_text") or hit.get("comment_text") or "")[:280],
                         }
                     )
     except Exception as exc:
@@ -63,12 +65,12 @@ def fetch_research(query: str, timeout: float = 12.0) -> dict[str, Any]:
                 for index, title in enumerate(titles):
                     items.append(
                         {
-                            "title": title,
+                            "title": _strip(title),
                             "url": urls[index] if index < len(urls) else "",
                             "source": "Wikipedia",
                             "category": "reference",
                             "published_at": datetime.now(timezone.utc).isoformat(),
-                            "snippet": snippets[index] if index < len(snippets) else "",
+                            "snippet": _strip(snippets[index] if index < len(snippets) else "")[:280],
                         }
                     )
         except Exception as exc:

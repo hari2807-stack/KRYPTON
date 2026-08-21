@@ -84,3 +84,10 @@ def test_empty_terminal_rejected(tmp_path: Path) -> None:
     assert empty.status_code == 400
     missing = client.post("/api/workspace/terminal", json={})
     assert missing.status_code == 400
+
+
+def test_news_html_is_stripped() -> None:
+    from backend.news import _strip
+
+    assert _strip('<a href="https://example.com">Hello</a> world') == "Hello world"
+    assert "<" not in _strip("A <b>bold</b> &amp; ready")

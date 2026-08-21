@@ -85,6 +85,18 @@ function escapeHtml(value) {
     .replaceAll('"', "&quot;");
 }
 
+function plainText(value) {
+  return String(value || "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&#x2F;/gi, "/")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function setView(name, fromHash) {
   if (!TITLES[name]) name = "command";
   state.view = name;
@@ -638,7 +650,7 @@ async function renderPulse(query = "artificial intelligence") {
             <article class="news-item" data-index="${index}">
               <a href="${escapeHtml(item.url)}" target="_blank" rel="noreferrer">${escapeHtml(item.title)}</a>
               <div class="muted">${escapeHtml(item.source)} · ${escapeHtml(item.category || "live")} · ${escapeHtml((item.published_at || "").replace("T", " ").slice(0, 16))}</div>
-              <p class="muted">${escapeHtml(item.snippet || "No preview.")}</p>
+              <p class="muted">${escapeHtml(plainText(item.snippet) || "No preview.")}</p>
             </article>`).join("") || '<p class="muted">No live results. The feed is empty or unreachable.</p>'}
         </div>
         <aside id="pulse-preview" class="panel">
@@ -652,7 +664,7 @@ async function renderPulse(query = "artificial intelligence") {
       preview.innerHTML = `<h2>Preview</h2>
         <p><a href="${escapeHtml(item.url)}" target="_blank" rel="noreferrer">${escapeHtml(item.title)}</a></p>
         <p class="muted">Source: ${escapeHtml(item.source)} · ${escapeHtml(item.category || "live")} · ${escapeHtml(item.published_at || "")}</p>
-        <p class="muted">${escapeHtml(item.snippet || "No preview text from the source.")}</p>`;
+        <p class="muted">${escapeHtml(plainText(item.snippet) || "No preview text from the source.")}</p>`;
     };
     if (items[0]) show(items[0]);
     root.querySelectorAll(".news-item").forEach((card) => {
