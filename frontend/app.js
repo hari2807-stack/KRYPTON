@@ -4,6 +4,7 @@ const SUGGESTIONS = [
   "what is my project",
   "what time is it",
   "plan a launch checklist",
+  "search for FastAPI",
 ];
 
 const state = {
@@ -16,21 +17,28 @@ const sessionsEl = document.getElementById("sessions");
 const factsEl = document.getElementById("facts");
 const promptEl = document.getElementById("prompt");
 const sendEl = document.getElementById("send");
+const composerEl = document.getElementById("composer");
 const healthEl = document.getElementById("health-dot");
 const modeEl = document.getElementById("mode-label");
 const toolsEl = document.getElementById("tool-names");
 const titleEl = document.getElementById("session-title");
 const railEl = document.getElementById("rail");
 const backdropEl = document.getElementById("backdrop");
+const menuBtn = document.getElementById("menu-toggle");
+
+function setRailOpen(open) {
+  railEl.classList.toggle("open", open);
+  document.body.classList.toggle("rail-open", open);
+  backdropEl.hidden = !open;
+  menuBtn.setAttribute("aria-expanded", open ? "true" : "false");
+}
 
 function closeRail() {
-  railEl.classList.remove("open");
-  backdropEl.hidden = true;
+  setRailOpen(false);
 }
 
 function openRail() {
-  railEl.classList.add("open");
-  backdropEl.hidden = false;
+  setRailOpen(true);
 }
 
 function errorMessage(data, fallback) {
@@ -85,8 +93,8 @@ function addMessage(role, content, toolCalls, extraClass) {
     meta.className = "meta";
     toolCalls.forEach((tool) => {
       const pill = document.createElement("span");
-      pill.className = "tool-pill";
-      pill.textContent = tool.name || tool;
+      pill.className = "tool-pill" + (tool && tool.ok === false ? " bad" : "");
+      pill.textContent = (tool && tool.name) || tool;
       meta.appendChild(pill);
     });
     div.appendChild(meta);
@@ -94,6 +102,14 @@ function addMessage(role, content, toolCalls, extraClass) {
   logEl.appendChild(div);
   logEl.scrollTop = logEl.scrollHeight;
   return div;
+}
+
+function setSending(sending) {
+  state.sending = sending;
+  sendEl.disabled = sending;
+  promptEl.disabled = sending;
+  sendEl.textContent = sending ? "…" : "Send";
+  composerEl.setAttribute("aria-busy", sending ? "true" : "false");
 }
 
 async function loadHealth() {
@@ -116,66 +132,81 @@ async function loadHealth() {
 }
 
 async function loadSessions() {
-  const data = await api("/api/sessions");
-  sessionsEl.innerHTML = "";
-  if (!data.sessions.length) {
-    sessionsEl.innerHTML = '<div class="fact">No conversations yet.</div>';
-    return;
-  }
-  for (const session of data.sessions) {
-    const item = document.createElement("div");
-    item.className = "session-item" + (session.id === state.sessionId ? " active" : "");
-    item.setAttribute("role", "listitem");
-    const label = document.createElement("span");
-    label.textContent = session.title;
-    const remove = document.createElement("button");
-    remove.className = "danger tiny";
-    remove.type = "button";
-    remove.setAttribute("aria-label", `Delete ${session.title}`);
-    remove.textContent = "✕";
-    remove.onclick = async (event) => {
-      event.stopPropagation();
-      await api(`/api/sessions/${session.id}`, { method: "DELETE" });
-      if (state.sessionId === session.id) {
-        state.sessionId = null;
-        localStorage.removeItem("krypton.sessionId");
-        titleEl.textContent = "New session";
-        renderEmpty();
-      }
-      await loadSessions();
-    };
-    item.onclick = () => selectSession(session.id);
-    item.append(label, remove);
-    sessionsEl.appendChild(item);
+  try {
+    const data = await api("/api/sessions");
+    sessionsEl.innerHTML = "";
+    if (!data.sessions.length) {
+      sessionsEl.innerHTML = '<div class="fact">No conversations yet.</div>';
+      return;
+    }
+    for (const session of data.sessions) {
+      const item = document.createElement("div");
+      item.className = "session-item" + (session.id === state.sessionId ? " active" : "");
+      item.setAttribute("role", "listitem");
+      const label = document.createElement("span");
+      label.textContent = session.title;
+      const remove = document.createElement("button");
+      remove.className = "danger tiny";
+      remove.type = "button";
+      remove.setAttribute("aria-label", `Delete ${session.title}`);
+      remove.textContent = "✕";
+      remove.onclick = async (event) => {
+        event.stopPropagation();
+        try {
+          await api(`/api/sessions/${session.id}`, { method: "DELETE" });
+          if (state.sessionId === session.id) {
+            state.sessionId = null;
+            localStorage.removeItem("krypton.sessionId");
+            titleEl.textContent = "New session";
+            renderEmpty();
+          }
+          await loadSessions();
+        } catch (error) {
+          addMessage("assistant", `Error: ${error.message}`, [], "error");
+        }
+      };
+      item.onclick = () => selectSession(session.id);
+      item.append(label, remove);
+      sessionsEl.appendChild(item);
+    }
+  } catch (error) {
+    sessionsEl.innerHTML = `<div class="fact">Could not load sessions: ${error.message}</div>`;
   }
 }
 
 async function loadMemory() {
-  const data = await api("/api/memory");
-  factsEl.innerHTML = "";
-  if (!data.facts.length) {
-    factsEl.innerHTML = '<div class="fact">No stored facts yet.</div>';
-    return;
-  }
-  for (const fact of data.facts) {
-    const item = document.createElement("div");
-    item.className = "fact";
-    const text = document.createElement("span");
-    text.innerHTML = "";
-    const key = document.createElement("strong");
-    key.textContent = fact.key;
-    text.append(key, document.createTextNode(`: ${fact.value}`));
-    const remove = document.createElement("button");
-    remove.className = "danger tiny";
-    remove.type = "button";
-    remove.setAttribute("aria-label", `Forget ${fact.key}`);
-    remove.textContent = "✕";
-    remove.onclick = async () => {
-      await api(`/api/memory/${encodeURIComponent(fact.key)}`, { method: "DELETE" });
-      await loadMemory();
-    };
-    item.append(text, remove);
-    factsEl.appendChild(item);
+  try {
+    const data = await api("/api/memory");
+    factsEl.innerHTML = "";
+    if (!data.facts.length) {
+      factsEl.innerHTML = '<div class="fact">No stored facts yet.</div>';
+      return;
+    }
+    for (const fact of data.facts) {
+      const item = document.createElement("div");
+      item.className = "fact";
+      const text = document.createElement("span");
+      const key = document.createElement("strong");
+      key.textContent = fact.key;
+      text.append(key, document.createTextNode(`: ${fact.value}`));
+      const remove = document.createElement("button");
+      remove.className = "danger tiny";
+      remove.type = "button";
+      remove.setAttribute("aria-label", `Forget ${fact.key}`);
+      remove.textContent = "✕";
+      remove.onclick = async () => {
+        try {
+          await api(`/api/memory/${encodeURIComponent(fact.key)}`, { method: "DELETE" });
+          await loadMemory();
+        } catch (error) {
+          addMessage("assistant", `Error: ${error.message}`, [], "error");
+        }
+      };
+      item.append(text, remove);
+      factsEl.appendChild(item);
+    }
+  } catch (error) {
+    factsEl.innerHTML = `<div class="fact">Could not load memory: ${error.message}</div>`;
   }
 }
 
@@ -217,13 +248,22 @@ async function restoreSession() {
   }
 }
 
+async function startNewSession() {
+  state.sessionId = null;
+  localStorage.removeItem("krypton.sessionId");
+  titleEl.textContent = "New session";
+  renderEmpty();
+  await loadSessions();
+  closeRail();
+  promptEl.focus();
+}
+
 async function sendMessage(raw) {
   const message = (raw || "").trim();
   if (!message || state.sending) return;
-  state.sending = true;
-  sendEl.disabled = true;
+  setSending(true);
   promptEl.value = "";
-  addMessage("user", message);
+  const userBubble = addMessage("user", message);
   const pending = addMessage("assistant", "Thinking…", [], "pending");
   try {
     const data = await api("/api/chat", {
@@ -238,29 +278,26 @@ async function sendMessage(raw) {
     await loadSessions();
     await loadMemory();
   } catch (error) {
+    userBubble.remove();
     pending.remove();
-    addMessage("assistant", `Error: ${error.message}`);
+    promptEl.value = message;
+    addMessage("assistant", `Error: ${error.message}`, [], "error");
   } finally {
-    state.sending = false;
-    sendEl.disabled = false;
+    setSending(false);
     promptEl.focus();
   }
 }
 
-document.getElementById("new-session").onclick = () => {
-  state.sessionId = null;
-  localStorage.removeItem("krypton.sessionId");
-  titleEl.textContent = "New session";
-  renderEmpty();
-  closeRail();
-  promptEl.focus();
-};
-
+document.getElementById("new-session").onclick = startNewSession;
 document.getElementById("refresh-memory").onclick = loadMemory;
-document.getElementById("menu-toggle").onclick = openRail;
+menuBtn.onclick = openRail;
 backdropEl.onclick = closeRail;
 
-document.getElementById("composer").onsubmit = async (event) => {
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeRail();
+});
+
+composerEl.onsubmit = async (event) => {
   event.preventDefault();
   await sendMessage(promptEl.value);
 };
@@ -268,11 +305,16 @@ document.getElementById("composer").onsubmit = async (event) => {
 promptEl.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
-    document.getElementById("composer").requestSubmit();
+    composerEl.requestSubmit();
   }
 });
 
-loadHealth();
-restoreSession();
-loadSessions();
-loadMemory();
+async function boot() {
+  await loadHealth();
+  await restoreSession();
+  await loadSessions();
+  await loadMemory();
+}
+
+boot();
+setInterval(loadHealth, 20000);

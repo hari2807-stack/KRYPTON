@@ -132,11 +132,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         @app.get("/")
         def index() -> FileResponse:
-            return FileResponse(FRONTEND_DIR / "index.html")
+            return FileResponse(
+                FRONTEND_DIR / "index.html",
+                headers={"Cache-Control": "no-store"},
+            )
 
         @app.get("/favicon.svg")
         def favicon() -> FileResponse:
             return FileResponse(FRONTEND_DIR / "favicon.svg")
+
+        @app.get("/favicon.ico")
+        def favicon_ico() -> FileResponse:
+            return FileResponse(FRONTEND_DIR / "favicon.svg", media_type="image/svg+xml")
 
     return app
 

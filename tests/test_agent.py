@@ -59,6 +59,13 @@ def test_invalid_math_is_handled(tmp_path: Path) -> None:
     assert "error" in result["reply"].lower()
 
 
+def test_web_search_disabled_still_answers(tmp_path: Path) -> None:
+    agent = make_agent(tmp_path)
+    result = agent.run(None, "search for FastAPI")
+    assert any(call["name"] == "web_search" for call in result["tool_calls"])
+    assert "unavailable" in result["reply"].lower() or "disabled" in result["reply"].lower()
+
+
 def test_latest_messages_are_returned(tmp_path: Path) -> None:
     agent = make_agent(tmp_path)
     session_id = None

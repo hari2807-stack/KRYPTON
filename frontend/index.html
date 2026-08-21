@@ -6,10 +6,11 @@
     <meta name="description" content="KRYPTON local-first AI agent" />
     <title>KRYPTON</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="alternate icon" href="/favicon.ico" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="/assets/styles.css" />
+    <link rel="stylesheet" href="/assets/styles.css?v=1.0.1" />
   </head>
   <body>
     <div class="app">
@@ -35,7 +36,7 @@
       <main class="stage">
         <header class="top">
           <div class="title-block">
-            <button id="menu-toggle" class="icon-btn" type="button" aria-label="Open sessions">☰</button>
+            <button id="menu-toggle" class="icon-btn" type="button" aria-label="Open sessions" aria-expanded="false" aria-controls="rail">☰</button>
             <div>
               <strong id="session-title">New session</strong>
               <span id="health-dot" class="dot">connecting</span>
@@ -44,13 +45,13 @@
           <div id="tool-names" class="chips" aria-label="Available tools"></div>
         </header>
         <section id="log" class="log" aria-live="polite"></section>
-        <form id="composer" class="composer">
+        <form id="composer" class="composer" aria-busy="false">
           <label class="sr-only" for="prompt">Message</label>
           <textarea id="prompt" rows="2" placeholder="Ask KRYPTON to calculate, remember, plan, or search..."></textarea>
           <button id="send" type="submit">Send</button>
         </form>
       </main>
     </div>
-    <script src="/assets/app.js"></script>
+    <script src="/assets/app.js?v=1.0.1"></script>
   </body>
 </html>
