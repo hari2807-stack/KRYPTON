@@ -3,7 +3,11 @@
   const hud = document.getElementById("signal-hud");
   if (!canvas) return;
 
-  const gl = canvas.getContext("webgl", { antialias: false, alpha: false });
+  const gl = canvas.getContext("webgl", {
+    antialias: false,
+    alpha: false,
+    failIfMajorPerformanceCaveat: false,
+  });
   if (!gl) {
     hud.textContent = "WebGL is unavailable on this device.";
     return;
@@ -12,25 +16,19 @@
   const vs = `
     attribute vec3 aPos;
     attribute vec3 aCol;
-    attribute float aSize;
     uniform mat4 uMVP;
     varying vec3 vCol;
-    varying float vSize;
     void main() {
       gl_Position = uMVP * vec4(aPos, 1.0);
-      gl_PointSize = aSize;
+      gl_PointSize = 9.0;
       vCol = aCol;
-      vSize = aSize;
     }
   `;
   const fs = `
     precision mediump float;
     varying vec3 vCol;
     void main() {
-      vec2 p = gl_PointCoord * 2.0 - 1.0;
-      float d = dot(p, p);
-      if (d > 1.0) discard;
-      gl_FragColor = vec4(vCol, 1.0 - d * 0.42);
+      gl_FragColor = vec4(vCol, 1.0);
     }
   `;
 
@@ -38,6 +36,9 @@
     const shader = gl.createShader(type);
     gl.shaderSource(shader, src);
     gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      hud.textContent = "Signal shader failed: " + gl.getShaderInfoLog(shader);
+    }
     return shader;
   }
 
@@ -45,15 +46,16 @@
   gl.attachShader(program, compile(gl.VERTEX_SHADER, vs));
   gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fs));
   gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    hud.textContent = "Signal program failed: " + gl.getProgramInfoLog(program);
+  }
   gl.useProgram(program);
 
   const posLoc = gl.getAttribLocation(program, "aPos");
   const colLoc = gl.getAttribLocation(program, "aCol");
-  const sizeLoc = gl.getAttribLocation(program, "aSize");
   const mvpLoc = gl.getUniformLocation(program, "uMVP");
   const posBuf = gl.createBuffer();
   const colBuf = gl.createBuffer();
-  const sizeBuf = gl.createBuffer();
 
   let nodes = [];
   let particles = [];
@@ -179,56 +181,57 @@
 
   function draw() {
     pulse += 0.018 + activityLevel * 0.02;
+    if (canvas.width < 2 || canvas.height < 2) resize();
     gl.clearColor(0.027, 0.035, 0.045, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.enable(gl.BLEND);
+    gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
-    const positions = [];
-    const colors = [];
-    const sizes = [];
-
+    const linePos = [];
+    const lineCol = [];
     particles.forEach((p, i) => {
       const t = pulse * p.s * 40 + i;
-      positions.push(p.x + Math.sin(t) * 0.03, p.y + Math.cos(t * 0.7) * 0.02, p.z);
-      const glow = 0.22 + activityLevel * 0.35;
-      colors.push(0.25 + glow * 0.2, 0.45 + glow * 0.3, 0.55);
-      sizes.push(mobile ? 4 : 6);
+      const x = p.x + Math.sin(t) * 0.03;
+      const y = p.y + Math.cos(t * 0.7) * 0.02;
+      const glow = 0.35 + activityLevel * 0.4;
+      linePos.push(x, y, p.z, x + 0.02, y + 0.02, p.z);
+      lineCol.push(0.3 + glow * 0.2, 0.55 + glow * 0.25, 0.62, 0.3 + glow * 0.2, 0.55 + glow * 0.25, 0.62);
     });
-    const particleVerts = positions.length / 3;
-
     const wire = [
       [0.95, 0, 0], [-0.95, 0, 0], [0, 0.95, 0], [0, -0.95, 0], [0, 0, 0.95], [0, 0, -0.95],
     ];
     const edges = [[0, 2], [0, 3], [0, 4], [0, 5], [1, 2], [1, 3], [1, 4], [1, 5], [2, 4], [2, 5], [3, 4], [3, 5]];
     edges.forEach(([a, b]) => {
-      positions.push(...wire[a], ...wire[b]);
-      colors.push(0.16, 0.48, 0.38, 0.16, 0.48, 0.38);
-      sizes.push(1, 1);
+      linePos.push(...wire[a], ...wire[b]);
+      lineCol.push(0.28, 0.78, 0.58, 0.28, 0.78, 0.58);
     });
-    const afterLines = positions.length / 3;
-    const lineCount = afterLines - particleVerts;
-
     nodes.forEach((node, index) => {
-      const beat = index === selected ? 1 + Math.sin(pulse * 2.4) * 0.18 : 1;
-      positions.push(node.x, node.y, node.z);
-      colors.push(node.c[0], node.c[1], node.c[2]);
-      sizes.push((node.size || 12) * beat * (0.85 + activityLevel * 0.4));
+      if (index === 0) return;
+      linePos.push(0, 0.08, 0, node.x, node.y, node.z);
+      lineCol.push(0.2, 0.55, 0.4, node.c[0], node.c[1], node.c[2]);
     });
 
-    gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(positions), gl.DYNAMIC_DRAW);
-    gl.vertexAttribPointer(posLoc, 3, gl.FLOAT, false, 0, 0);
-    gl.enableVertexAttribArray(posLoc);
-    gl.bindBuffer(gl.ARRAY_BUFFER, colBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(colors), gl.DYNAMIC_DRAW);
-    gl.vertexAttribPointer(colLoc, 3, gl.FLOAT, false, 0, 0);
-    gl.enableVertexAttribArray(colLoc);
-    gl.bindBuffer(gl.ARRAY_BUFFER, sizeBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(sizes), gl.DYNAMIC_DRAW);
-    gl.vertexAttribPointer(sizeLoc, 1, gl.FLOAT, false, 0, 0);
-    gl.enableVertexAttribArray(sizeLoc);
+    const triPos = [];
+    const triCol = [];
+    nodes.forEach((node, index) => {
+      const beat = index === selected ? 1 + Math.sin(pulse * 2.4) * 0.22 : 1;
+      const s = (0.045 + (node.size || 12) / 420) * beat;
+      const verts = [
+        [node.x, node.y + s, node.z],
+        [node.x + s, node.y, node.z],
+        [node.x, node.y - s, node.z],
+        [node.x, node.y + s, node.z],
+        [node.x - s, node.y, node.z],
+        [node.x, node.y - s, node.z],
+        [node.x, node.y, node.z + s],
+        [node.x + s, node.y, node.z],
+        [node.x, node.y, node.z - s],
+      ];
+      verts.forEach((v) => {
+        triPos.push(...v);
+        triCol.push(node.c[0], node.c[1], node.c[2]);
+      });
+    });
 
     const aspect = canvas.width / Math.max(canvas.height, 1);
     const mvp = mul(perspective(0.86, aspect, 0.1, 24), rotation());
@@ -236,9 +239,21 @@
     lastMvp = mvp;
     gl.uniformMatrix4fv(mvpLoc, false, mvp);
 
-    gl.drawArrays(gl.POINTS, 0, particleVerts);
-    gl.drawArrays(gl.LINES, particleVerts, lineCount);
-    gl.drawArrays(gl.POINTS, afterLines, nodes.length);
+    function bind(pos, col) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(pos), gl.DYNAMIC_DRAW);
+      gl.vertexAttribPointer(posLoc, 3, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(posLoc);
+      gl.bindBuffer(gl.ARRAY_BUFFER, colBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(col), gl.DYNAMIC_DRAW);
+      gl.vertexAttribPointer(colLoc, 3, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(colLoc);
+    }
+
+    bind(linePos, lineCol);
+    gl.drawArrays(gl.LINES, 0, linePos.length / 3);
+    bind(triPos, triCol);
+    gl.drawArrays(gl.TRIANGLES, 0, triPos.length / 3);
 
     if (!dragging && !document.body.classList.contains("reduce-motion")) {
       yaw += 0.0016 + activityLevel * 0.0012;

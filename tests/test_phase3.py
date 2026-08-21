@@ -81,4 +81,6 @@ def test_task_priority_and_settings_prefs(tmp_path: Path) -> None:
 def test_empty_terminal_rejected(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     empty = client.post("/api/workspace/terminal", json={"command": "   "})
-    assert empty.status_code in (400, 422)
+    assert empty.status_code == 400
+    missing = client.post("/api/workspace/terminal", json={})
+    assert missing.status_code == 400

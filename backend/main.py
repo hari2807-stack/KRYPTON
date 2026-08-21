@@ -67,7 +67,7 @@ class FileWriteRequest(BaseModel):
 
 
 class TerminalRequest(BaseModel):
-    command: str = Field(min_length=1, max_length=400)
+    command: str = Field(default="", max_length=400)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -82,6 +82,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def no_store_frontend(request, call_next):
+        response = await call_next(request)
+        path = request.url.path
+        if path == "/" or path.startswith("/assets"):
+            response.headers["Cache-Control"] = "no-store, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+        return response
     app.state.settings = settings
     app.state.ctx = ctx
     app.state.agent = agent
@@ -342,7 +351,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         def index() -> FileResponse:
             return FileResponse(
                 FRONTEND_DIR / "index.html",
-                headers={"Cache-Control": "no-store"},
+                headers={"Cache-Control": "no-store, max-age=0", "Pragma": "no-cache"},
             )
 
         @app.get("/favicon.svg")
