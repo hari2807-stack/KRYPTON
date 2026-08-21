@@ -1,0 +1,218 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class MemoryStore:
+    """SQLite-backed conversation history and long-term facts."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._init()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init(self) -> None:
+        with self._lock, self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS sessions (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS messages (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    meta TEXT,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(session_id) REFERENCES sessions(id)
+                );
+                CREATE TABLE IF NOT EXISTS facts (
+                    id TEXT PRIMARY KEY,
+                    key TEXT NOT NULL UNIQUE,
+                    value TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """
+            )
+            conn.commit()
+
+    def create_session(self, title: str = "New session") -> dict[str, Any]:
+        session_id = str(uuid.uuid4())
+        now = _utc_now()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                (session_id, title, now, now),
+            )
+            conn.commit()
+        return {"id": session_id, "title": title, "created_at": now, "updated_at": now}
+
+    def list_sessions(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, title, created_at, updated_at FROM sessions ORDER BY updated_at DESC"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_or_create_session(self, session_id: str | None) -> dict[str, Any]:
+        if not session_id:
+            return self.create_session()
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, title, created_at, updated_at FROM sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+        if row:
+            return dict(row)
+        return self.create_session()
+
+    def add_message(
+        self,
+        session_id: str,
+        role: str,
+        content: str,
+        meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        message_id = str(uuid.uuid4())
+        now = _utc_now()
+        payload = json.dumps(meta or {})
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO messages (id, session_id, role, content, meta, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (message_id, session_id, role, content, payload, now),
+            )
+            conn.execute(
+                "UPDATE sessions SET updated_at = ? WHERE id = ?",
+                (now, session_id),
+            )
+            if role == "user":
+                title = content.strip().splitlines()[0][:72] or "New session"
+                conn.execute(
+                    "UPDATE sessions SET title = ? WHERE id = ? AND (title = 'New session' OR title = '')",
+                    (title, session_id),
+                )
+            conn.commit()
+        return {
+            "id": message_id,
+            "session_id": session_id,
+            "role": role,
+            "content": content,
+            "meta": meta or {},
+            "created_at": now,
+        }
+
+    def get_messages(self, session_id: str, limit: int = 40) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, session_id, role, content, meta, created_at
+                FROM messages
+                WHERE session_id = ?
+                ORDER BY created_at ASC
+                LIMIT ?
+                """,
+                (session_id, limit),
+            ).fetchall()
+        messages = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["meta"] = json.loads(item["meta"] or "{}")
+            except json.JSONDecodeError:
+                item["meta"] = {}
+            messages.append(item)
+        return messages
+
+    def remember(self, key: str, value: str) -> dict[str, str]:
+        key = key.strip().lower()
+        value = value.strip()
+        now = _utc_now()
+        fact_id = str(uuid.uuid4())
+        with self._lock, self._connect() as conn:
+            existing = conn.execute("SELECT id FROM facts WHERE key = ?", (key,)).fetchone()
+            if existing:
+                conn.execute(
+                    "UPDATE facts SET value = ?, updated_at = ? WHERE key = ?",
+                    (value, now, key),
+                )
+                fact_id = existing["id"]
+            else:
+                conn.execute(
+                    "INSERT INTO facts (id, key, value, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                    (fact_id, key, value, now, now),
+                )
+            conn.commit()
+        return {"id": fact_id, "key": key, "value": value}
+
+    def recall(self, key: str) -> dict[str, str] | None:
+        key = key.strip().lower()
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, key, value, created_at, updated_at FROM facts WHERE key = ?",
+                (key,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def search_facts(self, query: str, limit: int = 8) -> list[dict[str, str]]:
+        query = query.strip().lower()
+        like = f"%{query}%"
+        with self._lock, self._connect() as conn:
+            if query:
+                rows = conn.execute(
+                    """
+                    SELECT id, key, value, created_at, updated_at
+                    FROM facts
+                    WHERE key LIKE ? OR value LIKE ?
+                    ORDER BY updated_at DESC
+                    LIMIT ?
+                    """,
+                    (like, like, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, key, value, created_at, updated_at
+                    FROM facts
+                    ORDER BY updated_at DESC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+        return [dict(row) for row in rows]
+
+    def delete_fact(self, key: str) -> bool:
+        key = key.strip().lower()
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute("DELETE FROM facts WHERE key = ?", (key,))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def clear_facts(self) -> int:
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute("DELETE FROM facts")
+            conn.commit()
+            return cursor.rowcount

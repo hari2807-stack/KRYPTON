@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>KRYPTON</title>
+    <link rel="stylesheet" href="/assets/styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <aside class="rail">
+        <div class="brand">
+          <div class="mark">Kr</div>
+          <div>
+            <h1>KRYPTON</h1>
+            <p id="mode-label">local-first agent</p>
+          </div>
+        </div>
+        <button id="new-session" class="ghost">New session</button>
+        <div id="sessions" class="sessions"></div>
+        <section class="memory-panel">
+          <div class="row">
+            <h2>Memory</h2>
+            <button id="refresh-memory" class="tiny">Refresh</button>
+          </div>
+          <div id="facts" class="facts"></div>
+        </section>
+      </aside>
+      <main class="stage">
+        <header class="top">
+          <div>
+            <strong id="session-title">New session</strong>
+            <span id="health-dot" class="dot">connecting</span>
+          </div>
+          <div id="tool-names" class="chips"></div>
+        </header>
+        <section id="log" class="log"></section>
+        <form id="composer" class="composer">
+          <textarea id="prompt" rows="2" placeholder="Ask KRYPTON to calculate, remember, plan, or search..."></textarea>
+          <button type="submit">Send</button>
+        </form>
+      </main>
+    </div>
+    <script src="/assets/app.js"></script>
+  </body>
+</html>
