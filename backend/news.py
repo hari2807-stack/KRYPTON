@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -27,12 +28,15 @@ def fetch_research(query: str, timeout: float = 12.0) -> dict[str, Any]:
                 title = hit.get("title") or ""
                 url = hit.get("url") or f"https://news.ycombinator.com/item?id={hit.get('objectID')}"
                 if title:
+                    created = hit.get("created_at") or datetime.fromtimestamp(hit.get("created_at_i") or 0, tz=timezone.utc).isoformat()
                     items.append(
                         {
                             "title": title,
                             "url": url,
                             "source": "Hacker News",
-                            "snippet": (hit.get("story_text") or "")[:240],
+                            "category": "research",
+                            "published_at": created,
+                            "snippet": (hit.get("story_text") or "")[:280],
                         }
                     )
     except Exception as exc:
@@ -62,6 +66,8 @@ def fetch_research(query: str, timeout: float = 12.0) -> dict[str, Any]:
                             "title": title,
                             "url": urls[index] if index < len(urls) else "",
                             "source": "Wikipedia",
+                            "category": "reference",
+                            "published_at": datetime.now(timezone.utc).isoformat(),
                             "snippet": snippets[index] if index < len(snippets) else "",
                         }
                     )

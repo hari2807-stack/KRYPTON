@@ -31,6 +31,34 @@ class SessionRequest(BaseModel):
 class RememberRequest(BaseModel):
     key: str = Field(min_length=1)
     value: str = Field(min_length=1)
+    category: str = "general"
+
+
+class MkdirRequest(BaseModel):
+    path: str = Field(min_length=1)
+
+
+class TaskCreateRequest(BaseModel):
+    title: str = Field(min_length=1)
+    notes: str = ""
+    priority: str = "normal"
+
+
+class TaskUpdateRequest(BaseModel):
+    status: str | None = None
+    notes: str | None = None
+    priority: str | None = None
+
+
+class SettingsUpdateRequest(BaseModel):
+    llm_api_key: str | None = None
+    llm_base_url: str | None = None
+    llm_model: str | None = None
+    search_enabled: bool | None = None
+    appearance: str | None = None
+    reduce_motion: bool | None = None
+    reveal_tool_details: bool | None = None
+    local_only: bool | None = None
 
 
 class FileWriteRequest(BaseModel):
@@ -40,23 +68,6 @@ class FileWriteRequest(BaseModel):
 
 class TerminalRequest(BaseModel):
     command: str = Field(min_length=1, max_length=400)
-
-
-class TaskCreateRequest(BaseModel):
-    title: str = Field(min_length=1)
-    notes: str = ""
-
-
-class TaskUpdateRequest(BaseModel):
-    status: str | None = None
-    notes: str | None = None
-
-
-class SettingsUpdateRequest(BaseModel):
-    llm_api_key: str | None = None
-    llm_base_url: str | None = None
-    llm_model: str | None = None
-    search_enabled: bool | None = None
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -86,6 +97,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "modules": [
                 "command",
                 "chat",
+                "workspace",
                 "code",
                 "signal",
                 "pulse",
@@ -112,16 +124,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         sessions = ctx.memory.list_sessions()
         tasks = ctx.memory.list_tasks()
         files = ctx.workspace.list_tree()
+        activity = ctx.memory.list_activity(limit=8)
+        open_tasks = [item for item in tasks if item["status"] == "open"]
         return {
             "version": __version__,
             "mode": "llm" if settings.llm_configured else "local",
             "model": settings.llm_model if settings.llm_configured else "krypton-local-reasoner",
             "search_enabled": settings.search_enabled,
+            "current_session": sessions[0] if sessions else None,
+            "active_task": open_tasks[0] if open_tasks else None,
+            "recent_activity": activity,
             "counts": {
                 "facts": len(facts),
                 "sessions": len(sessions),
                 "tasks": len(tasks),
-                "open_tasks": len([item for item in tasks if item["status"] == "open"]),
+                "open_tasks": len(open_tasks),
                 "files": len([item for item in files if item["kind"] == "file"]),
                 "tools": len(ctx.tools.list()),
             },
@@ -165,12 +182,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"deleted": session_id}
 
     @app.get("/api/memory")
-    def list_memory() -> dict[str, Any]:
-        return {"facts": ctx.memory.search_facts("", limit=100)}
+    def list_memory(q: str = "") -> dict[str, Any]:
+        return {"facts": ctx.memory.search_facts(q, limit=100)}
 
     @app.post("/api/memory")
     def add_memory(body: RememberRequest) -> dict[str, Any]:
-        return {"fact": ctx.memory.remember(body.key, body.value)}
+        return {"fact": ctx.memory.remember(body.key, body.value, body.category)}
 
     @app.delete("/api/memory/{key}")
     def delete_memory(key: str) -> dict[str, Any]:
@@ -185,13 +202,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/tasks")
     def create_task(body: TaskCreateRequest) -> dict[str, Any]:
-        return {"task": ctx.memory.add_task(body.title, body.notes)}
+        task = ctx.memory.add_task(body.title, body.notes, priority=body.priority)
+        ctx.memory.log_activity("task", f"Created {task['title']}", task["priority"], ok=True)
+        return {"task": task}
 
     @app.patch("/api/tasks/{task_id}")
     def patch_task(task_id: str, body: TaskUpdateRequest) -> dict[str, Any]:
-        task = ctx.memory.update_task(task_id, status=body.status, notes=body.notes)
+        task = ctx.memory.update_task(task_id, status=body.status, notes=body.notes, priority=body.priority)
         if not task:
             raise HTTPException(status_code=404, detail="Task not found")
+        ctx.memory.log_activity("task", f"Updated {task['title']}", task["status"], ok=True)
         return {"task": task}
 
     @app.delete("/api/tasks/{task_id}")
@@ -224,6 +244,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except WorkspaceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.post("/api/workspace/mkdir")
+    def workspace_mkdir(body: MkdirRequest) -> dict[str, Any]:
+        try:
+            created = ctx.workspace.mkdir(body.path)
+            ctx.memory.log_activity("workspace", f"Created folder {body.path}", ok=True)
+            return created
+        except WorkspaceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/api/workspace/file")
+    def workspace_delete(path: str = Query(min_length=1)) -> dict[str, Any]:
+        try:
+            deleted = ctx.workspace.delete_path(path)
+            ctx.memory.log_activity("workspace", f"Deleted {path}", ok=True)
+            return deleted
+        except WorkspaceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.post("/api/workspace/terminal")
     def workspace_terminal(body: TerminalRequest) -> dict[str, Any]:
         try:
@@ -239,6 +277,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/settings")
     def get_settings() -> dict[str, Any]:
+        saved = ctx.settings_file.load()
         key = settings.llm_api_key.strip()
         return {
             "llm_configured": settings.llm_configured,
@@ -247,6 +286,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "llm_base_url": settings.llm_base_url,
             "llm_model": settings.llm_model,
             "search_enabled": settings.search_enabled,
+            "appearance": saved.get("appearance", "command-dark"),
+            "reduce_motion": bool(saved.get("reduce_motion", False)),
+            "reveal_tool_details": bool(saved.get("reveal_tool_details", True)),
+            "local_only": bool(saved.get("local_only", True)),
             "provider": "openai-compatible" if settings.llm_configured else "krypton-local-reasoner",
         }
 
@@ -269,6 +312,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if body.search_enabled is not None:
             settings.search_enabled = body.search_enabled
             saved["search_enabled"] = body.search_enabled
+        if body.appearance is not None:
+            saved["appearance"] = body.appearance
+        if body.reduce_motion is not None:
+            saved["reduce_motion"] = body.reduce_motion
+        if body.reveal_tool_details is not None:
+            saved["reveal_tool_details"] = body.reveal_tool_details
+        if body.local_only is not None:
+            saved["local_only"] = body.local_only
         ctx.settings_file.save(saved)
         agent.llm = LLMClient(settings)
         ctx.memory.log_activity("settings", "Updated model configuration", ok=True)

@@ -71,6 +71,12 @@ class MemoryStore:
                 );
                 """
             )
+            fact_cols = {row[1] for row in conn.execute("PRAGMA table_info(facts)")}
+            if "category" not in fact_cols:
+                conn.execute("ALTER TABLE facts ADD COLUMN category TEXT NOT NULL DEFAULT 'general'")
+            task_cols = {row[1] for row in conn.execute("PRAGMA table_info(tasks)")}
+            if "priority" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'")
             conn.commit()
 
     def create_session(self, title: str = "New session", session_id: str | None = None) -> dict[str, Any]:
@@ -185,32 +191,33 @@ class MemoryStore:
             messages.append(item)
         return messages
 
-    def remember(self, key: str, value: str) -> dict[str, str]:
+    def remember(self, key: str, value: str, category: str = "general") -> dict[str, str]:
         key = key.strip().lower()
         value = value.strip()
+        category = (category or "general").strip().lower() or "general"
         now = _utc_now()
         fact_id = str(uuid.uuid4())
         with self._lock, self._connect() as conn:
             existing = conn.execute("SELECT id FROM facts WHERE key = ?", (key,)).fetchone()
             if existing:
                 conn.execute(
-                    "UPDATE facts SET value = ?, updated_at = ? WHERE key = ?",
-                    (value, now, key),
+                    "UPDATE facts SET value = ?, category = ?, updated_at = ? WHERE key = ?",
+                    (value, category, now, key),
                 )
                 fact_id = existing["id"]
             else:
                 conn.execute(
-                    "INSERT INTO facts (id, key, value, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-                    (fact_id, key, value, now, now),
+                    "INSERT INTO facts (id, key, value, category, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (fact_id, key, value, category, now, now),
                 )
             conn.commit()
-        return {"id": fact_id, "key": key, "value": value}
+        return {"id": fact_id, "key": key, "value": value, "category": category}
 
     def recall(self, key: str) -> dict[str, str] | None:
         key = key.strip().lower()
         with self._lock, self._connect() as conn:
             row = conn.execute(
-                "SELECT id, key, value, created_at, updated_at FROM facts WHERE key = ?",
+                "SELECT id, key, value, COALESCE(category, 'general') AS category, created_at, updated_at FROM facts WHERE key = ?",
                 (key,),
             ).fetchone()
         return dict(row) if row else None
@@ -222,18 +229,18 @@ class MemoryStore:
             if query:
                 rows = conn.execute(
                     """
-                    SELECT id, key, value, created_at, updated_at
+                    SELECT id, key, value, COALESCE(category, 'general') AS category, created_at, updated_at
                     FROM facts
-                    WHERE key LIKE ? OR value LIKE ?
+                    WHERE key LIKE ? OR value LIKE ? OR COALESCE(category, 'general') LIKE ?
                     ORDER BY updated_at DESC
                     LIMIT ?
                     """,
-                    (like, like, limit),
+                    (like, like, like, limit),
                 ).fetchall()
             else:
                 rows = conn.execute(
                     """
-                    SELECT id, key, value, created_at, updated_at
+                    SELECT id, key, value, COALESCE(category, 'general') AS category, created_at, updated_at
                     FROM facts
                     ORDER BY updated_at DESC
                     LIMIT ?
@@ -255,16 +262,17 @@ class MemoryStore:
             conn.commit()
             return cursor.rowcount
 
-    def add_task(self, title: str, notes: str = "", status: str = "open") -> dict[str, Any]:
+    def add_task(self, title: str, notes: str = "", status: str = "open", priority: str = "normal") -> dict[str, Any]:
         task_id = str(uuid.uuid4())
         now = _utc_now()
+        priority = (priority or "normal").strip().lower() or "normal"
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO tasks (id, title, status, notes, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO tasks (id, title, status, notes, priority, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (task_id, title.strip(), status, notes.strip(), now, now),
+                (task_id, title.strip(), status, notes.strip(), priority, now, now),
             )
             conn.commit()
         return {
@@ -272,6 +280,7 @@ class MemoryStore:
             "title": title.strip(),
             "status": status,
             "notes": notes.strip(),
+            "priority": priority,
             "created_at": now,
             "updated_at": now,
         }
@@ -279,14 +288,26 @@ class MemoryStore:
     def list_tasks(self) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
-                "SELECT id, title, status, notes, created_at, updated_at FROM tasks ORDER BY updated_at DESC"
+                """
+                SELECT id, title, status, notes, COALESCE(priority, 'normal') AS priority, created_at, updated_at
+                FROM tasks ORDER BY updated_at DESC
+                """
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def update_task(self, task_id: str, status: str | None = None, notes: str | None = None) -> dict[str, Any] | None:
+    def update_task(
+        self,
+        task_id: str,
+        status: str | None = None,
+        notes: str | None = None,
+        priority: str | None = None,
+    ) -> dict[str, Any] | None:
         with self._lock, self._connect() as conn:
             row = conn.execute(
-                "SELECT id, title, status, notes, created_at, updated_at FROM tasks WHERE id = ?",
+                """
+                SELECT id, title, status, notes, COALESCE(priority, 'normal') AS priority, created_at, updated_at
+                FROM tasks WHERE id = ?
+                """,
                 (task_id,),
             ).fetchone()
             if not row:
@@ -294,14 +315,16 @@ class MemoryStore:
             current = dict(row)
             next_status = status or current["status"]
             next_notes = current["notes"] if notes is None else notes
+            next_priority = priority or current.get("priority") or "normal"
             now = _utc_now()
             conn.execute(
-                "UPDATE tasks SET status = ?, notes = ?, updated_at = ? WHERE id = ?",
-                (next_status, next_notes, now, task_id),
+                "UPDATE tasks SET status = ?, notes = ?, priority = ?, updated_at = ? WHERE id = ?",
+                (next_status, next_notes, next_priority, now, task_id),
             )
             conn.commit()
             current["status"] = next_status
             current["notes"] = next_notes
+            current["priority"] = next_priority
             current["updated_at"] = now
             return current
 

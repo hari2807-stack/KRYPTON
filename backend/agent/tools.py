@@ -113,8 +113,8 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             "human": now.strftime("%A %d %B %Y %H:%M:%S UTC"),
         }
 
-    def remember(key: str, value: str) -> dict[str, Any]:
-        stored = ctx.memory.remember(key, value)
+    def remember(key: str, value: str, category: str = "general") -> dict[str, Any]:
+        stored = ctx.memory.remember(key, value, category)
         return {"status": "stored", **stored}
 
     def recall(key: str = "", query: str = "") -> dict[str, Any]:
@@ -219,6 +219,7 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
                 "properties": {
                     "key": {"type": "string"},
                     "value": {"type": "string"},
+                    "category": {"type": "string"},
                 },
                 "required": ["key", "value"],
             },

@@ -47,6 +47,10 @@ class Workspace:
                 'def hello() -> str:\n    return "KRYPTON"\n\n\nif __name__ == "__main__":\n    print(hello())\n',
                 encoding="utf-8",
             )
+        notes = self.root / "notes" / "inbox.md"
+        notes.parent.mkdir(parents=True, exist_ok=True)
+        if not notes.exists():
+            notes.write_text("# Inbox\n\nCapture notes for the KRYPTON workspace.\n", encoding="utf-8")
 
     def resolve(self, rel: str) -> Path:
         rel = (rel or "").strip().lstrip("/")
@@ -67,10 +71,13 @@ class Workspace:
             if path.name.startswith("."):
                 continue
             rel = str(path.relative_to(self.root)).replace(os.sep, "/")
+            parent = str(path.parent.relative_to(self.root)).replace(os.sep, "/") if path.parent != self.root else ""
             items.append(
                 {
                     "path": rel,
                     "name": path.name,
+                    "parent": parent,
+                    "depth": 0 if parent == "" else parent.count("/") + 1,
                     "kind": "dir" if path.is_dir() else "file",
                     "size": 0 if path.is_dir() else path.stat().st_size,
                 }
@@ -90,6 +97,23 @@ class Workspace:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
         return {"path": rel, "size": target.stat().st_size}
+
+    def mkdir(self, rel: str) -> dict[str, Any]:
+        target = self.resolve(rel)
+        target.mkdir(parents=True, exist_ok=True)
+        return {"path": rel, "kind": "dir"}
+
+    def delete_path(self, rel: str) -> dict[str, Any]:
+        target = self.resolve(rel)
+        if not target.exists():
+            raise WorkspaceError("Path not found")
+        if target.is_dir():
+            if any(target.iterdir()):
+                raise WorkspaceError("Directory is not empty")
+            target.rmdir()
+        else:
+            target.unlink()
+        return {"deleted": rel}
 
     def run(self, command: str, timeout: float = 8.0) -> dict[str, Any]:
         command = (command or "").strip()
