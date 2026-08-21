@@ -1,0 +1,14 @@
+{
+  "name": "krypton",
+  "version": "0.1.0",
+  "private": true,
+  "description": "KRYPTON development starter",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "test": "node --test test/server.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

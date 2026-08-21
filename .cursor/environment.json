@@ -1,0 +1,17 @@
+{
+  "name": "KRYPTON",
+  "install": "./scripts/install.sh",
+  "terminals": [
+    {
+      "name": "dev-server",
+      "command": "npm run dev",
+      "description": "KRYPTON web app and API on port 3000"
+    }
+  ],
+  "ports": [
+    {
+      "name": "web",
+      "port": 3000
+    }
+  ]
+}
