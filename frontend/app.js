@@ -31,6 +31,7 @@ function setRailOpen(open) {
   document.body.classList.toggle("rail-open", open);
   backdropEl.hidden = !open;
   menuBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  menuBtn.setAttribute("aria-label", open ? "Close sessions" : "Open sessions");
 }
 
 function closeRail() {
@@ -290,12 +291,17 @@ async function sendMessage(raw) {
 
 document.getElementById("new-session").onclick = startNewSession;
 document.getElementById("refresh-memory").onclick = loadMemory;
-menuBtn.onclick = openRail;
+document.getElementById("close-rail").onclick = closeRail;
+menuBtn.onclick = () => setRailOpen(!railEl.classList.contains("open"));
 backdropEl.onclick = closeRail;
 
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") closeRail();
-});
+document.addEventListener(
+  "keydown",
+  (event) => {
+    if (event.key === "Escape") closeRail();
+  },
+  true,
+);
 
 composerEl.onsubmit = async (event) => {
   event.preventDefault();

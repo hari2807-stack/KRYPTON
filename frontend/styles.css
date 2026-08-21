@@ -47,6 +47,8 @@ body.rail-open { overflow: hidden; }
 }
 
 .brand { display: flex; gap: 12px; align-items: center; }
+.brand > div:nth-child(2) { flex: 1; min-width: 0; }
+.close-rail { display: none; margin-left: auto; }
 .brand h1 { margin: 0; letter-spacing: 0.18em; font-size: 16px; }
 .brand p { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
 .mark {
@@ -197,7 +199,7 @@ textarea {
   .rail {
     position: fixed;
     inset: 0 auto 0 0;
-    width: min(var(--rail), 88vw);
+    width: min(var(--rail), 82vw);
     transform: translateX(-110%);
     transition: transform 0.2s ease;
   }

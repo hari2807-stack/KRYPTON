@@ -72,6 +72,7 @@ def test_missing_session_and_delete(tmp_path: Path) -> None:
 
     home = client.get("/")
     assert 'id="menu-toggle"' in home.text
+    assert 'id="close-rail"' in home.text
     icon = client.get("/favicon.svg")
     assert icon.status_code == 200
     ico = client.get("/favicon.ico")
