@@ -10,7 +10,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="/assets/styles.css?v=2.0.1" />
+    <link rel="stylesheet" href="/assets/styles.css?v=3.0.1" />
   </head>
   <body>
     <div class="os">
@@ -25,11 +25,12 @@
           <button id="close-rail" class="icon-btn close-rail" type="button" aria-label="Close sessions">✕</button>
         </div>
         <div class="nav-list" role="tablist">
-          <button class="nav-btn active" data-view="command" type="button">Command</button>
+          <button class="nav-btn active" data-view="command" type="button">Command Center</button>
           <button class="nav-btn" data-view="chat" type="button">Chat</button>
+          <button class="nav-btn" data-view="workspace" type="button">Workspace</button>
           <button class="nav-btn" data-view="code" type="button">Code</button>
-          <button class="nav-btn" data-view="signal" type="button">Signal</button>
-          <button class="nav-btn" data-view="pulse" type="button">Pulse</button>
+          <button class="nav-btn" data-view="signal" type="button">3D / Signal</button>
+          <button class="nav-btn" data-view="pulse" type="button">News / Pulse</button>
           <button class="nav-btn" data-view="memory" type="button">Memory</button>
           <button class="nav-btn" data-view="plans" type="button">Plans</button>
           <button class="nav-btn" data-view="systems" type="button">Systems</button>
@@ -44,7 +45,7 @@
         </section>
       </nav>
 
-      <div class="workspace">
+      <div class="shell">
         <header class="topbar">
           <div class="title-block">
             <button id="menu-toggle" class="icon-btn" type="button" aria-label="Open sessions" aria-expanded="false" aria-controls="rail">☰</button>
@@ -54,9 +55,10 @@
             </div>
           </div>
           <form id="omni" class="omni">
-            <input id="omni-input" type="text" placeholder="Dispatch to KRYPTON…" autocomplete="off" />
-            <button type="submit">Run</button>
+            <input id="omni-input" type="text" placeholder="Command KRYPTON…" autocomplete="off" />
+            <button type="submit">Dispatch</button>
           </form>
+          <button id="inspector-toggle" class="tiny ghost" type="button">Activity</button>
           <div id="clock" class="clock"></div>
         </header>
 
@@ -64,30 +66,39 @@
           <main class="stage">
             <section id="view-command" class="view active" data-view="command"></section>
             <section id="view-chat" class="view" data-view="chat">
-              <div id="tool-names" class="chips" aria-label="Available tools"></div>
+              <div class="console-meta">
+                <div id="tool-names" class="chips" aria-label="Available tools"></div>
+                <div id="chat-context" class="chat-context">No attachment</div>
+              </div>
               <section id="log" class="log" aria-live="polite"></section>
               <form id="composer" class="composer" aria-busy="false">
                 <label class="sr-only" for="prompt">Message</label>
-                <textarea id="prompt" rows="2" placeholder="Speak to the agent…"></textarea>
+                <textarea id="prompt" rows="2" placeholder="Message the KRYPTON console…"></textarea>
                 <button id="send" type="submit">Send</button>
               </form>
             </section>
+            <section id="view-workspace" class="view" data-view="workspace"></section>
             <section id="view-code" class="view" data-view="code"></section>
             <section id="view-signal" class="view" data-view="signal">
               <div class="signal-frame">
                 <canvas id="signal-canvas" aria-label="Interactive KRYPTON signal space"></canvas>
-                <div id="signal-hud" class="signal-hud">Drag to orbit. Nodes map live system state.</div>
+                <div id="signal-hud" class="signal-hud">Drag to orbit. Click a node to inspect.</div>
               </div>
             </section>
             <section id="view-pulse" class="view" data-view="pulse"></section>
             <section id="view-memory" class="view" data-view="memory">
               <div class="panel-head">
-                <h2>Long-term memory</h2>
+                <h2>Memory</h2>
                 <button id="refresh-memory" class="tiny" type="button">Refresh</button>
               </div>
-              <form id="memory-form" class="split-form">
+              <form id="memory-search" class="split-form">
+                <input id="memory-query" placeholder="Search memories" />
+                <button type="submit">Search</button>
+              </form>
+              <form id="memory-form" class="split-form triple">
                 <input id="memory-key" placeholder="key" />
                 <input id="memory-value" placeholder="value" />
+                <input id="memory-category" placeholder="category" value="general" />
                 <button type="submit">Store</button>
               </form>
               <div id="facts" class="facts"></div>
@@ -96,7 +107,7 @@
             <section id="view-systems" class="view" data-view="systems"></section>
             <section id="view-settings" class="view" data-view="settings"></section>
           </main>
-          <aside class="inspector" aria-label="Agent activity">
+          <aside class="inspector" id="inspector" aria-label="Agent activity">
             <h2>Activity</h2>
             <div id="activity" class="activity"></div>
             <h2>Tools</h2>
@@ -108,11 +119,11 @@
     <nav class="dock" aria-label="Mobile modules">
       <button data-view="command" type="button">Home</button>
       <button data-view="chat" type="button">Chat</button>
+      <button data-view="workspace" type="button">Work</button>
       <button data-view="code" type="button">Code</button>
-      <button data-view="signal" type="button">3D</button>
-      <button data-view="pulse" type="button">Pulse</button>
+      <button id="dock-more" type="button">More</button>
     </nav>
-    <script src="/assets/js/signal.js?v=2.0.1"></script>
-    <script src="/assets/app.js?v=2.0.1"></script>
+    <script src="/assets/js/signal.js?v=3.0.1"></script>
+    <script src="/assets/app.js?v=3.0.1"></script>
   </body>
 </html>

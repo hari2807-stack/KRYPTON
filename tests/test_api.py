@@ -24,6 +24,8 @@ def test_health_and_frontend(tmp_path: Path) -> None:
     home = client.get("/")
     assert home.status_code == 200
     assert "KRYPTON" in home.text
+    assert 'data-view="workspace"' in home.text
+    assert 'data-view="command"' in home.text
 
     tools = client.get("/api/tools")
     assert tools.status_code == 200

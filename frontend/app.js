@@ -2,9 +2,9 @@ const SUGGESTIONS = [
   "calculate 24 / 6",
   "remember that project is KRYPTON",
   "what is my project",
-  "what time is it",
   "plan a launch checklist",
   "search for FastAPI",
+  "list workspace",
 ];
 
 const state = {
@@ -12,46 +12,53 @@ const state = {
   sending: false,
   view: localStorage.getItem("krypton.view") || "command",
   filePath: "main.py",
+  tabs: ["main.py"],
+  dirty: {},
+  buffers: {},
+  revealTools: true,
+  reduceMotion: false,
 };
 
-const logEl = document.getElementById("log");
-const sessionsEl = document.getElementById("sessions");
-const factsEl = document.getElementById("facts");
-const promptEl = document.getElementById("prompt");
-const sendEl = document.getElementById("send");
-const composerEl = document.getElementById("composer");
-const healthEl = document.getElementById("health-dot");
-const modeEl = document.getElementById("mode-label");
-const toolsEl = document.getElementById("tool-names");
-const titleEl = document.getElementById("session-title");
-const railEl = document.getElementById("rail");
-const backdropEl = document.getElementById("backdrop");
-const menuBtn = document.getElementById("menu-toggle");
-const activityEl = document.getElementById("activity");
-const toolStatusEl = document.getElementById("tool-status");
-const clockEl = document.getElementById("clock");
+const els = {
+  log: document.getElementById("log"),
+  sessions: document.getElementById("sessions"),
+  facts: document.getElementById("facts"),
+  prompt: document.getElementById("prompt"),
+  send: document.getElementById("send"),
+  composer: document.getElementById("composer"),
+  health: document.getElementById("health-dot"),
+  mode: document.getElementById("mode-label"),
+  tools: document.getElementById("tool-names"),
+  title: document.getElementById("session-title"),
+  rail: document.getElementById("rail"),
+  backdrop: document.getElementById("backdrop"),
+  menu: document.getElementById("menu-toggle"),
+  activity: document.getElementById("activity"),
+  toolStatus: document.getElementById("tool-status"),
+  clock: document.getElementById("clock"),
+  context: document.getElementById("chat-context"),
+};
 
-const VIEW_TITLES = {
+const TITLES = {
   command: "Command Center",
-  chat: "Conversation",
-  code: "Coding Workspace",
-  signal: "Signal Space",
-  pulse: "Pulse / Research",
-  memory: "Long-term Memory",
-  plans: "Plans & Tasks",
-  systems: "Systems Control",
-  settings: "Configuration",
+  chat: "Console",
+  workspace: "Workspace",
+  code: "Code",
+  signal: "Signal",
+  pulse: "Pulse",
+  memory: "Memory",
+  plans: "Plans",
+  systems: "Systems",
+  settings: "Settings",
 };
 
 function setRailOpen(open) {
-  railEl.classList.toggle("open", open);
+  els.rail.classList.toggle("open", open);
   document.body.classList.toggle("rail-open", open);
-  backdropEl.hidden = !open;
-  menuBtn.setAttribute("aria-expanded", open ? "true" : "false");
-  menuBtn.setAttribute("aria-label", open ? "Close sessions" : "Open sessions");
+  els.backdrop.hidden = !open;
+  els.menu.setAttribute("aria-expanded", open ? "true" : "false");
 }
-function closeRail() { setRailOpen(false); }
-function openRail() { setRailOpen(true); }
+const closeRail = () => setRailOpen(false);
 
 function errorMessage(data, fallback) {
   const detail = data && data.detail;
@@ -70,369 +77,6 @@ async function api(path, options = {}) {
   return data;
 }
 
-function setView(name) {
-  state.view = name;
-  localStorage.setItem("krypton.view", name);
-  document.querySelectorAll(".view").forEach((view) => {
-    view.classList.toggle("active", view.dataset.view === name);
-  });
-  document.querySelectorAll(".nav-btn, .dock button").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.view === name);
-  });
-  if (!state.sessionId) titleEl.textContent = VIEW_TITLES[name] || name;
-  closeRail();
-  if (name === "command") renderCommand();
-  if (name === "code") renderCode();
-  if (name === "pulse") renderPulse();
-  if (name === "plans") renderPlans();
-  if (name === "systems") renderSystems();
-  if (name === "settings") renderSettings();
-  if (name === "signal") {
-    requestAnimationFrame(() => {
-      if (window.KryptonSignal) {
-        window.KryptonSignal.resize();
-        window.KryptonSignal.reload();
-      }
-    });
-  }
-}
-
-function renderEmpty() {
-  logEl.innerHTML = `
-    <div class="empty">
-      <h3>Agent channel open</h3>
-      <p>KRYPTON can calculate, remember, plan, search, and inspect the workspace.</p>
-      <div class="suggestions">
-        ${SUGGESTIONS.map((item) => `<button type="button" class="suggestion">${item}</button>`).join("")}
-      </div>
-    </div>`;
-  logEl.querySelectorAll(".suggestion").forEach((button) => {
-    button.onclick = () => {
-      setView("chat");
-      sendMessage(button.textContent);
-    };
-  });
-}
-
-function addMessage(role, content, toolCalls, extraClass) {
-  const empty = logEl.querySelector(".empty");
-  if (empty) empty.remove();
-  const div = document.createElement("article");
-  div.className = `msg ${role}${extraClass ? ` ${extraClass}` : ""}`;
-  const who = document.createElement("div");
-  who.className = "who";
-  who.textContent = role === "user" ? "You" : "KRYPTON";
-  const body = document.createElement("div");
-  body.textContent = content;
-  div.append(who, body);
-  if (toolCalls && toolCalls.length) {
-    const meta = document.createElement("div");
-    meta.className = "meta";
-    toolCalls.forEach((tool) => {
-      const pill = document.createElement("span");
-      pill.className = "tool-pill" + (tool && tool.ok === false ? " bad" : "");
-      pill.textContent = (tool && tool.name) || tool;
-      meta.appendChild(pill);
-    });
-    div.appendChild(meta);
-  }
-  logEl.appendChild(div);
-  logEl.scrollTop = logEl.scrollHeight;
-  return div;
-}
-
-function setSending(sending) {
-  state.sending = sending;
-  sendEl.disabled = sending;
-  promptEl.disabled = sending;
-  sendEl.textContent = sending ? "…" : "Send";
-  composerEl.setAttribute("aria-busy", sending ? "true" : "false");
-}
-
-async function loadHealth() {
-  try {
-    const health = await api("/health");
-    healthEl.textContent = health.llm_configured ? "online · llm" : "online · local";
-    healthEl.className = "dot ok";
-    modeEl.textContent = health.llm_configured ? "llm os" : "local-first os";
-    toolsEl.innerHTML = "";
-    toolStatusEl.innerHTML = "";
-    for (const name of health.tools) {
-      const chip = document.createElement("span");
-      chip.className = "chip";
-      chip.textContent = name;
-      toolsEl.appendChild(chip);
-      const row = document.createElement("div");
-      row.className = "activity-item";
-      row.innerHTML = `<b>${name}</b> ready`;
-      toolStatusEl.appendChild(row);
-    }
-  } catch (_error) {
-    healthEl.textContent = "offline";
-    healthEl.className = "dot bad";
-  }
-}
-
-async function loadSessions() {
-  try {
-    const data = await api("/api/sessions");
-    sessionsEl.innerHTML = "";
-    if (!data.sessions.length) {
-      sessionsEl.innerHTML = '<div class="fact">No conversations yet.</div>';
-      return;
-    }
-    for (const session of data.sessions) {
-      const item = document.createElement("div");
-      item.className = "session-item" + (session.id === state.sessionId ? " active" : "");
-      item.setAttribute("role", "listitem");
-      const label = document.createElement("span");
-      label.textContent = session.title;
-      const remove = document.createElement("button");
-      remove.className = "danger tiny";
-      remove.type = "button";
-      remove.textContent = "✕";
-      remove.onclick = async (event) => {
-        event.stopPropagation();
-        try {
-          await api(`/api/sessions/${session.id}`, { method: "DELETE" });
-          if (state.sessionId === session.id) {
-            state.sessionId = null;
-            localStorage.removeItem("krypton.sessionId");
-            titleEl.textContent = VIEW_TITLES[state.view];
-            renderEmpty();
-          }
-          await loadSessions();
-        } catch (error) {
-          addMessage("assistant", `Error: ${error.message}`, [], "error");
-        }
-      };
-      item.onclick = () => {
-        setView("chat");
-        selectSession(session.id);
-      };
-      item.append(label, remove);
-      sessionsEl.appendChild(item);
-    }
-  } catch (error) {
-    sessionsEl.innerHTML = `<div class="fact">Could not load sessions: ${error.message}</div>`;
-  }
-}
-
-async function loadMemory() {
-  try {
-    const data = await api("/api/memory");
-    factsEl.innerHTML = "";
-    if (!data.facts.length) {
-      factsEl.innerHTML = '<div class="fact">No stored facts yet.</div>';
-      return;
-    }
-    for (const fact of data.facts) {
-      const item = document.createElement("div");
-      item.className = "fact";
-      const text = document.createElement("span");
-      const key = document.createElement("strong");
-      key.textContent = fact.key;
-      text.append(key, document.createTextNode(`: ${fact.value}`));
-      const remove = document.createElement("button");
-      remove.className = "danger tiny";
-      remove.type = "button";
-      remove.textContent = "✕";
-      remove.onclick = async () => {
-        try {
-          await api(`/api/memory/${encodeURIComponent(fact.key)}`, { method: "DELETE" });
-          await loadMemory();
-        } catch (error) {
-          addMessage("assistant", `Error: ${error.message}`, [], "error");
-        }
-      };
-      item.append(text, remove);
-      factsEl.appendChild(item);
-    }
-  } catch (error) {
-    factsEl.innerHTML = `<div class="fact">Could not load memory: ${error.message}</div>`;
-  }
-}
-
-function paintMessages(messages) {
-  logEl.innerHTML = "";
-  if (!messages.length) {
-    renderEmpty();
-    return;
-  }
-  for (const message of messages) addMessage(message.role, message.content, (message.meta && message.meta.tool_calls) || []);
-}
-
-async function selectSession(sessionId) {
-  state.sessionId = sessionId;
-  localStorage.setItem("krypton.sessionId", sessionId);
-  const data = await api(`/api/sessions/${sessionId}/messages`);
-  titleEl.textContent = data.session.title;
-  paintMessages(data.messages);
-  await loadSessions();
-  closeRail();
-}
-
-async function restoreSession() {
-  if (!state.sessionId) {
-    titleEl.textContent = VIEW_TITLES[state.view];
-    renderEmpty();
-    return;
-  }
-  try {
-    await selectSession(state.sessionId);
-  } catch (_error) {
-    state.sessionId = null;
-    localStorage.removeItem("krypton.sessionId");
-    titleEl.textContent = VIEW_TITLES[state.view];
-    renderEmpty();
-  }
-}
-
-async function startNewSession() {
-  state.sessionId = null;
-  localStorage.removeItem("krypton.sessionId");
-  titleEl.textContent = VIEW_TITLES.chat;
-  setView("chat");
-  renderEmpty();
-  await loadSessions();
-  closeRail();
-  promptEl.focus();
-}
-
-async function sendMessage(raw) {
-  const message = (raw || "").trim();
-  if (!message || state.sending) return;
-  setView("chat");
-  setSending(true);
-  promptEl.value = "";
-  const userBubble = addMessage("user", message);
-  const pending = addMessage("assistant", "Thinking…", [], "pending");
-  try {
-    const data = await api("/api/chat", {
-      method: "POST",
-      body: JSON.stringify({ message, session_id: state.sessionId }),
-    });
-    state.sessionId = data.session.id;
-    localStorage.setItem("krypton.sessionId", state.sessionId);
-    pending.remove();
-    addMessage("assistant", data.reply, data.tool_calls || []);
-    titleEl.textContent = data.session.title;
-    await loadSessions();
-    await loadMemory();
-    await loadActivity();
-    if (window.KryptonSignal) window.KryptonSignal.reload();
-  } catch (error) {
-    userBubble.remove();
-    pending.remove();
-    promptEl.value = message;
-    addMessage("assistant", `Error: ${error.message}`, [], "error");
-  } finally {
-    setSending(false);
-    promptEl.focus();
-  }
-}
-
-async function loadActivity() {
-  try {
-    const data = await api("/api/activity");
-    activityEl.innerHTML = "";
-    if (!data.activity.length) {
-      activityEl.innerHTML = '<div class="activity-item">No agent activity yet.</div>';
-      return;
-    }
-    data.activity.slice(0, 12).forEach((item) => {
-      const row = document.createElement("div");
-      row.className = "activity-item";
-      row.innerHTML = `<b>${item.kind}</b> ${item.title}`;
-      activityEl.appendChild(row);
-    });
-  } catch (error) {
-    activityEl.textContent = error.message;
-  }
-}
-
-async function renderCommand() {
-  const root = document.getElementById("view-command");
-  try {
-    const status = await api("/api/status");
-    const counts = status.counts;
-    root.innerHTML = `
-      <div class="panel-head"><h2>Command center</h2><span class="muted">${status.mode} · ${status.model}</span></div>
-      <div class="module-grid">
-        <article class="card" data-go="chat"><h3>Chat</h3><div class="stat">${counts.sessions}</div><p class="muted">sessions</p></article>
-        <article class="card" data-go="memory"><h3>Memory</h3><div class="stat">${counts.facts}</div><p class="muted">facts</p></article>
-        <article class="card" data-go="plans"><h3>Plans</h3><div class="stat">${counts.open_tasks}</div><p class="muted">open tasks</p></article>
-        <article class="card" data-go="code"><h3>Workspace</h3><div class="stat">${counts.files}</div><p class="muted">files</p></article>
-        <article class="card" data-go="systems"><h3>Tools</h3><div class="stat">${counts.tools}</div><p class="muted">ready</p></article>
-        <article class="card" data-go="signal"><h3>Signal</h3><p class="muted">interactive 3D graph of live state</p></article>
-      </div>
-      <p class="muted">KRYPTON is a local-first personal OS. Use Chat for the agent, Code for files/terminal, Pulse for live research.</p>`;
-    root.querySelectorAll("[data-go]").forEach((card) => {
-      card.onclick = () => setView(card.dataset.go);
-    });
-  } catch (error) {
-    root.textContent = error.message;
-  }
-}
-
-async function renderCode() {
-  const root = document.getElementById("view-code");
-  const listing = await api("/api/workspace/files");
-  const files = listing.files.filter((item) => item.kind === "file");
-  if (!files.find((item) => item.path === state.filePath) && files[0]) state.filePath = files[0].path;
-  let content = "";
-  try {
-    content = (await api(`/api/workspace/file?path=${encodeURIComponent(state.filePath)}`)).content;
-  } catch (error) {
-    content = `// ${error.message}`;
-  }
-  root.innerHTML = `
-    <div class="panel-head"><h2>Coding workspace</h2><span class="muted">${listing.root}</span></div>
-    <div class="code-layout">
-      <div class="file-list">${files.map((file) => `<div class="file-item${file.path === state.filePath ? " active" : ""}" data-path="${file.path}">${file.path}</div>`).join("")}</div>
-      <div>
-        <textarea id="editor" class="editor">${escapeHtml(content)}</textarea>
-        <form class="code-form" id="save-form">
-          <input id="save-path" value="${escapeHtml(state.filePath)}" />
-          <button type="submit">Save file</button>
-        </form>
-        <form class="term-form" id="term-form">
-          <input id="term-cmd" placeholder="ls, pwd, python3 main.py, git status" />
-          <button type="submit">Run</button>
-        </form>
-        <pre id="term-out" class="term">workspace ready</pre>
-      </div>
-    </div>`;
-  root.querySelectorAll(".file-item").forEach((item) => {
-    item.onclick = () => {
-      state.filePath = item.dataset.path;
-      renderCode();
-    };
-  });
-  document.getElementById("save-form").onsubmit = async (event) => {
-    event.preventDefault();
-    const path = document.getElementById("save-path").value.trim();
-    const body = document.getElementById("editor").value;
-    await api("/api/workspace/file", { method: "PUT", body: JSON.stringify({ path, content: body }) });
-    state.filePath = path;
-    await renderCode();
-    await loadActivity();
-  };
-  document.getElementById("term-form").onsubmit = async (event) => {
-    event.preventDefault();
-    const command = document.getElementById("term-cmd").value.trim();
-    const out = document.getElementById("term-out");
-    if (!command) return;
-    try {
-      const result = await api("/api/workspace/terminal", { method: "POST", body: JSON.stringify({ command }) });
-      out.textContent = `$ ${result.command}\n${result.stdout || ""}${result.stderr || ""}\nexit ${result.code}`;
-    } catch (error) {
-      out.textContent = `error: ${error.message}`;
-    }
-    await loadActivity();
-  };
-}
-
 function escapeHtml(value) {
   return String(value)
     .replaceAll("&", "&amp;")
@@ -441,46 +85,616 @@ function escapeHtml(value) {
     .replaceAll('"', "&quot;");
 }
 
+function setView(name, fromHash) {
+  if (!TITLES[name]) name = "command";
+  state.view = name;
+  localStorage.setItem("krypton.view", name);
+  if (!fromHash) {
+    const next = "#" + name;
+    if (location.hash !== next) history.replaceState(null, "", next);
+  }
+  document.querySelectorAll(".view").forEach((view) => view.classList.toggle("active", view.dataset.view === name));
+  document.querySelectorAll(".nav-btn, .dock button[data-view]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.view === name);
+  });
+  if (!state.sessionId) els.title.textContent = TITLES[name] || name;
+  closeRail();
+  const loaders = {
+    command: renderCommand,
+    workspace: renderWorkspace,
+    code: renderCode,
+    pulse: renderPulse,
+    plans: renderPlans,
+    systems: renderSystems,
+    settings: renderSettings,
+    memory: loadMemory,
+  };
+  if (loaders[name]) loaders[name]();
+  if (name === "signal" && window.KryptonSignal) {
+    requestAnimationFrame(() => {
+      window.KryptonSignal.resize();
+      window.KryptonSignal.reload();
+    });
+  }
+}
+
+function renderEmpty() {
+  els.log.innerHTML = `
+    <div class="empty">
+      <h3>KRYPTON console</h3>
+      <p>Local-first agent channel. Tools, memory, and workspace stay on this machine.</p>
+      <div class="suggestions">${SUGGESTIONS.map((item) => `<button type="button" class="suggestion">${item}</button>`).join("")}</div>
+    </div>`;
+  els.log.querySelectorAll(".suggestion").forEach((button) => {
+    button.onclick = () => sendMessage(button.textContent);
+  });
+}
+
+function addMessage(role, content, toolCalls, extraClass) {
+  const empty = els.log.querySelector(".empty");
+  if (empty) empty.remove();
+  const div = document.createElement("article");
+  div.className = `msg ${role}${extraClass ? ` ${extraClass}` : ""}`;
+  const who = document.createElement("div");
+  who.className = "who";
+  who.textContent = role === "user" ? "You" : role === "tool" ? "Tool" : "KRYPTON";
+  const body = document.createElement("div");
+  body.className = "body";
+  body.textContent = content;
+  div.append(who, body);
+  if (toolCalls && toolCalls.length) {
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    toolCalls.forEach((tool) => {
+      const pill = document.createElement("span");
+      pill.className = "tool-pill" + (tool && tool.ok === false ? " bad" : "");
+      pill.textContent = `${(tool && tool.name) || tool}${tool && tool.ok === false ? " failed" : tool && tool.ok ? " done" : ""}`;
+      meta.appendChild(pill);
+    });
+    div.appendChild(meta);
+    if (state.revealTools) {
+      const details = document.createElement("details");
+      details.className = "tool-details";
+      details.innerHTML = `<summary>Tool payload</summary><pre>${escapeHtml(JSON.stringify(toolCalls, null, 2))}</pre>`;
+      div.appendChild(details);
+    }
+  }
+  els.log.appendChild(div);
+  els.log.scrollTop = els.log.scrollHeight;
+  return { wrap: div, body };
+}
+
+async function reveal(body, text) {
+  if (state.reduceMotion || !text || text.length < 24) {
+    body.textContent = text;
+    return;
+  }
+  body.textContent = "";
+  const step = Math.max(2, Math.ceil(text.length / 90));
+  for (let i = 0; i < text.length; i += step) {
+    body.textContent = text.slice(0, i + step);
+    els.log.scrollTop = els.log.scrollHeight;
+    await new Promise((resolve) => setTimeout(resolve, 12));
+  }
+  body.textContent = text;
+}
+
+function setSending(sending) {
+  state.sending = sending;
+  els.send.disabled = sending;
+  els.prompt.disabled = sending;
+  els.send.textContent = sending ? "Working" : "Send";
+  els.composer.setAttribute("aria-busy", sending ? "true" : "false");
+}
+
+async function loadHealth() {
+  try {
+    const health = await api("/health");
+    els.health.textContent = health.llm_configured ? "online · llm" : "online · local";
+    els.health.className = "dot ok";
+    els.mode.textContent = health.llm_configured ? "llm os" : "local-first os";
+    els.tools.innerHTML = "";
+    els.toolStatus.innerHTML = "";
+    health.tools.forEach((name) => {
+      const chip = document.createElement("span");
+      chip.className = "chip";
+      chip.textContent = name;
+      els.tools.appendChild(chip);
+      const row = document.createElement("div");
+      row.className = "activity-item";
+      row.innerHTML = `<b>${name}</b> ready`;
+      els.toolStatus.appendChild(row);
+    });
+  } catch (_error) {
+    els.health.textContent = "offline";
+    els.health.className = "dot bad";
+  }
+}
+
+async function loadSessions() {
+  try {
+    const data = await api("/api/sessions");
+    els.sessions.innerHTML = data.sessions.length ? "" : '<div class="fact">No conversations yet.</div>';
+    data.sessions.forEach((session) => {
+      const item = document.createElement("div");
+      item.className = "session-item" + (session.id === state.sessionId ? " active" : "");
+      const label = document.createElement("span");
+      label.textContent = session.title;
+      const remove = document.createElement("button");
+      remove.className = "danger tiny";
+      remove.type = "button";
+      remove.textContent = "✕";
+      remove.onclick = async (event) => {
+        event.stopPropagation();
+        await api(`/api/sessions/${session.id}`, { method: "DELETE" });
+        if (state.sessionId === session.id) {
+          state.sessionId = null;
+          localStorage.removeItem("krypton.sessionId");
+          els.title.textContent = TITLES[state.view];
+          renderEmpty();
+        }
+        await loadSessions();
+      };
+      item.onclick = () => {
+        setView("chat");
+        selectSession(session.id);
+      };
+      item.append(label, remove);
+      els.sessions.appendChild(item);
+    });
+  } catch (error) {
+    els.sessions.innerHTML = `<div class="fact">${escapeHtml(error.message)}</div>`;
+  }
+}
+
+async function loadMemory(query = "") {
+  const data = await api(`/api/memory?q=${encodeURIComponent(query)}`);
+  els.facts.innerHTML = "";
+  if (!data.facts.length) {
+    els.facts.innerHTML = '<div class="fact">No stored facts yet. Store a key or ask KRYPTON to remember something.</div>';
+    return;
+  }
+  const groups = {};
+  data.facts.forEach((fact) => {
+    const cat = fact.category || "general";
+    groups[cat] = groups[cat] || [];
+    groups[cat].push(fact);
+  });
+  Object.keys(groups).sort().forEach((category) => {
+    const heading = document.createElement("h2");
+    heading.textContent = category === "important" ? "Important" : category;
+    els.facts.appendChild(heading);
+    groups[category].forEach((fact) => {
+      const item = document.createElement("div");
+      item.className = "fact" + (category === "important" ? " important" : "");
+      const text = document.createElement("span");
+      text.innerHTML = `<strong>${escapeHtml(fact.key)}</strong>: ${escapeHtml(fact.value)}`;
+      const remove = document.createElement("button");
+      remove.className = "danger tiny";
+      remove.type = "button";
+      remove.textContent = "✕";
+      remove.onclick = async () => {
+        await api(`/api/memory/${encodeURIComponent(fact.key)}`, { method: "DELETE" });
+        await loadMemory(query);
+      };
+      item.append(text, remove);
+      els.facts.appendChild(item);
+    });
+  });
+}
+
+function paintMessages(messages) {
+  els.log.innerHTML = "";
+  if (!messages.length) return renderEmpty();
+  messages.forEach((message) => addMessage(message.role, message.content, (message.meta && message.meta.tool_calls) || []));
+}
+
+async function selectSession(sessionId) {
+  state.sessionId = sessionId;
+  localStorage.setItem("krypton.sessionId", sessionId);
+  const data = await api(`/api/sessions/${sessionId}/messages`);
+  els.title.textContent = data.session.title;
+  els.context.textContent = `Session · ${data.session.title}`;
+  paintMessages(data.messages);
+  await loadSessions();
+  closeRail();
+}
+
+async function restoreSession() {
+  if (!state.sessionId) {
+    els.title.textContent = TITLES[state.view];
+    renderEmpty();
+    return;
+  }
+  try {
+    await selectSession(state.sessionId);
+  } catch (_error) {
+    state.sessionId = null;
+    localStorage.removeItem("krypton.sessionId");
+    els.title.textContent = TITLES[state.view];
+    renderEmpty();
+  }
+}
+
+async function startNewSession() {
+  state.sessionId = null;
+  localStorage.removeItem("krypton.sessionId");
+  setView("chat");
+  els.title.textContent = TITLES.chat;
+  els.context.textContent = "New console";
+  renderEmpty();
+  await loadSessions();
+  els.prompt.focus();
+}
+
+async function sendMessage(raw) {
+  const message = (raw || "").trim();
+  if (!message || state.sending) return;
+  setView("chat");
+  setSending(true);
+  els.prompt.value = "";
+  addMessage("user", message);
+  const pending = addMessage("assistant", "Working… consulting tools and memory.", [], "pending");
+  try {
+    const data = await api("/api/chat", {
+      method: "POST",
+      body: JSON.stringify({ message, session_id: state.sessionId }),
+    });
+    state.sessionId = data.session.id;
+    localStorage.setItem("krypton.sessionId", state.sessionId);
+    pending.wrap.remove();
+    if (data.tool_calls && data.tool_calls.length) {
+      addMessage("tool", data.tool_calls.map((t) => `${t.name}: ${t.ok ? "ok" : "failed"}`).join(" · "), data.tool_calls);
+    }
+    const shown = addMessage("assistant", "", data.tool_calls || []);
+    await reveal(shown.body, data.reply);
+    els.title.textContent = data.session.title;
+    els.context.textContent = `Session · ${data.session.title}`;
+    await loadSessions();
+    await loadMemory();
+    await loadActivity();
+    if (window.KryptonSignal) window.KryptonSignal.reload();
+  } catch (error) {
+    pending.wrap.remove();
+    els.prompt.value = message;
+    addMessage("assistant", `Error: ${error.message}`, [], "error");
+  } finally {
+    setSending(false);
+    els.prompt.focus();
+  }
+}
+
+async function loadActivity() {
+  try {
+    const data = await api("/api/activity");
+    els.activity.innerHTML = data.activity.length ? "" : '<div class="activity-item">Idle.</div>';
+    data.activity.slice(0, 14).forEach((item) => {
+      const row = document.createElement("div");
+      row.className = "activity-item";
+      row.innerHTML = `<b>${escapeHtml(item.kind)}</b> ${escapeHtml(item.title)} ${item.ok ? "" : "· fail"}`;
+      els.activity.appendChild(row);
+    });
+  } catch (error) {
+    els.activity.textContent = error.message;
+  }
+}
+
+async function renderCommand() {
+  const root = document.getElementById("view-command");
+  const status = await api("/api/status");
+  const c = status.counts;
+  const session = status.current_session;
+  const task = status.active_task;
+  const activity = status.recent_activity || [];
+  root.innerHTML = `
+    <div class="panel-head">
+      <h2>Command center</h2>
+      <span class="muted">${escapeHtml(status.mode)} · ${escapeHtml(status.model)}</span>
+    </div>
+    <p class="lede">Personal AI operating system. Local memory, sandboxed tools, and a live workspace on this machine.</p>
+    <div class="module-grid">
+      <article class="card" data-go="chat">
+        <h3>AI status</h3>
+        <div class="stat">${escapeHtml(status.mode)}</div>
+        <p class="muted">${escapeHtml(status.model)}${status.search_enabled ? " · search on" : " · search off"}</p>
+      </article>
+      <article class="card" data-go="chat">
+        <h3>Current session</h3>
+        <p class="muted">${session ? escapeHtml(session.title) : "No conversation in progress"}</p>
+      </article>
+      <article class="card" data-go="plans">
+        <h3>Active task</h3>
+        <p class="muted">${task ? `${escapeHtml(task.title)} · ${escapeHtml(task.priority || "normal")}` : "No open task"}</p>
+      </article>
+      <article class="card" data-go="memory">
+        <h3>Memory</h3>
+        <div class="stat">${c.facts}</div>
+        <p class="muted">searchable long-term facts</p>
+      </article>
+      <article class="card" data-go="workspace">
+        <h3>Project</h3>
+        <div class="stat">${c.files}</div>
+        <p class="muted">${c.open_tasks} open tasks · ${c.sessions} sessions</p>
+      </article>
+      <article class="card" data-go="systems">
+        <h3>Systems</h3>
+        <div class="stat">${c.tools}</div>
+        <p class="muted">${(status.tools || []).slice(0, 4).map(escapeHtml).join(" · ")}</p>
+      </article>
+    </div>
+    <div class="split-panels">
+      <section>
+        <h2>Recent activity</h2>
+        <div class="live-list">${activity.slice(0, 7).map((item) => `<div class="activity-item"><b>${escapeHtml(item.kind)}</b> ${escapeHtml(item.title)} ${item.ok === false ? "· fail" : ""}</div>`).join("") || '<p class="muted">Idle. Dispatch a command to start a trail.</p>'}</div>
+      </section>
+      <section>
+        <h2>Quick actions</h2>
+        <div class="suggestions">
+          <button class="suggestion" data-go="chat" type="button">Open console</button>
+          <button class="suggestion" data-go="workspace" type="button">Workspace</button>
+          <button class="suggestion" data-go="code" type="button">Code</button>
+          <button class="suggestion" data-go="signal" type="button">Signal</button>
+          <button class="suggestion" data-go="pulse" type="button">Pulse</button>
+          <button class="suggestion" data-chat="calculate 24 / 6" type="button">Run a calculation</button>
+          <button class="suggestion" data-chat="list workspace" type="button">List files</button>
+        </div>
+      </section>
+    </div>`;
+  root.querySelectorAll("[data-go]").forEach((el) => { el.onclick = () => setView(el.dataset.go); });
+  root.querySelectorAll("[data-chat]").forEach((el) => { el.onclick = () => sendMessage(el.dataset.chat); });
+}
+
+async function renderWorkspace() {
+  const root = document.getElementById("view-workspace");
+  const [status, files, tasks, news, memory] = await Promise.all([
+    api("/api/status"),
+    api("/api/workspace/files"),
+    api("/api/tasks"),
+    api("/api/news?q=artificial%20intelligence").catch(() => ({ items: [] })),
+    api("/api/memory").catch(() => ({ facts: [] })),
+  ]);
+  const fileItems = files.files || [];
+  const notes = fileItems.filter((f) => f.kind === "file" && (f.path.startsWith("notes/") || f.path.endsWith(".md")));
+  const codeFiles = fileItems.filter((f) => f.kind === "file");
+  const openTasks = tasks.tasks.filter((t) => t.status === "open");
+  root.innerHTML = `
+    <div class="panel-head"><h2>Workspace</h2><span class="muted">one project surface · files · notes · tasks · research · chat</span></div>
+    <div class="workbench">
+      <section class="panel">
+        <h2>Project files</h2>
+        <div class="file-list compact">${codeFiles.slice(0, 12).map((file) => `<div class="file-item" data-open="${escapeHtml(file.path)}">${escapeHtml(file.path)}</div>`).join("") || '<p class="muted">No files yet.</p>'}</div>
+        <button class="tiny" data-go="code" type="button">Open code workspace</button>
+      </section>
+      <section class="panel">
+        <h2>Notes</h2>
+        <div class="live-list">${notes.map((file) => `<div class="activity-item" data-open="${escapeHtml(file.path)}">${escapeHtml(file.path)}</div>`).join("") || '<p class="muted">Add notes/inbox.md or any markdown file.</p>'}</div>
+        <button class="tiny" data-go="memory" type="button">Memory</button>
+      </section>
+      <section class="panel">
+        <h2>Tasks</h2>
+        <div class="live-list">${openTasks.slice(0, 6).map((task) => `<div class="activity-item"><b>${escapeHtml(task.priority || "normal")}</b> ${escapeHtml(task.title)}</div>`).join("") || '<p class="muted">No open tasks.</p>'}</div>
+        <button class="tiny" data-go="plans" type="button">Plans</button>
+      </section>
+      <section class="panel">
+        <h2>Research</h2>
+        <div class="live-list">${(news.items || []).slice(0, 4).map((item) => `<div class="activity-item"><b>${escapeHtml(item.source)}</b> ${escapeHtml(item.title)}</div>`).join("") || '<p class="muted">Pulse feed empty.</p>'}</div>
+        <button class="tiny" data-go="pulse" type="button">Open pulse</button>
+      </section>
+      <section class="panel">
+        <h2>Conversation</h2>
+        <p class="muted">${status.current_session ? escapeHtml(status.current_session.title) : "Start from the console."}</p>
+        <p class="muted">${status.counts.sessions} sessions · ${memory.facts.length} memories</p>
+        <button class="tiny" data-go="chat" type="button">Open console</button>
+      </section>
+      <section class="panel">
+        <h2>Signal</h2>
+        <p class="muted">Live 3D graph of agent, memory, tools, and files.</p>
+        <button class="tiny" data-go="signal" type="button">Enter signal space</button>
+      </section>
+    </div>`;
+  root.querySelectorAll("[data-go]").forEach((el) => { el.onclick = () => setView(el.dataset.go); });
+  root.querySelectorAll("[data-open]").forEach((el) => {
+    el.onclick = () => { state.filePath = el.dataset.open; setView("code"); };
+  });
+}
+
+async function openFile(path, kind) {
+  if (kind === "dir") return;
+  if (state.filePath && document.getElementById("editor")) {
+    state.buffers[state.filePath] = document.getElementById("editor").value;
+  }
+  state.filePath = path;
+  if (!state.tabs.includes(path)) state.tabs.push(path);
+  await renderCode();
+}
+
+async function renderCode() {
+  const root = document.getElementById("view-code");
+  const listing = await api("/api/workspace/files");
+  const files = listing.files;
+  if (!files.find((item) => item.path === state.filePath && item.kind === "file")) {
+    const first = files.find((item) => item.kind === "file");
+    if (first) state.filePath = first.path;
+  }
+  let content = state.buffers[state.filePath];
+  if (content == null) {
+    try {
+      content = (await api(`/api/workspace/file?path=${encodeURIComponent(state.filePath)}`)).content;
+      state.buffers[state.filePath] = content;
+    } catch (_error) {
+      content = "";
+    }
+  }
+  const dirty = !!state.dirty[state.filePath];
+  root.innerHTML = `
+    <div class="code-layout">
+      <div class="file-list">
+        <h2>Explorer</h2>
+        ${files.map((file) => `<div class="file-item${file.path === state.filePath ? " active" : ""}" data-path="${escapeHtml(file.path)}" data-kind="${file.kind}" style="padding-left:${10 + (file.depth || 0) * 12}px">${file.kind === "dir" ? "▸ " : ""}${escapeHtml(file.name)}</div>`).join("")}
+        <form id="new-file" class="split-form">
+          <input id="new-path" placeholder="path or folder/" />
+          <button type="submit">Create</button>
+        </form>
+      </div>
+      <div class="editor-pane">
+        <div class="tabs">${state.tabs.map((tab) => `<div class="tab${tab === state.filePath ? " active" : ""}" data-tab="${escapeHtml(tab)}">${escapeHtml(tab)}${state.dirty[tab] ? ' <span class="dirty">●</span>' : ""}<button class="tab-close" data-close="${escapeHtml(tab)}" type="button" aria-label="Close">×</button></div>`).join("")}</div>
+        <div class="editor-meta muted">${escapeHtml(state.filePath)} · ${dirty ? "unsaved" : "saved"} · no language server</div>
+        <textarea id="editor" class="editor" spellcheck="false"></textarea>
+        <div class="code-actions">
+          <button id="save-file" type="button">Save</button>
+          <button id="run-file" type="button">Run</button>
+          <button id="test-file" type="button">Test</button>
+          <button id="ai-file" type="button">Ask KRYPTON</button>
+        </div>
+        <form class="term-form" id="term-form"><input id="term-cmd" placeholder="ls, pwd, python3 main.py, pytest" /><button type="submit">Run command</button></form>
+        <pre id="term-out" class="term">sandbox terminal · allowlisted binaries only</pre>
+      </div>
+    </div>`;
+  const editor = document.getElementById("editor");
+  editor.value = content;
+  editor.oninput = () => {
+    state.dirty[state.filePath] = true;
+    state.buffers[state.filePath] = editor.value;
+    const meta = root.querySelector(".editor-meta");
+    if (meta) meta.textContent = `${state.filePath} · unsaved · no language server`;
+  };
+  root.querySelectorAll(".file-item").forEach((item) => {
+    item.onclick = () => openFile(item.dataset.path, item.dataset.kind);
+  });
+  root.querySelectorAll(".tab").forEach((tab) => {
+    tab.onclick = (event) => {
+      if (event.target.dataset.close) return;
+      openFile(tab.dataset.tab, "file");
+    };
+  });
+  root.querySelectorAll("[data-close]").forEach((btn) => {
+    btn.onclick = (event) => {
+      event.stopPropagation();
+      const path = btn.dataset.close;
+      state.tabs = state.tabs.filter((tab) => tab !== path);
+      delete state.buffers[path];
+      delete state.dirty[path];
+      if (state.filePath === path) state.filePath = state.tabs[0] || "main.py";
+      renderCode();
+    };
+  });
+  document.getElementById("new-file").onsubmit = async (event) => {
+    event.preventDefault();
+    const path = document.getElementById("new-path").value.trim();
+    if (!path) return;
+    if (path.endsWith("/")) await api("/api/workspace/mkdir", { method: "POST", body: JSON.stringify({ path: path.replace(/\/$/, "") }) });
+    else {
+      await api("/api/workspace/file", { method: "PUT", body: JSON.stringify({ path, content: "" }) });
+      state.filePath = path;
+      state.buffers[path] = "";
+      if (!state.tabs.includes(path)) state.tabs.push(path);
+    }
+    await renderCode();
+  };
+  document.getElementById("save-file").onclick = async () => {
+    await api("/api/workspace/file", { method: "PUT", body: JSON.stringify({ path: state.filePath, content: editor.value }) });
+    state.dirty[state.filePath] = false;
+    state.buffers[state.filePath] = editor.value;
+    await loadActivity();
+    await renderCode();
+  };
+  const runTerm = async (command) => {
+    const out = document.getElementById("term-out");
+    try {
+      const result = await api("/api/workspace/terminal", { method: "POST", body: JSON.stringify({ command }) });
+      out.textContent = `$ ${result.command}\n${result.stdout || ""}${result.stderr || ""}\nexit ${result.code}`;
+    } catch (error) {
+      out.textContent = `error: ${error.message}`;
+    }
+    await loadActivity();
+  };
+  document.getElementById("run-file").onclick = () => runTerm(state.filePath.endsWith(".py") ? `python3 ${state.filePath}` : "ls");
+  document.getElementById("test-file").onclick = () => runTerm("pytest -q");
+  document.getElementById("ai-file").onclick = () => sendMessage(`Review this workspace file ${state.filePath}:\n\n${editor.value.slice(0, 2500)}`);
+  document.getElementById("term-form").onsubmit = async (event) => {
+    event.preventDefault();
+    const command = document.getElementById("term-cmd").value.trim();
+    if (!command) return;
+    await runTerm(command);
+  };
+}
+
 async function renderPulse(query = "artificial intelligence") {
   const root = document.getElementById("view-pulse");
-  root.innerHTML = `<div class="panel-head"><h2>Pulse</h2></div><p class="muted">Loading live sources…</p>`;
+  root.innerHTML = `<p class="muted">Loading live sources…</p>`;
   try {
     const data = await api(`/api/news?q=${encodeURIComponent(query)}`);
+    const items = data.items || [];
     root.innerHTML = `
-      <div class="panel-head"><h2>Pulse / research</h2><span class="muted">${data.status}</span></div>
+      <div class="panel-head"><h2>Pulse</h2><span class="muted">${escapeHtml(data.status)}${(data.errors || []).length ? " · fallback used" : ""}</span></div>
       <form id="pulse-form" class="split-form">
         <input id="pulse-q" value="${escapeHtml(query)}" />
-        <button type="submit">Search sources</button>
+        <button type="submit">Search</button>
+        <button id="pulse-refresh" class="tiny" type="button">Refresh</button>
       </form>
-      <div class="news-list">
-        ${(data.items || []).map((item) => `<article class="news-item"><a href="${item.url}" target="_blank" rel="noreferrer">${escapeHtml(item.title)}</a><div class="muted">${escapeHtml(item.source)} — ${escapeHtml(item.snippet || "")}</div></article>`).join("") || '<p class="muted">No live results. Try another query.</p>'}
+      <div class="pulse-layout">
+        <div class="news-grid">
+          ${items.map((item, index) => `
+            <article class="news-item" data-index="${index}">
+              <a href="${escapeHtml(item.url)}" target="_blank" rel="noreferrer">${escapeHtml(item.title)}</a>
+              <div class="muted">${escapeHtml(item.source)} · ${escapeHtml(item.category || "live")} · ${escapeHtml((item.published_at || "").replace("T", " ").slice(0, 16))}</div>
+              <p class="muted">${escapeHtml(item.snippet || "No preview.")}</p>
+            </article>`).join("") || '<p class="muted">No live results. The feed is empty or unreachable.</p>'}
+        </div>
+        <aside id="pulse-preview" class="panel">
+          <h2>Preview</h2>
+          <p class="muted">${items[0] ? escapeHtml(items[0].title) : "Select an article."}</p>
+          <p class="muted">${items[0] ? `${escapeHtml(items[0].source)} · ${escapeHtml(items[0].snippet || "No snippet.")}` : ""}</p>
+        </aside>
       </div>`;
+    const preview = document.getElementById("pulse-preview");
+    const show = (item) => {
+      preview.innerHTML = `<h2>Preview</h2>
+        <p><a href="${escapeHtml(item.url)}" target="_blank" rel="noreferrer">${escapeHtml(item.title)}</a></p>
+        <p class="muted">Source: ${escapeHtml(item.source)} · ${escapeHtml(item.category || "live")} · ${escapeHtml(item.published_at || "")}</p>
+        <p class="muted">${escapeHtml(item.snippet || "No preview text from the source.")}</p>`;
+    };
+    if (items[0]) show(items[0]);
+    root.querySelectorAll(".news-item").forEach((card) => {
+      card.onclick = (event) => {
+        if (event.target.tagName === "A") return;
+        show(items[Number(card.dataset.index)]);
+      };
+    });
     document.getElementById("pulse-form").onsubmit = (event) => {
       event.preventDefault();
       renderPulse(document.getElementById("pulse-q").value.trim());
     };
+    document.getElementById("pulse-refresh").onclick = () => renderPulse(document.getElementById("pulse-q").value.trim());
   } catch (error) {
-    root.innerHTML = `<p class="muted">Research feed failed: ${escapeHtml(error.message)}</p>`;
+    root.innerHTML = `<div class="panel"><h2>Pulse unavailable</h2><p class="muted">Research feed failed: ${escapeHtml(error.message)}. Check network access to Hacker News / Wikipedia.</p></div>`;
   }
 }
 
 async function renderPlans() {
   const root = document.getElementById("view-plans");
-  const data = await api("/api/tasks");
+  const [data, activity] = await Promise.all([api("/api/tasks"), api("/api/activity")]);
+  const total = data.tasks.length || 1;
+  const done = data.tasks.filter((t) => t.status === "done").length;
+  const history = activity.activity.filter((item) => item.kind === "task" || item.kind === "plan" || /plan|task/i.test(item.title));
   root.innerHTML = `
-    <div class="panel-head"><h2>Plans</h2></div>
-    <form id="task-form" class="split-form">
-      <input id="task-title" placeholder="New task" />
+    <div class="panel-head"><h2>Plans</h2><span class="muted">${done}/${data.tasks.length} complete</span></div>
+    <div class="progress"><span style="width:${Math.round((done / total) * 100)}%"></span></div>
+    <form id="task-form" class="split-form triple">
+      <input id="task-title" placeholder="Task" />
+      <select id="task-priority"><option value="low">low</option><option value="normal" selected>normal</option><option value="high">high</option></select>
       <button type="submit">Add</button>
     </form>
     <div class="task-list">
-      ${data.tasks.map((task) => `<div class="task"><strong>${escapeHtml(task.title)}</strong><div class="muted">${escapeHtml(task.status)}</div><button class="tiny" data-id="${task.id}" data-status="${task.status === "open" ? "done" : "open"}">${task.status === "open" ? "Complete" : "Reopen"}</button></div>`).join("") || '<p class="muted">No tasks yet. Ask chat to plan a goal.</p>'}
-    </div>`;
+      ${data.tasks.map((task) => `<div class="task"><strong>${escapeHtml(task.title)}</strong><div class="muted">${escapeHtml(task.status)} · <span class="prio ${escapeHtml(task.priority || "normal")}">${escapeHtml(task.priority || "normal")}</span></div><button class="tiny" data-id="${task.id}" data-status="${task.status === "open" ? "done" : "open"}">${task.status === "open" ? "Complete" : "Reopen"}</button></div>`).join("") || '<p class="muted">No tasks. Ask the console to plan a goal.</p>'}
+    </div>
+    <h2>Activity history</h2>
+    <div class="live-list">${history.slice(0, 8).map((item) => `<div class="activity-item"><b>${escapeHtml(item.kind)}</b> ${escapeHtml(item.title)}</div>`).join("") || '<p class="muted">Plan activity will appear after you create or complete tasks.</p>'}</div>`;
   document.getElementById("task-form").onsubmit = async (event) => {
     event.preventDefault();
     const title = document.getElementById("task-title").value.trim();
     if (!title) return;
-    await api("/api/tasks", { method: "POST", body: JSON.stringify({ title }) });
+    await api("/api/tasks", { method: "POST", body: JSON.stringify({ title, priority: document.getElementById("task-priority").value }) });
     renderPlans();
   };
   root.querySelectorAll("button[data-id]").forEach((btn) => {
@@ -493,28 +707,40 @@ async function renderPlans() {
 
 async function renderSystems() {
   const root = document.getElementById("view-systems");
-  const [status, tools] = await Promise.all([api("/api/status"), api("/api/tools")]);
+  const [tools, activity, status] = await Promise.all([api("/api/tools"), api("/api/activity"), api("/api/status")]);
+  const toolRuns = activity.activity.filter((item) => item.kind === "tool" || item.kind === "terminal");
   root.innerHTML = `
-    <div class="panel-head"><h2>Systems</h2><span class="muted">${status.version}</span></div>
-    <p class="muted">Tool layer is shared by the local reasoner and any OpenAI-compatible model.</p>
-    <div class="task-list">
-      ${tools.tools.map((tool) => `<div class="card"><h3>${tool.name}</h3><p class="muted">${escapeHtml(tool.description)}</p></div>`).join("")}
-    </div>`;
+    <div class="panel-head"><h2>Systems</h2><span class="muted">${status.mode} · ${tools.tools.length} tools ready</span></div>
+    <div class="task-list">${tools.tools.map((tool) => {
+      const last = toolRuns.find((item) => (item.title || "").includes(tool.name));
+      return `<div class="card"><h3>${tool.name}</h3><p class="muted">${escapeHtml(tool.description)}</p><p class="muted">${last ? `${last.ok ? "last ok" : "last failed"} · ${escapeHtml(last.detail || last.title)}` : "ready · no recent execution"}</p></div>`;
+    }).join("")}</div>
+    <h2>Recent executions</h2>
+    <div class="live-list">${toolRuns.slice(0, 12).map((item) => `<div class="activity-item"><b>${escapeHtml(item.title)}</b> ${item.ok ? "ok" : "failed"} · ${escapeHtml(item.detail || "")}</div>`).join("") || '<p class="muted">No tool runs yet.</p>'}</div>`;
 }
 
 async function renderSettings() {
   const root = document.getElementById("view-settings");
   const data = await api("/api/settings");
+  state.revealTools = data.reveal_tool_details !== false;
+  state.reduceMotion = !!data.reduce_motion;
+  document.body.classList.toggle("reduce-motion", state.reduceMotion);
   root.innerHTML = `
-    <div class="panel-head"><h2>Settings</h2><span class="muted">${data.provider}</span></div>
+    <div class="panel-head"><h2>Settings</h2><span class="muted">${escapeHtml(data.provider)}</span></div>
     <form id="settings-form" class="settings-form">
-      <label class="muted">Model<input name="llm_model" value="${escapeHtml(data.llm_model)}" /></label>
-      <label class="muted">OpenAI-compatible base URL<input name="llm_base_url" value="${escapeHtml(data.llm_base_url)}" /></label>
-      <label class="muted">API key ${data.llm_api_key_set ? `(${escapeHtml(data.llm_api_key_preview)})` : "(not set)"}<input name="llm_api_key" type="password" placeholder="leave blank to keep" /></label>
+      <label class="muted">Provider / model<input name="llm_model" value="${escapeHtml(data.llm_model)}" /></label>
+      <label class="muted">API base URL (OpenAI-compatible or local server)<input name="llm_base_url" value="${escapeHtml(data.llm_base_url)}" /></label>
+      <label class="muted">API key ${data.llm_api_key_set ? `(${escapeHtml(data.llm_api_key_preview)})` : "(not set — local reasoner stays available)"}<input name="llm_api_key" type="password" placeholder="leave blank to keep" /></label>
+      <label class="muted">Appearance
+        <select name="appearance"><option value="command-dark">command dark</option></select>
+      </label>
       <label class="muted"><input name="search_enabled" type="checkbox" ${data.search_enabled ? "checked" : ""} /> Enable web search</label>
-      <button type="submit">Save configuration</button>
+      <label class="muted"><input name="reveal_tool_details" type="checkbox" ${data.reveal_tool_details ? "checked" : ""} /> Expand tool payloads in chat</label>
+      <label class="muted"><input name="reduce_motion" type="checkbox" ${data.reduce_motion ? "checked" : ""} /> Reduce motion</label>
+      <label class="muted"><input name="local_only" type="checkbox" ${data.local_only ? "checked" : ""} /> Prefer local-first behavior</label>
+      <button type="submit">Save</button>
     </form>
-    <p class="muted">No credits or usage caps are imposed by KRYPTON. Keys stay on this machine.</p>`;
+    <p class="muted">KRYPTON does not impose credits or usage caps. Keys remain on this machine.</p>`;
   document.getElementById("settings-form").onsubmit = async (event) => {
     event.preventDefault();
     const form = event.target;
@@ -522,6 +748,10 @@ async function renderSettings() {
       llm_model: form.llm_model.value,
       llm_base_url: form.llm_base_url.value,
       search_enabled: form.search_enabled.checked,
+      appearance: form.appearance.value,
+      reveal_tool_details: form.reveal_tool_details.checked,
+      reduce_motion: form.reduce_motion.checked,
+      local_only: form.local_only.checked,
     };
     if (form.llm_api_key.value.trim()) payload.llm_api_key = form.llm_api_key.value.trim();
     await api("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
@@ -531,12 +761,14 @@ async function renderSettings() {
 }
 
 document.getElementById("new-session").onclick = startNewSession;
-document.getElementById("refresh-memory").onclick = loadMemory;
+document.getElementById("refresh-memory").onclick = () => loadMemory();
 document.getElementById("close-rail").onclick = closeRail;
-menuBtn.onclick = () => setRailOpen(!railEl.classList.contains("open"));
-backdropEl.onclick = closeRail;
+els.menu.onclick = () => setRailOpen(!els.rail.classList.contains("open"));
+els.backdrop.onclick = closeRail;
+document.getElementById("dock-more").onclick = () => setRailOpen(true);
+document.getElementById("inspector-toggle").onclick = () => document.querySelector(".os").classList.toggle("show-inspector");
 document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeRail(); }, true);
-document.querySelectorAll(".nav-btn, .dock button").forEach((btn) => {
+document.querySelectorAll(".nav-btn, .dock button[data-view]").forEach((btn) => {
   btn.onclick = () => setView(btn.dataset.view);
 });
 document.getElementById("omni").onsubmit = async (event) => {
@@ -549,34 +781,49 @@ document.getElementById("memory-form").onsubmit = async (event) => {
   event.preventDefault();
   const key = document.getElementById("memory-key").value.trim();
   const value = document.getElementById("memory-value").value.trim();
+  const category = document.getElementById("memory-category").value.trim() || "general";
   if (!key || !value) return;
-  await api("/api/memory", { method: "POST", body: JSON.stringify({ key, value }) });
+  await api("/api/memory", { method: "POST", body: JSON.stringify({ key, value, category }) });
   document.getElementById("memory-key").value = "";
   document.getElementById("memory-value").value = "";
   await loadMemory();
 };
-composerEl.onsubmit = async (event) => {
+document.getElementById("memory-search").onsubmit = async (event) => {
   event.preventDefault();
-  await sendMessage(promptEl.value);
+  await loadMemory(document.getElementById("memory-query").value.trim());
 };
-promptEl.addEventListener("keydown", (event) => {
+els.composer.onsubmit = async (event) => {
+  event.preventDefault();
+  await sendMessage(els.prompt.value);
+};
+els.prompt.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
-    composerEl.requestSubmit();
+    els.composer.requestSubmit();
   }
 });
 setInterval(() => {
-  clockEl.textContent = new Date().toISOString().replace("T", " ").slice(0, 19) + "Z";
+  els.clock.textContent = new Date().toISOString().replace("T", " ").slice(0, 19) + "Z";
 }, 1000);
 
 async function boot() {
   await loadHealth();
+  const settings = await api("/api/settings").catch(() => ({}));
+  state.revealTools = settings.reveal_tool_details !== false;
+  state.reduceMotion = !!settings.reduce_motion;
+  document.body.classList.toggle("reduce-motion", state.reduceMotion);
   await restoreSession();
   await loadSessions();
   await loadMemory();
   await loadActivity();
-  setView(state.view);
+  const hash = location.hash.replace(/^#/, "");
+  setView(TITLES[hash] ? hash : state.view);
 }
+
+window.addEventListener("hashchange", () => {
+  const name = location.hash.replace(/^#/, "");
+  if (name && name !== state.view) setView(name, true);
+});
 
 boot();
 setInterval(loadHealth, 20000);
