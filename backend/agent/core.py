@@ -44,6 +44,15 @@ class KryptonAgent:
             meta={"mode": result.get("mode"), "tool_calls": result.get("tool_calls", [])},
         )
         session = self.ctx.memory.get_or_create_session(session["id"])
+        try:
+            self.ctx.memory.log_activity(
+                "chat",
+                user_message[:80],
+                result["reply"][:240],
+                ok=result.get("mode") != "error",
+            )
+        except Exception:
+            pass
         return {
             "session": session,
             "message": stored,
@@ -113,9 +122,19 @@ class KryptonAgent:
     def _execute_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         try:
             result = self.ctx.tools.run(name, arguments or {})
-            return {"name": name, "arguments": arguments, "ok": True, "result": result}
+            executed = {"name": name, "arguments": arguments, "ok": True, "result": result}
         except ToolError as exc:
-            return {"name": name, "arguments": arguments, "ok": False, "result": {"error": str(exc)}}
+            executed = {"name": name, "arguments": arguments, "ok": False, "result": {"error": str(exc)}}
+        try:
+            self.ctx.memory.log_activity(
+                "tool",
+                name,
+                json.dumps(executed["result"])[:400],
+                ok=bool(executed["ok"]),
+            )
+        except Exception:
+            pass
+        return executed
 
     def _run_local(self, user_message: str) -> dict[str, Any]:
         plan = LocalReasoner(self).plan(user_message)
@@ -203,6 +222,9 @@ class LocalReasoner:
         if has_word("plan", "planning") or "break down" in lower or "how should i" in lower:
             steps.append({"name": "plan_tasks", "arguments": {"goal": text}})
 
+        if "list files" in lower or "list workspace" in lower:
+            steps.append({"name": "list_workspace", "arguments": {}})
+
         if has_word("search") or "look up" in lower or "find online" in lower or "web search" in lower:
             query = re.sub(
                 r"^(please\s+)?(search|look up|find online|web search)\s+(for\s+)?",
@@ -253,6 +275,9 @@ class LocalReasoner:
             elif name == "plan_tasks":
                 numbered = "\n".join(f"  {i}. {step}" for i, step in enumerate(result["steps"], 1))
                 lines.append(f"- Plan for {result['goal']}:\n{numbered}")
+            elif name == "list_workspace":
+                files = ", ".join(item["path"] for item in (result.get("files") or [])[:12])
+                lines.append(f"- Workspace files: {files or '(empty)'}")
             elif name == "web_search":
                 if result.get("status") != "ok" or not result.get("results"):
                     error = result.get("error") or "no results"

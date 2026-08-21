@@ -53,6 +53,22 @@ class MemoryStore:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS tasks (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    notes TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS activity (
+                    id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    detail TEXT NOT NULL,
+                    ok INTEGER NOT NULL,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
             conn.commit()
@@ -238,3 +254,87 @@ class MemoryStore:
             cursor = conn.execute("DELETE FROM facts")
             conn.commit()
             return cursor.rowcount
+
+    def add_task(self, title: str, notes: str = "", status: str = "open") -> dict[str, Any]:
+        task_id = str(uuid.uuid4())
+        now = _utc_now()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO tasks (id, title, status, notes, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (task_id, title.strip(), status, notes.strip(), now, now),
+            )
+            conn.commit()
+        return {
+            "id": task_id,
+            "title": title.strip(),
+            "status": status,
+            "notes": notes.strip(),
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    def list_tasks(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, title, status, notes, created_at, updated_at FROM tasks ORDER BY updated_at DESC"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_task(self, task_id: str, status: str | None = None, notes: str | None = None) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, title, status, notes, created_at, updated_at FROM tasks WHERE id = ?",
+                (task_id,),
+            ).fetchone()
+            if not row:
+                return None
+            current = dict(row)
+            next_status = status or current["status"]
+            next_notes = current["notes"] if notes is None else notes
+            now = _utc_now()
+            conn.execute(
+                "UPDATE tasks SET status = ?, notes = ?, updated_at = ? WHERE id = ?",
+                (next_status, next_notes, now, task_id),
+            )
+            conn.commit()
+            current["status"] = next_status
+            current["notes"] = next_notes
+            current["updated_at"] = now
+            return current
+
+    def delete_task(self, task_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def log_activity(self, kind: str, title: str, detail: str = "", ok: bool = True) -> dict[str, Any]:
+        item_id = str(uuid.uuid4())
+        now = _utc_now()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO activity (id, kind, title, detail, ok, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (item_id, kind, title, detail, 1 if ok else 0, now),
+            )
+            rows = conn.execute("SELECT id FROM activity ORDER BY created_at DESC").fetchall()
+            extra = [row["id"] for row in rows[200:]]
+            for extra_id in extra:
+                conn.execute("DELETE FROM activity WHERE id = ?", (extra_id,))
+            conn.commit()
+        return {"id": item_id, "kind": kind, "title": title, "detail": detail, "ok": ok, "created_at": now}
+
+    def list_activity(self, limit: int = 40) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, kind, title, detail, ok, created_at FROM activity ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        items = []
+        for row in rows:
+            item = dict(row)
+            item["ok"] = bool(item["ok"])
+            items.append(item)
+        return items

@@ -141,7 +141,13 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             "Execute the first step and capture evidence",
             "Review, adjust, and continue until the goal is met",
         ]
-        return {"goal": goal, "steps": steps}
+        created = []
+        for step in steps:
+            created.append(ctx.memory.add_task(step, notes=goal, status="open"))
+        return {"goal": goal, "steps": steps, "tasks": created}
+
+    def list_workspace() -> dict[str, Any]:
+        return {"files": ctx.workspace.list_tree()}
 
     def web_search(query: str, limit: int = 5) -> dict[str, Any]:
         if not ctx.settings.search_enabled:
@@ -176,25 +182,6 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
                 {
                     "title": strip_tags(titles[index]),
                     "url": unwrap(links[index]),
-                    "snippet": strip_tags(snippets[index]) if index < len(snippets) else "",
-                }
-            )
-        return {"status": "ok", "query": query, "results": results}
-
-        titles = re.findall(r'class="result__a"[^>]*>(.*?)</a>', response.text, flags=re.I | re.S)
-        links = re.findall(r'class="result__a"[^>]*href="([^"]+)"', response.text, flags=re.I)
-        snippets = re.findall(r'class="result__snippet"[^>]*>(.*?)</(?:a|td)>', response.text, flags=re.I | re.S)
-
-        def strip_tags(text: str) -> str:
-            clean = re.sub(r"<[^>]+>", " ", text)
-            return re.sub(r"\s+", " ", clean).strip()
-
-        results = []
-        for index in range(min(limit, len(titles), len(links))):
-            results.append(
-                {
-                    "title": strip_tags(titles[index]),
-                    "url": links[index],
                     "snippet": strip_tags(snippets[index]) if index < len(snippets) else "",
                 }
             )
@@ -297,5 +284,13 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
                 "required": ["query"],
             },
             handler=web_search,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="list_workspace",
+            description="List files in the personal coding workspace.",
+            parameters={"type": "object", "properties": {}},
+            handler=list_workspace,
         )
     )

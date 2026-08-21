@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -11,7 +11,10 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .agent import AgentContext, KryptonAgent
+from .agent.llm import LLMClient
 from .config import Settings, load_settings
+from .news import fetch_research
+from .workspace import WorkspaceError
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
@@ -28,6 +31,32 @@ class SessionRequest(BaseModel):
 class RememberRequest(BaseModel):
     key: str = Field(min_length=1)
     value: str = Field(min_length=1)
+
+
+class FileWriteRequest(BaseModel):
+    path: str = Field(min_length=1)
+    content: str = ""
+
+
+class TerminalRequest(BaseModel):
+    command: str = Field(min_length=1, max_length=400)
+
+
+class TaskCreateRequest(BaseModel):
+    title: str = Field(min_length=1)
+    notes: str = ""
+
+
+class TaskUpdateRequest(BaseModel):
+    status: str | None = None
+    notes: str | None = None
+
+
+class SettingsUpdateRequest(BaseModel):
+    llm_api_key: str | None = None
+    llm_base_url: str | None = None
+    llm_model: str | None = None
+    search_enabled: bool | None = None
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -54,6 +83,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "llm_configured": settings.llm_configured,
             "search_enabled": settings.search_enabled,
             "tools": [tool.name for tool in ctx.tools.list()],
+            "modules": [
+                "command",
+                "chat",
+                "code",
+                "signal",
+                "pulse",
+                "memory",
+                "plans",
+                "systems",
+                "settings",
+            ],
         }
 
     @app.get("/api/config")
@@ -64,6 +104,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "mode": "llm" if settings.llm_configured else "local",
             "model": settings.llm_model if settings.llm_configured else "krypton-local-reasoner",
             "search_enabled": settings.search_enabled,
+        }
+
+    @app.get("/api/status")
+    def system_status() -> dict[str, Any]:
+        facts = ctx.memory.search_facts("", limit=100)
+        sessions = ctx.memory.list_sessions()
+        tasks = ctx.memory.list_tasks()
+        files = ctx.workspace.list_tree()
+        return {
+            "version": __version__,
+            "mode": "llm" if settings.llm_configured else "local",
+            "model": settings.llm_model if settings.llm_configured else "krypton-local-reasoner",
+            "search_enabled": settings.search_enabled,
+            "counts": {
+                "facts": len(facts),
+                "sessions": len(sessions),
+                "tasks": len(tasks),
+                "open_tasks": len([item for item in tasks if item["status"] == "open"]),
+                "files": len([item for item in files if item["kind"] == "file"]),
+                "tools": len(ctx.tools.list()),
+            },
+            "tools": [tool.name for tool in ctx.tools.list()],
         }
 
     @app.get("/api/tools")
@@ -116,6 +178,101 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not deleted:
             raise HTTPException(status_code=404, detail="Fact not found")
         return {"deleted": key}
+
+    @app.get("/api/tasks")
+    def list_tasks() -> dict[str, Any]:
+        return {"tasks": ctx.memory.list_tasks()}
+
+    @app.post("/api/tasks")
+    def create_task(body: TaskCreateRequest) -> dict[str, Any]:
+        return {"task": ctx.memory.add_task(body.title, body.notes)}
+
+    @app.patch("/api/tasks/{task_id}")
+    def patch_task(task_id: str, body: TaskUpdateRequest) -> dict[str, Any]:
+        task = ctx.memory.update_task(task_id, status=body.status, notes=body.notes)
+        if not task:
+            raise HTTPException(status_code=404, detail="Task not found")
+        return {"task": task}
+
+    @app.delete("/api/tasks/{task_id}")
+    def remove_task(task_id: str) -> dict[str, Any]:
+        if not ctx.memory.delete_task(task_id):
+            raise HTTPException(status_code=404, detail="Task not found")
+        return {"deleted": task_id}
+
+    @app.get("/api/activity")
+    def list_activity() -> dict[str, Any]:
+        return {"activity": ctx.memory.list_activity()}
+
+    @app.get("/api/workspace/files")
+    def workspace_files() -> dict[str, Any]:
+        return {"root": str(ctx.workspace.root), "files": ctx.workspace.list_tree()}
+
+    @app.get("/api/workspace/file")
+    def workspace_read(path: str = Query(min_length=1)) -> dict[str, Any]:
+        try:
+            return ctx.workspace.read_file(path)
+        except WorkspaceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.put("/api/workspace/file")
+    def workspace_write(body: FileWriteRequest) -> dict[str, Any]:
+        try:
+            written = ctx.workspace.write_file(body.path, body.content)
+            ctx.memory.log_activity("workspace", f"Wrote {body.path}", ok=True)
+            return written
+        except WorkspaceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/workspace/terminal")
+    def workspace_terminal(body: TerminalRequest) -> dict[str, Any]:
+        try:
+            result = ctx.workspace.run(body.command)
+            ctx.memory.log_activity("terminal", body.command, result.get("stderr") or result.get("stdout") or "", ok=result["code"] == 0)
+            return result
+        except WorkspaceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/news")
+    def news(q: str = "artificial intelligence") -> dict[str, Any]:
+        return fetch_research(q, timeout=settings.request_timeout_seconds)
+
+    @app.get("/api/settings")
+    def get_settings() -> dict[str, Any]:
+        key = settings.llm_api_key.strip()
+        return {
+            "llm_configured": settings.llm_configured,
+            "llm_api_key_set": bool(key),
+            "llm_api_key_preview": ("••••" + key[-4:]) if len(key) >= 4 else ("set" if key else ""),
+            "llm_base_url": settings.llm_base_url,
+            "llm_model": settings.llm_model,
+            "search_enabled": settings.search_enabled,
+            "provider": "openai-compatible" if settings.llm_configured else "krypton-local-reasoner",
+        }
+
+    @app.put("/api/settings")
+    def update_settings(body: SettingsUpdateRequest) -> dict[str, Any]:
+        saved = ctx.settings_file.load()
+        if body.llm_api_key is not None:
+            key = body.llm_api_key.strip()
+            settings.llm_api_key = key
+            if key:
+                saved["llm_api_key"] = key
+            else:
+                saved.pop("llm_api_key", None)
+        if body.llm_base_url is not None:
+            settings.llm_base_url = body.llm_base_url.strip() or settings.llm_base_url
+            saved["llm_base_url"] = settings.llm_base_url
+        if body.llm_model is not None:
+            settings.llm_model = body.llm_model.strip() or settings.llm_model
+            saved["llm_model"] = settings.llm_model
+        if body.search_enabled is not None:
+            settings.search_enabled = body.search_enabled
+            saved["search_enabled"] = body.search_enabled
+        ctx.settings_file.save(saved)
+        agent.llm = LLMClient(settings)
+        ctx.memory.log_activity("settings", "Updated model configuration", ok=True)
+        return get_settings()
 
     @app.post("/api/chat")
     def chat(body: ChatRequest) -> dict[str, Any]:

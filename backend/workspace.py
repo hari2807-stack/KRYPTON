@@ -1,0 +1,141 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import subprocess
+from pathlib import Path
+from typing import Any
+
+ALLOWED_BINARIES = {
+    "ls",
+    "pwd",
+    "cat",
+    "head",
+    "wc",
+    "python3",
+    "pytest",
+    "git",
+}
+
+BLOCKED_ARGS = re.compile(r"[;&|`$<>]|\\|^\s*-rf\s")
+
+
+class WorkspaceError(Exception):
+    pass
+
+
+class Workspace:
+    """Sandboxed project files and constrained terminal."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root).resolve()
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._seed()
+
+    def _seed(self) -> None:
+        readme = self.root / "README.md"
+        sample = self.root / "main.py"
+        if not readme.exists():
+            readme.write_text(
+                "# KRYPTON Workspace\n\nPersonal project files live here. Paths stay inside this directory.\n",
+                encoding="utf-8",
+            )
+        if not sample.exists():
+            sample.write_text(
+                'def hello() -> str:\n    return "KRYPTON"\n\n\nif __name__ == "__main__":\n    print(hello())\n',
+                encoding="utf-8",
+            )
+
+    def resolve(self, rel: str) -> Path:
+        rel = (rel or "").strip().lstrip("/")
+        if not rel:
+            raise WorkspaceError("Path is required")
+        if rel.startswith("..") or "/../" in f"/{rel}/":
+            raise WorkspaceError("Path escapes the workspace")
+        target = (self.root / rel).resolve()
+        try:
+            target.relative_to(self.root)
+        except ValueError as exc:
+            raise WorkspaceError("Path escapes the workspace") from exc
+        return target
+
+    def list_tree(self) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        for path in sorted(self.root.rglob("*")):
+            if path.name.startswith("."):
+                continue
+            rel = str(path.relative_to(self.root)).replace(os.sep, "/")
+            items.append(
+                {
+                    "path": rel,
+                    "name": path.name,
+                    "kind": "dir" if path.is_dir() else "file",
+                    "size": 0 if path.is_dir() else path.stat().st_size,
+                }
+            )
+        return items
+
+    def read_file(self, rel: str) -> dict[str, Any]:
+        target = self.resolve(rel)
+        if not target.exists() or not target.is_file():
+            raise WorkspaceError("File not found")
+        if target.stat().st_size > 400_000:
+            raise WorkspaceError("File is too large to edit")
+        return {"path": rel, "content": target.read_text(encoding="utf-8", errors="replace")}
+
+    def write_file(self, rel: str, content: str) -> dict[str, Any]:
+        target = self.resolve(rel)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        return {"path": rel, "size": target.stat().st_size}
+
+    def run(self, command: str, timeout: float = 8.0) -> dict[str, Any]:
+        command = (command or "").strip()
+        if not command:
+            raise WorkspaceError("Command is required")
+        if BLOCKED_ARGS.search(command):
+            raise WorkspaceError("Command contains blocked shell control characters")
+        try:
+            parts = shlex.split(command)
+        except ValueError as exc:
+            raise WorkspaceError(f"Could not parse command: {exc}") from exc
+        binary = Path(parts[0]).name
+        if binary not in ALLOWED_BINARIES:
+            raise WorkspaceError(f"Binary not allowed: {binary}")
+        try:
+            completed = subprocess.run(
+                parts,
+                cwd=self.root,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise WorkspaceError("Command timed out") from exc
+        return {
+            "command": command,
+            "code": completed.returncode,
+            "stdout": completed.stdout[-8000:],
+            "stderr": completed.stderr[-4000:],
+        }
+
+
+class SettingsFile:
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+
+    def load(self) -> dict[str, Any]:
+        if not self.path.exists():
+            return {}
+        try:
+            return json.loads(self.path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return {}
+
+    def save(self, payload: dict[str, Any]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
