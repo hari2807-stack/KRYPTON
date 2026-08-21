@@ -43,6 +43,7 @@ class KryptonAgent:
             result["reply"],
             meta={"mode": result.get("mode"), "tool_calls": result.get("tool_calls", [])},
         )
+        session = self.ctx.memory.get_or_create_session(session["id"])
         return {
             "session": session,
             "message": stored,
