@@ -1,15 +1,46 @@
+const SUGGESTIONS = [
+  "calculate 24 / 6",
+  "remember that project is KRYPTON",
+  "what is my project",
+  "what time is it",
+  "plan a launch checklist",
+];
+
 const state = {
   sessionId: localStorage.getItem("krypton.sessionId") || null,
+  sending: false,
 };
 
 const logEl = document.getElementById("log");
 const sessionsEl = document.getElementById("sessions");
 const factsEl = document.getElementById("facts");
 const promptEl = document.getElementById("prompt");
+const sendEl = document.getElementById("send");
 const healthEl = document.getElementById("health-dot");
 const modeEl = document.getElementById("mode-label");
 const toolsEl = document.getElementById("tool-names");
 const titleEl = document.getElementById("session-title");
+const railEl = document.getElementById("rail");
+const backdropEl = document.getElementById("backdrop");
+
+function closeRail() {
+  railEl.classList.remove("open");
+  backdropEl.hidden = true;
+}
+
+function openRail() {
+  railEl.classList.add("open");
+  backdropEl.hidden = false;
+}
+
+function errorMessage(data, fallback) {
+  const detail = data && data.detail;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    return detail.map((item) => item.msg || JSON.stringify(item)).join("; ");
+  }
+  return fallback;
+}
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
@@ -18,29 +49,57 @@ async function api(path, options = {}) {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(data.detail || response.statusText || "Request failed");
+    throw new Error(errorMessage(data, response.statusText || "Request failed"));
   }
   return data;
 }
 
-function addMessage(role, content, meta) {
-  const div = document.createElement("div");
-  div.className = `msg ${role}`;
-  div.textContent = content;
-  if (meta) {
-    const info = document.createElement("div");
-    info.className = "meta";
-    info.textContent = meta;
-    div.appendChild(info);
+function renderEmpty() {
+  logEl.innerHTML = `
+    <div class="empty">
+      <h3>Ready when you are</h3>
+      <p>KRYPTON can calculate, remember facts, plan work, check the time, and search the web.</p>
+      <div class="suggestions">
+        ${SUGGESTIONS.map((item) => `<button type="button" class="suggestion">${item}</button>`).join("")}
+      </div>
+    </div>
+  `;
+  logEl.querySelectorAll(".suggestion").forEach((button) => {
+    button.onclick = () => sendMessage(button.textContent);
+  });
+}
+
+function addMessage(role, content, toolCalls, extraClass) {
+  const empty = logEl.querySelector(".empty");
+  if (empty) empty.remove();
+  const div = document.createElement("article");
+  div.className = `msg ${role}${extraClass ? ` ${extraClass}` : ""}`;
+  const who = document.createElement("div");
+  who.className = "who";
+  who.textContent = role === "user" ? "You" : "KRYPTON";
+  const body = document.createElement("div");
+  body.textContent = content;
+  div.append(who, body);
+  if (toolCalls && toolCalls.length) {
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    toolCalls.forEach((tool) => {
+      const pill = document.createElement("span");
+      pill.className = "tool-pill";
+      pill.textContent = tool.name || tool;
+      meta.appendChild(pill);
+    });
+    div.appendChild(meta);
   }
   logEl.appendChild(div);
   logEl.scrollTop = logEl.scrollHeight;
+  return div;
 }
 
 async function loadHealth() {
   try {
     const health = await api("/health");
-    healthEl.textContent = "online";
+    healthEl.textContent = health.llm_configured ? "online · llm" : "online · local";
     healthEl.className = "dot ok";
     modeEl.textContent = health.llm_configured ? "llm agent" : "local-first agent";
     toolsEl.innerHTML = "";
@@ -50,7 +109,7 @@ async function loadHealth() {
       chip.textContent = name;
       toolsEl.appendChild(chip);
     }
-  } catch (error) {
+  } catch (_error) {
     healthEl.textContent = "offline";
     healthEl.className = "dot bad";
   }
@@ -59,11 +118,34 @@ async function loadHealth() {
 async function loadSessions() {
   const data = await api("/api/sessions");
   sessionsEl.innerHTML = "";
+  if (!data.sessions.length) {
+    sessionsEl.innerHTML = '<div class="fact">No conversations yet.</div>';
+    return;
+  }
   for (const session of data.sessions) {
     const item = document.createElement("div");
     item.className = "session-item" + (session.id === state.sessionId ? " active" : "");
-    item.textContent = session.title;
+    item.setAttribute("role", "listitem");
+    const label = document.createElement("span");
+    label.textContent = session.title;
+    const remove = document.createElement("button");
+    remove.className = "danger tiny";
+    remove.type = "button";
+    remove.setAttribute("aria-label", `Delete ${session.title}`);
+    remove.textContent = "✕";
+    remove.onclick = async (event) => {
+      event.stopPropagation();
+      await api(`/api/sessions/${session.id}`, { method: "DELETE" });
+      if (state.sessionId === session.id) {
+        state.sessionId = null;
+        localStorage.removeItem("krypton.sessionId");
+        titleEl.textContent = "New session";
+        renderEmpty();
+      }
+      await loadSessions();
+    };
     item.onclick = () => selectSession(session.id);
+    item.append(label, remove);
     sessionsEl.appendChild(item);
   }
 }
@@ -78,8 +160,34 @@ async function loadMemory() {
   for (const fact of data.facts) {
     const item = document.createElement("div");
     item.className = "fact";
-    item.textContent = `${fact.key}: ${fact.value}`;
+    const text = document.createElement("span");
+    text.innerHTML = "";
+    const key = document.createElement("strong");
+    key.textContent = fact.key;
+    text.append(key, document.createTextNode(`: ${fact.value}`));
+    const remove = document.createElement("button");
+    remove.className = "danger tiny";
+    remove.type = "button";
+    remove.setAttribute("aria-label", `Forget ${fact.key}`);
+    remove.textContent = "✕";
+    remove.onclick = async () => {
+      await api(`/api/memory/${encodeURIComponent(fact.key)}`, { method: "DELETE" });
+      await loadMemory();
+    };
+    item.append(text, remove);
     factsEl.appendChild(item);
+  }
+}
+
+function paintMessages(messages) {
+  logEl.innerHTML = "";
+  if (!messages.length) {
+    renderEmpty();
+    return;
+  }
+  for (const message of messages) {
+    const tools = (message.meta && message.meta.tool_calls) || [];
+    addMessage(message.role, message.content, tools);
   }
 }
 
@@ -88,47 +196,35 @@ async function selectSession(sessionId) {
   localStorage.setItem("krypton.sessionId", sessionId);
   const data = await api(`/api/sessions/${sessionId}/messages`);
   titleEl.textContent = data.session.title;
-  logEl.innerHTML = "";
-  for (const message of data.messages) {
-    const tools = (message.meta && message.meta.tool_calls) || [];
-    const meta = tools.length ? `tools: ${tools.map((t) => t.name).join(", ")}` : "";
-    addMessage(message.role, message.content, meta);
-  }
+  paintMessages(data.messages);
   await loadSessions();
+  closeRail();
 }
 
-async function ensureSession() {
-  if (state.sessionId) {
-    try {
-      await selectSession(state.sessionId);
-      return;
-    } catch (_error) {
-      state.sessionId = null;
-    }
+async function restoreSession() {
+  if (!state.sessionId) {
+    titleEl.textContent = "New session";
+    renderEmpty();
+    return;
   }
-  const data = await api("/api/sessions", {
-    method: "POST",
-    body: JSON.stringify({ title: "New session" }),
-  });
-  await selectSession(data.session.id);
+  try {
+    await selectSession(state.sessionId);
+  } catch (_error) {
+    state.sessionId = null;
+    localStorage.removeItem("krypton.sessionId");
+    titleEl.textContent = "New session";
+    renderEmpty();
+  }
 }
 
-document.getElementById("new-session").onclick = async () => {
-  const data = await api("/api/sessions", {
-    method: "POST",
-    body: JSON.stringify({ title: "New session" }),
-  });
-  await selectSession(data.session.id);
-};
-
-document.getElementById("refresh-memory").onclick = loadMemory;
-
-document.getElementById("composer").onsubmit = async (event) => {
-  event.preventDefault();
-  const message = promptEl.value.trim();
-  if (!message) return;
+async function sendMessage(raw) {
+  const message = (raw || "").trim();
+  if (!message || state.sending) return;
+  state.sending = true;
+  sendEl.disabled = true;
   promptEl.value = "";
   addMessage("user", message);
+  const pending = addMessage("assistant", "Thinking…", [], "pending");
   try {
     const data = await api("/api/chat", {
       method: "POST",
@@ -136,17 +232,37 @@ document.getElementById("composer").onsubmit = async (event) => {
     });
     state.sessionId = data.session.id;
     localStorage.setItem("krypton.sessionId", state.sessionId);
-    const tools = data.tool_calls || [];
-    const meta = [data.mode, tools.length ? `tools: ${tools.map((t) => t.name).join(", ")}` : ""]
-      .filter(Boolean)
-      .join(" · ");
-    addMessage("assistant", data.reply, meta);
+    pending.remove();
+    addMessage("assistant", data.reply, data.tool_calls || []);
     titleEl.textContent = data.session.title;
     await loadSessions();
     await loadMemory();
   } catch (error) {
-    addMessage("assistant", `Error: ${error.message}`, "error");
+    pending.remove();
+    addMessage("assistant", `Error: ${error.message}`);
+  } finally {
+    state.sending = false;
+    sendEl.disabled = false;
+    promptEl.focus();
   }
+}
+
+document.getElementById("new-session").onclick = () => {
+  state.sessionId = null;
+  localStorage.removeItem("krypton.sessionId");
+  titleEl.textContent = "New session";
+  renderEmpty();
+  closeRail();
+  promptEl.focus();
+};
+
+document.getElementById("refresh-memory").onclick = loadMemory;
+document.getElementById("menu-toggle").onclick = openRail;
+backdropEl.onclick = closeRail;
+
+document.getElementById("composer").onsubmit = async (event) => {
+  event.preventDefault();
+  await sendMessage(promptEl.value);
 };
 
 promptEl.addEventListener("keydown", (event) => {
@@ -157,5 +273,6 @@ promptEl.addEventListener("keydown", (event) => {
 });
 
 loadHealth();
-ensureSession();
+restoreSession();
+loadSessions();
 loadMemory();

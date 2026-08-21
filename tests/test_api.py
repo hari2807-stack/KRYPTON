@@ -53,6 +53,29 @@ def test_chat_api_and_sessions(tmp_path: Path) -> None:
     empty = client.post("/api/chat", json={"session_id": session_id, "message": "   "})
     assert empty.status_code == 400
 
+def test_missing_session_and_delete(tmp_path: Path) -> None:
+    client = make_client(tmp_path)
+    missing = client.get("/api/sessions/not-a-real-session/messages")
+    assert missing.status_code == 404
+
+    created = client.post("/api/sessions", json={"title": "Temp"})
+    session_id = created.json()["session"]["id"]
+    listed_empty = client.get("/api/sessions")
+    assert listed_empty.json()["sessions"] == []
+    client.post("/api/chat", json={"session_id": session_id, "message": "hello"})
+    listed = client.get("/api/sessions")
+    assert any(item["id"] == session_id for item in listed.json()["sessions"])
+    deleted = client.delete(f"/api/sessions/{session_id}")
+    assert deleted.status_code == 200
+    gone = client.get(f"/api/sessions/{session_id}/messages")
+    assert gone.status_code == 404
+
+    home = client.get("/")
+    assert 'id="menu-toggle"' in home.text
+    icon = client.get("/favicon.svg")
+    assert icon.status_code == 200
+
+
 
 def test_memory_api(tmp_path: Path) -> None:
     client = make_client(tmp_path)

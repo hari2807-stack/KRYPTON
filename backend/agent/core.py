@@ -140,12 +140,16 @@ class LocalReasoner:
         lower = text.lower()
         steps: list[dict[str, Any]] = []
 
+        def has_word(*words: str) -> bool:
+            return any(re.search(rf"\b{re.escape(word)}\b", lower) for word in words)
+
         remember_match = re.search(
             r"(?:remember|store|save)(?:\s+that)?\s+(.+?)\s+(?:is|:)\s+(.+?)(?:\.|$)",
             text,
             flags=re.I,
         )
-        if remember_match:
+        stored = False
+        if remember_match and not re.search(r"\b(what|recall|did i)\b", lower):
             steps.append(
                 {
                     "name": "remember",
@@ -155,32 +159,37 @@ class LocalReasoner:
                     },
                 }
             )
+            stored = True
 
         recall_match = re.search(
             r"(?:what(?:'s| is)|recall|remember(?:ed)?)\s+(?:my\s+)?(.+?)(?:\?|$)",
             lower,
         )
-        if any(word in lower for word in ("recall", "what is my", "what's my", "do you remember", "what did i")):
+        if not stored and (
+            has_word("recall")
+            or "what is my" in lower
+            or "what's my" in lower
+            or "do you remember" in lower
+            or "what did i" in lower
+        ):
             key = ""
             if recall_match:
                 key = recall_match.group(1)
                 key = re.sub(r"^(my|the)\s+", "", key).strip(" ?.")
             steps.append({"name": "recall", "arguments": {"key": key, "query": key or text}})
 
-        if "forget" in lower:
-            key = re.sub(r".*forget(?:\s+my)?\s+", "", lower).strip(" ?.")
+        if has_word("forget"):
+            key = re.sub(r".*\bforget(?:\s+my)?\s+", "", lower).strip(" ?.")
             if key:
                 steps.append({"name": "forget", "arguments": {"key": key}})
 
-        if any(word in lower for word in ("list memory", "show memory", "what do you know")):
+        if "list memory" in lower or "show memory" in lower or "what do you know" in lower:
             steps.append({"name": "list_memory", "arguments": {}})
 
         math_match = re.search(r"(?:calculate|compute|what is|what's)\s+(.+)$", lower)
         bare_math = re.fullmatch(r"[\d\.\s\+\-\*\/\%\^\(\)]+", text)
         if lower.startswith("calculate") or lower.startswith("compute") or bare_math:
-            if lower.startswith("calculate"):
-                expression = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else text
-            elif lower.startswith("compute"):
+            if lower.startswith("calculate") or lower.startswith("compute"):
                 expression = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else text
             else:
                 expression = text
@@ -188,14 +197,19 @@ class LocalReasoner:
         elif math_match and re.search(r"[\d\+\-\*\/]", math_match.group(1)):
             steps.append({"name": "calculate", "arguments": {"expression": math_match.group(1).strip()}})
 
-        if any(word in lower for word in ("time", "date", "today", "utc")):
+        if has_word("time", "today", "clock") or re.search(r"\b(what|current)\s+date\b", lower) or re.search(r"\butc\b", lower):
             steps.append({"name": "current_time", "arguments": {}})
 
-        if any(word in lower for word in ("plan", "steps", "break down", "how should i")):
+        if has_word("plan", "planning") or "break down" in lower or "how should i" in lower:
             steps.append({"name": "plan_tasks", "arguments": {"goal": text}})
 
-        if any(word in lower for word in ("search", "look up", "find online", "web")):
-            query = re.sub(r"^(please\s+)?(search|look up|find online|web search)\s+(for\s+)?", "", text, flags=re.I)
+        if has_word("search") or "look up" in lower or "find online" in lower or "web search" in lower:
+            query = re.sub(
+                r"^(please\s+)?(search|look up|find online|web search)\s+(for\s+)?",
+                "",
+                text,
+                flags=re.I,
+            )
             steps.append({"name": "web_search", "arguments": {"query": query or text}})
 
         return {"intent": "tools" if steps else "chat", "steps": steps}
@@ -250,13 +264,13 @@ class LocalReasoner:
             else:
                 lines.append(f"- {name}: {json.dumps(result)}")
 
-        if any(word in lower for word in ("hello", "hi", "who are you")):
+        if re.search(r"\b(hello|hi|hey)\b", lower) or "who are you" in lower:
             lines.insert(0, "I am KRYPTON, your local-first AI agent.")
         return "\n".join(lines)
 
     def _chat(self, message: str) -> str:
         lower = message.lower().strip()
-        if any(word in lower for word in ("hello", "hi ", "hey")):
+        if re.search(r"\b(hello|hi|hey)\b", lower):
             return (
                 "Hello. I am KRYPTON, a local-first AI agent. "
                 "I can calculate, remember facts, plan tasks, check the time, and search the web."

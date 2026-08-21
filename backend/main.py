@@ -90,8 +90,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/sessions/{session_id}/messages")
     def session_messages(session_id: str) -> dict[str, Any]:
-        session = ctx.memory.get_or_create_session(session_id)
+        session = ctx.memory.get_session(session_id)
+        if not session:
+            raise HTTPException(status_code=404, detail="Session not found")
         return {"session": session, "messages": ctx.memory.get_messages(session_id)}
+
+    @app.delete("/api/sessions/{session_id}")
+    def delete_session(session_id: str) -> dict[str, Any]:
+        deleted = ctx.memory.delete_session(session_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Session not found")
+        return {"deleted": session_id}
 
     @app.get("/api/memory")
     def list_memory() -> dict[str, Any]:
@@ -124,6 +133,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         @app.get("/")
         def index() -> FileResponse:
             return FileResponse(FRONTEND_DIR / "index.html")
+
+        @app.get("/favicon.svg")
+        def favicon() -> FileResponse:
+            return FileResponse(FRONTEND_DIR / "favicon.svg")
 
     return app
 

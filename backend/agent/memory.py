@@ -57,8 +57,8 @@ class MemoryStore:
             )
             conn.commit()
 
-    def create_session(self, title: str = "New session") -> dict[str, Any]:
-        session_id = str(uuid.uuid4())
+    def create_session(self, title: str = "New session", session_id: str | None = None) -> dict[str, Any]:
+        session_id = session_id or str(uuid.uuid4())
         now = _utc_now()
         with self._lock, self._connect() as conn:
             conn.execute(
@@ -71,21 +71,39 @@ class MemoryStore:
     def list_sessions(self) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
-                "SELECT id, title, created_at, updated_at FROM sessions ORDER BY updated_at DESC"
+                """
+                SELECT s.id, s.title, s.created_at, s.updated_at
+                FROM sessions s
+                WHERE EXISTS (
+                    SELECT 1 FROM messages m WHERE m.session_id = s.id
+                )
+                ORDER BY s.updated_at DESC
+                """
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def get_or_create_session(self, session_id: str | None) -> dict[str, Any]:
-        if not session_id:
-            return self.create_session()
+    def get_session(self, session_id: str) -> dict[str, Any] | None:
         with self._lock, self._connect() as conn:
             row = conn.execute(
                 "SELECT id, title, created_at, updated_at FROM sessions WHERE id = ?",
                 (session_id,),
             ).fetchone()
-        if row:
-            return dict(row)
-        return self.create_session()
+        return dict(row) if row else None
+
+    def get_or_create_session(self, session_id: str | None) -> dict[str, Any]:
+        if not session_id:
+            return self.create_session()
+        existing = self.get_session(session_id)
+        if existing:
+            return existing
+        return self.create_session(session_id=session_id)
+
+    def delete_session(self, session_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+            cursor = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+            conn.commit()
+            return cursor.rowcount > 0
 
     def add_message(
         self,
@@ -130,10 +148,14 @@ class MemoryStore:
             rows = conn.execute(
                 """
                 SELECT id, session_id, role, content, meta, created_at
-                FROM messages
-                WHERE session_id = ?
+                FROM (
+                    SELECT id, session_id, role, content, meta, created_at
+                    FROM messages
+                    WHERE session_id = ?
+                    ORDER BY created_at DESC
+                    LIMIT ?
+                )
                 ORDER BY created_at ASC
-                LIMIT ?
                 """,
                 (session_id, limit),
             ).fetchall()

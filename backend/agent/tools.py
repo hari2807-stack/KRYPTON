@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
+from urllib.parse import unquote
+
 import httpx
 
 if TYPE_CHECKING:
@@ -146,12 +148,38 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             return {"status": "disabled", "query": query, "results": []}
         limit = max(1, min(int(limit or 5), 8))
         url = "https://html.duckduckgo.com/html/"
+        headers = {"User-Agent": "KRYPTON/1.0"}
         try:
-            with httpx.Client(timeout=ctx.settings.request_timeout_seconds, follow_redirects=True) as client:
+            with httpx.Client(timeout=ctx.settings.request_timeout_seconds, follow_redirects=True, headers=headers) as client:
                 response = client.post(url, data={"q": query})
                 response.raise_for_status()
         except Exception as exc:
             return {"status": "error", "query": query, "error": str(exc), "results": []}
+
+        titles = re.findall(r'class="result__a"[^>]*>(.*?)</a>', response.text, flags=re.I | re.S)
+        links = re.findall(r'class="result__a"[^>]*href="([^"]+)"', response.text, flags=re.I)
+        snippets = re.findall(r'class="result__snippet"[^>]*>(.*?)</(?:a|td)>', response.text, flags=re.I | re.S)
+
+        def strip_tags(text: str) -> str:
+            clean = re.sub(r"<[^>]+>", " ", text)
+            return re.sub(r"\s+", " ", clean).strip()
+
+        def unwrap(href: str) -> str:
+            match = re.search(r"uddg=([^&]+)", href)
+            if not match:
+                return href
+            return unquote(match.group(1))
+
+        results = []
+        for index in range(min(limit, len(titles), len(links))):
+            results.append(
+                {
+                    "title": strip_tags(titles[index]),
+                    "url": unwrap(links[index]),
+                    "snippet": strip_tags(snippets[index]) if index < len(snippets) else "",
+                }
+            )
+        return {"status": "ok", "query": query, "results": results}
 
         titles = re.findall(r'class="result__a"[^>]*>(.*?)</a>', response.text, flags=re.I | re.S)
         links = re.findall(r'class="result__a"[^>]*href="([^"]+)"', response.text, flags=re.I)
