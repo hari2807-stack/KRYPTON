@@ -263,7 +263,8 @@ body.rail-open { overflow: hidden; }
   .nav.open { transform: translateX(0); }
   .icon-btn, .close-rail { display: grid; place-items: center; }
   .topbar { grid-template-columns: 1fr auto; }
-  .omni, .clock, #inspector-toggle { display: none; }
+  .omni, .clock { display: none; }
+  #inspector-toggle { display: inline-flex; align-items: center; }
   .dock { display: grid; }
   .shell { padding-bottom: 56px; }
   .code-layout { grid-template-columns: 1fr; }
@@ -272,7 +273,7 @@ body.rail-open { overflow: hidden; }
   .empty { text-align: left; }
 }
 
-.lede { margin: 0 0 12px; color: var(--muted); max-width: 62ch; }
+.facts h2 { margin: 14px 0 6px; }
 .split-panels { display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 16px; }
 .workbench { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
 .panel { border: 1px solid var(--line); border-radius: 12px; padding: 12px; background: var(--panel); }
