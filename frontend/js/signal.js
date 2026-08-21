@@ -16,7 +16,7 @@
     varying vec3 vCol;
     void main() {
       gl_Position = uMVP * vec4(aPos, 1.0);
-      gl_PointSize = 14.0;
+      gl_PointSize = 22.0;
       vCol = aCol;
     }
   `;
@@ -131,6 +131,15 @@
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     const positions = [];
     const colors = [];
+    const wire = [
+      [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1],
+    ];
+    const edges = [[0, 2], [0, 3], [0, 4], [0, 5], [1, 2], [1, 3], [1, 4], [1, 5], [2, 4], [2, 5], [3, 4], [3, 5]];
+    edges.forEach(([a, b]) => {
+      positions.push(...wire[a], ...wire[b]);
+      colors.push(0.15, 0.55, 0.4, 0.15, 0.55, 0.4);
+    });
+    const lineCount = positions.length / 3;
     nodes.forEach((node) => {
       positions.push(node.x, node.y, node.z);
       colors.push(node.c[0], node.c[1], node.c[2]);
@@ -145,9 +154,10 @@
     gl.enableVertexAttribArray(colLoc);
     const aspect = canvas.width / Math.max(canvas.height, 1);
     const mvp = mul(perspective(0.9, aspect, 0.1, 20), rotation());
-    mvp[14] -= 2.4;
+    mvp[14] -= 2.8;
     gl.uniformMatrix4fv(mvpLoc, false, mvp);
-    gl.drawArrays(gl.POINTS, 0, nodes.length);
+    gl.drawArrays(gl.LINES, 0, lineCount);
+    gl.drawArrays(gl.POINTS, lineCount, nodes.length);
     yaw += 0.002;
     requestAnimationFrame(draw);
   }

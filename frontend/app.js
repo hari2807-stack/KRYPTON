@@ -422,6 +422,7 @@ async function renderCode() {
     event.preventDefault();
     const command = document.getElementById("term-cmd").value.trim();
     const out = document.getElementById("term-out");
+    if (!command) return;
     try {
       const result = await api("/api/workspace/terminal", { method: "POST", body: JSON.stringify({ command }) });
       out.textContent = `$ ${result.command}\n${result.stdout || ""}${result.stderr || ""}\nexit ${result.code}`;
