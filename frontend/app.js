@@ -85,9 +85,14 @@ function escapeHtml(value) {
     .replaceAll('"', "&quot;");
 }
 
-function setView(name) {
+function setView(name, fromHash) {
+  if (!TITLES[name]) name = "command";
   state.view = name;
   localStorage.setItem("krypton.view", name);
+  if (!fromHash) {
+    const next = "#" + name;
+    if (location.hash !== next) history.replaceState(null, "", next);
+  }
   document.querySelectorAll(".view").forEach((view) => view.classList.toggle("active", view.dataset.view === name));
   document.querySelectorAll(".nav-btn, .dock button[data-view]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.view === name);
@@ -811,8 +816,14 @@ async function boot() {
   await loadSessions();
   await loadMemory();
   await loadActivity();
-  setView(state.view);
+  const hash = location.hash.replace(/^#/, "");
+  setView(TITLES[hash] ? hash : state.view);
 }
+
+window.addEventListener("hashchange", () => {
+  const name = location.hash.replace(/^#/, "");
+  if (name && name !== state.view) setView(name, true);
+});
 
 boot();
 setInterval(loadHealth, 20000);
