@@ -81,6 +81,20 @@ class JobStartRequest(BaseModel):
     session_id: str | None = None
 
 
+def job_dispatch_message(title: str, notes: str = "") -> str:
+    """Build the operator message for a user-started job. Does not execute it."""
+    text = (title or "").strip()
+    extra = (notes or "").strip()
+    if extra and "not executed autonomously" not in extra.lower() and "recorded only" not in extra.lower():
+        text = f"{text}\n{extra}".strip()
+    lowered = text.lower()
+    for prefix in ("remind me to ", "remind me "):
+        if lowered.startswith(prefix):
+            text = text[len(prefix) :].strip()
+            break
+    return text or "continue recorded job"
+
+
 class SettingsUpdateRequest(BaseModel):
     llm_api_key: str | None = None
     llm_base_url: str | None = None
@@ -321,12 +335,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(status_code=409, detail="Job already has an active execution")
         body = body or JobStartRequest()
         session_id = body.session_id or existing.get("session_id")
-        title = (existing.get("title") or "").strip()
-        notes = (existing.get("notes") or "").strip()
-        if notes and "not executed autonomously" not in notes.lower() and "recorded only" not in notes.lower():
-            message = f"{title}\n{notes}".strip()
-        else:
-            message = title or "continue recorded job"
+        message = job_dispatch_message(existing.get("title") or "", existing.get("notes") or "")
         result = agent.run(session_id, message)
         new_execution = result.get("execution") or {}
         existing["execution_id"] = new_execution.get("id")

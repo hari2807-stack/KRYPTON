@@ -17,6 +17,7 @@ from backend.agent.decompose import (
     topological_order,
 )
 from backend.agent.operator import DEFAULT_POLICY
+from backend.agent.verify import verify_subgoal
 from backend.config import Settings
 from backend.main import create_app
 
@@ -301,3 +302,158 @@ def test_policy_metadata_does_not_auto_execute_writes(tmp_path: Path) -> None:
     assert pending["execution"]["status"] == "awaiting_approval"
     assert not (agent.ctx.workspace.root / "notes" / "policy.md").exists()
     assert (pending["execution"].get("operator") or {}).get("policy")
+
+
+def test_recorded_job_start_creates_new_execution_and_still_gates_writes(tmp_path: Path) -> None:
+    client = make_client(tmp_path)
+    recorded = client.post("/api/chat", json={"message": "remind me to write notes/p101-job.md with started"})
+    assert recorded.status_code == 200
+    assert recorded.json()["mode"] == "job"
+    recording_id = recorded.json()["execution"]["id"]
+    jobs = client.get("/api/jobs").json()["jobs"]
+    job = next(item for item in jobs if item.get("execution_id") == recording_id)
+    started = client.post(f"/api/jobs/{job['id']}/start", json={"session_id": recorded.json()["session"]["id"]})
+    assert started.status_code == 200
+    start_exec = started.json()["execution"]
+    assert start_exec["id"] != recording_id
+    assert start_exec["id"] != job["id"]
+    assert started.json()["job"]["execution_id"] == start_exec["id"]
+    assert started.json()["job"]["status"] == "linked"
+    events = client.get(f"/api/executions/{start_exec['id']}/events").json()["events"]
+    types = [item["type"] for item in events]
+    assert "execution_started" in types
+    assert "intent_detected" in types
+    assert "plan_created" in types
+    assert start_exec["status"] == "awaiting_approval"
+    assert start_exec["operator_state"] == "WAITING_FOR_APPROVAL"
+    target = client.app.state.ctx.workspace.root / "notes" / "p101-job.md"
+    assert not target.exists()
+
+
+def test_successful_dag_executes_a_before_b(tmp_path: Path) -> None:
+    agent = make_agent(tmp_path)
+    original_plan = LocalReasoner.plan
+
+    def fake_plan(self, message, context=None):
+        return {
+            "intent": "tools",
+            "goal": "A then B",
+            "constraints": [],
+            "steps": [
+                {"name": "list_workspace", "arguments": {}},
+                {"name": "calculate", "arguments": {"expression": "1+1"}},
+            ],
+        }
+
+    LocalReasoner.plan = fake_plan  # type: ignore[method-assign]
+    try:
+        result = agent.run(None, "run A then B")
+    finally:
+        LocalReasoner.plan = original_plan  # type: ignore[method-assign]
+    names = [call["name"] for call in result["tool_calls"]]
+    assert names == ["list_workspace", "calculate"]
+    assert all(call["ok"] is True for call in result["tool_calls"])
+    assert names.index("list_workspace") < names.index("calculate")
+
+
+def test_cyclic_plan_rejected_through_agent_run(tmp_path: Path) -> None:
+    agent = make_agent(tmp_path)
+    invoked: list[str] = []
+    original = agent.ctx.tools.run
+
+    def guarded(name: str, arguments: dict) -> dict:
+        invoked.append(name)
+        return original(name, arguments)
+
+    agent.ctx.tools.run = guarded  # type: ignore[method-assign]
+    original_plan = LocalReasoner.plan
+
+    def fake_plan(self, message, context=None):
+        return {
+            "intent": "tools",
+            "goal": "cycle",
+            "constraints": [],
+            "steps": [
+                {"name": "list_workspace", "subgoal_id": "a", "depends_on": ["b"], "arguments": {}},
+                {"name": "calculate", "subgoal_id": "b", "depends_on": ["a"], "arguments": {"expression": "1+1"}},
+            ],
+        }
+
+    LocalReasoner.plan = fake_plan  # type: ignore[method-assign]
+    try:
+        result = agent.run(None, "cyclic dag")
+    finally:
+        LocalReasoner.plan = original_plan  # type: ignore[method-assign]
+        agent.ctx.tools.run = original  # type: ignore[method-assign]
+    assert invoked == []
+    assert result["tool_calls"] == []
+    assert result["execution"]["status"] == "error"
+    assert "PLAN ERROR" in (result["reply"] or "") or "cyclic" in (result.get("error") or result["reply"] or "").lower()
+    events = agent.ctx.memory.list_events(result["execution"]["id"])
+    assert not any(item["type"] == "tool_started" for item in events)
+
+
+def test_write_verification_uses_independent_workspace_state(tmp_path: Path) -> None:
+    agent = make_agent(tmp_path)
+    pending = agent.run(None, "write notes/p101-verify.md with verified")
+    assert pending["execution"]["status"] == "awaiting_approval"
+    fake_ok = {
+        "name": "write_file",
+        "ok": True,
+        "result": {"path": "notes/p101-verify.md"},
+    }
+    subgoal = {
+        "id": "sg_w",
+        "capability": "write_file",
+        "arguments": {"path": "notes/p101-verify.md", "content": "verified"},
+        "expected_result": "workspace file exists at the written path",
+    }
+    independent = verify_subgoal(subgoal, fake_ok, workspace=agent.ctx.workspace)
+    assert fake_ok["ok"] is True
+    assert independent["passed"] is False
+    approved = agent.resolve_approval(pending["execution"]["id"], True)
+    disk = agent.ctx.workspace.read_file("notes/p101-verify.md")
+    assert disk["content"] == "verified"
+    last = ((approved["execution"].get("operator") or {}).get("verification") or {}).get("last") or {}
+    assert last.get("passed") is True
+    assert "exists=True" in (last.get("observed") or "")
+    assert last.get("expected")
+
+
+def test_last_success_and_last_failure_facts(tmp_path: Path) -> None:
+    agent = make_agent(tmp_path)
+    success = agent.run(None, "calculate 8+1")
+    assert success["execution"]["status"] == "complete"
+    intent = str(success["execution"].get("intent") or "tools").replace(" ", "_").lower()[:40]
+    stored_success = agent.ctx.memory.recall(f"last_success_{intent}")
+    assert stored_success is not None
+    assert stored_success["key"] == f"last_success_{intent}"
+    assert stored_success["value"]
+    failed = agent.run(success["session"]["id"], "read file notes/missing-p101.md")
+    assert any(call["name"] == "read_file" and call["ok"] is False for call in failed["tool_calls"])
+    stored_failure = agent.ctx.memory.recall("last_failure_read_file")
+    assert stored_failure is not None
+    assert stored_failure["key"] == "last_failure_read_file"
+    assert stored_failure["value"]
+
+
+def test_delete_file_pauses_then_verifies_after_approval(tmp_path: Path) -> None:
+    agent = make_agent(tmp_path)
+    target = agent.ctx.workspace.root / "notes" / "inbox.md"
+    assert target.exists()
+    pending = agent.run(None, "delete file notes/inbox.md")
+    assert pending["execution"]["status"] == "awaiting_approval"
+    assert pending["execution"]["pending"]["name"] == "delete_file"
+    assert target.exists()
+    assert not any(call.get("name") == "delete_file" and call.get("ok") for call in pending.get("tool_calls") or [])
+    approved = agent.resolve_approval(pending["execution"]["id"], True)
+    assert not target.exists()
+    last = ((approved["execution"].get("operator") or {}).get("verification") or {}).get("last") or {}
+    assert last.get("capability") == "delete_file"
+    assert last.get("passed") is True
+    try:
+        agent.ctx.workspace.read_file("notes/inbox.md")
+        raise AssertionError("deleted file should not be readable")
+    except Exception as exc:
+        if "should not be readable" in str(exc):
+            raise
