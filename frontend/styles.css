@@ -227,7 +227,11 @@ textarea { resize: none; min-height: 48px; }
 }
 .layer-block { margin-bottom: 10px; }
 .layer-block h3 { margin: 0 0 4px; font-size: 11px; letter-spacing: 0.1em; color: var(--accent); }
-.operator-panel .kv { display: grid; grid-template-columns: 88px 1fr; gap: 4px 8px; font-family: "IBM Plex Sans", sans-serif; }
+.operator-hud { border: 1px solid var(--line); padding: 12px; margin-bottom: 14px; }
+.operator-hud .kv, .verification-panel .kv, .context-digest .kv { display: grid; grid-template-columns: 88px 1fr; gap: 4px 8px; font-size: 12px; }
+.subgoal-list { display: grid; gap: 4px; margin-top: 8px; font-size: 12px; }
+.subgoal-row b { font-family: "IBM Plex Mono", monospace; color: var(--accent); margin-right: 6px; }
+.verification-panel, .context-digest { display: grid; gap: 6px; margin-bottom: 16px; font-size: 12px; }
 .operator-state { color: var(--accent); letter-spacing: 0.08em; font-size: 12px; margin-bottom: 8px; }
 .run-item {
   display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center;

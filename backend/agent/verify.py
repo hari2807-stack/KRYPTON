@@ -1,0 +1,125 @@
+from __future__ import annotations
+
+from typing import Any
+
+
+def _clip(value: Any, limit: int = 180) -> str:
+    text = str(value or "")
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1] + "…"
+
+
+def verify_subgoal(
+    subgoal: dict[str, Any],
+    executed: dict[str, Any] | None,
+    *,
+    workspace: Any | None = None,
+    memory: Any | None = None,
+) -> dict[str, Any]:
+    """Compare expected result to observable state. Tool ok is not sufficient."""
+    expected = subgoal.get("expected_result") or "observable result"
+    capability = subgoal.get("capability")
+    arguments = subgoal.get("arguments") or {}
+    result = (executed or {}).get("result") if executed else None
+    invoked = executed is not None
+    tool_ok = bool(executed and executed.get("ok"))
+    passed = False
+    observed = "not executed"
+
+    if not invoked:
+        observed = "not executed"
+    elif not capability:
+        observed = "no capability"
+    elif capability == "list_workspace":
+        files = (result or {}).get("files") if isinstance(result, dict) else None
+        if isinstance(files, list):
+            count = len([item for item in files if item.get("kind") == "file"])
+            observed = f"workspace files={count}"
+            passed = True
+        else:
+            observed = "workspace listing missing files array"
+    elif capability == "calculate":
+        value = (result or {}).get("result") if isinstance(result, dict) else None
+        observed = f"result={value}"
+        passed = isinstance(value, (int, float))
+    elif capability == "current_time":
+        observed = str((result or {}).get("iso") or (result or {}).get("human") or result)
+        passed = bool(isinstance(result, dict) and (result.get("iso") or result.get("human")))
+    elif capability == "remember":
+        key = arguments.get("key")
+        stored = memory.recall(key) if memory and key else None
+        observed = f"memory key={key} present={bool(stored)}"
+        passed = bool(stored) and str(stored.get("key") or "").lower() == str(key or "").strip().lower()
+    elif capability == "recall":
+        status = (result or {}).get("status") if isinstance(result, dict) else None
+        observed = f"recall status={status}"
+        passed = status in {"found", "search", "missing"}
+    elif capability == "forget":
+        key = arguments.get("key")
+        present = bool(memory.recall(key)) if memory and key else None
+        observed = f"forget key={key} still_present={present}"
+        passed = present is False
+    elif capability == "list_memory":
+        facts = (result or {}).get("facts") if isinstance(result, dict) else None
+        observed = f"facts={len(facts) if isinstance(facts, list) else 'missing'}"
+        passed = isinstance(facts, list)
+    elif capability == "plan_tasks":
+        steps = (result or {}).get("steps") if isinstance(result, dict) else None
+        observed = f"plan steps={len(steps) if isinstance(steps, list) else 'missing'}"
+        passed = isinstance(steps, list) and len(steps) > 0
+    elif capability == "web_search":
+        status = (result or {}).get("status") if isinstance(result, dict) else None
+        results = (result or {}).get("results") if isinstance(result, dict) else None
+        observed = f"search status={status} results={len(results) if isinstance(results, list) else 0}"
+        passed = status in {"ok", "disabled", "error"} and isinstance(results, list)
+    elif capability == "read_file":
+        path = arguments.get("path")
+        content = (result or {}).get("content") if isinstance(result, dict) else None
+        if not tool_ok:
+            observed = _clip((result or {}).get("error") if isinstance(result, dict) else result)
+            passed = False
+        else:
+            observed = f"read path={(result or {}).get('path') if isinstance(result, dict) else path} chars={len(content or '')}"
+            passed = isinstance(content, str) and (not path or (isinstance(result, dict) and result.get("path") == path))
+    elif capability == "write_file":
+        path = arguments.get("path")
+        exists = False
+        if workspace and path:
+            try:
+                workspace.read_file(path)
+                exists = True
+            except Exception:
+                exists = False
+        observed = f"write path={path} exists={exists}"
+        passed = bool(exists)
+    elif capability == "delete_file":
+        path = arguments.get("path")
+        exists = True
+        if workspace and path:
+            try:
+                workspace.read_file(path)
+                exists = True
+            except Exception:
+                exists = False
+        else:
+            exists = None
+        observed = f"delete path={path} exists={exists}"
+        passed = exists is False
+    else:
+        observed = _clip(result)
+        passed = False
+
+    if executed and executed.get("ok") is False and capability not in {"web_search", "recall"}:
+        error = (result or {}).get("error") if isinstance(result, dict) else None
+        if error:
+            observed = _clip(error)
+        passed = False
+
+    return {
+        "subgoal_id": subgoal.get("id"),
+        "capability": capability,
+        "expected": expected,
+        "observed": observed,
+        "passed": bool(passed),
+    }
