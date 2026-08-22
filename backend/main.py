@@ -6,6 +6,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from .agent.stream import sse_response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -108,6 +109,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "llm_configured": settings.llm_configured,
             "search_enabled": settings.search_enabled,
             "tools": [tool.name for tool in ctx.tools.list()],
+            "streaming": "sse",
             "modules": [
                 "command",
                 "chat",
@@ -353,6 +355,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
+    @app.post("/api/chat/stream")
+    def chat_stream(body: ChatRequest):
+        message = body.message.strip()
+        if not message:
+            raise HTTPException(status_code=400, detail="Message is required")
+        return sse_response(lambda emit: agent.run(body.session_id, message, on_event=emit))
+
     @app.get("/api/executions/{execution_id}")
     def get_execution(execution_id: str) -> dict[str, Any]:
         execution = ctx.memory.get_execution(execution_id)
@@ -371,6 +380,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return agent.resolve_approval(execution_id, body.approved)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/executions/{execution_id}/approval/stream")
+    def resolve_execution_stream(execution_id: str, body: ApprovalRequest):
+        execution = ctx.memory.get_execution(execution_id)
+        if not execution:
+            raise HTTPException(status_code=404, detail="Execution not found")
+        if execution["status"] != "awaiting_approval" or not execution.get("pending"):
+            raise HTTPException(status_code=400, detail="Execution is not waiting for approval")
+        return sse_response(
+            lambda emit: agent.resolve_approval(execution_id, body.approved, on_event=emit)
+        )
 
     if FRONTEND_DIR.exists():
         app.mount("/assets", StaticFiles(directory=FRONTEND_DIR), name="assets")

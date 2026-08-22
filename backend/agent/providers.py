@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
 from typing import Any, Protocol
 
 import httpx
@@ -69,4 +71,86 @@ class OpenAICompatibleProvider:
             "tool_calls": message.get("tool_calls") or [],
             "provider": self.id,
             "model": self.settings.llm_model,
+            "streamed": False,
         }
+
+    def complete_stream(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        on_delta: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
+        if not self.available:
+            raise LLMError("OpenAI-compatible provider is not enabled")
+        key = self.settings.llm_api_key.strip() or "krypton-local"
+        headers = {
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+        }
+        payload: dict[str, Any] = {
+            "model": self.settings.llm_model,
+            "messages": messages,
+            "temperature": 0.2,
+            "stream": True,
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+        url = self.settings.llm_base_url.rstrip("/") + "/chat/completions"
+        try:
+            with httpx.Client(timeout=self.settings.request_timeout_seconds) as client:
+                with client.stream("POST", url, headers=headers, json=payload) as response:
+                    if response.status_code >= 400:
+                        raise LLMError(f"LLM stream failed: HTTP {response.status_code}")
+                    pieces: list[str] = []
+                    tool_acc: dict[int, dict[str, Any]] = {}
+                    for raw in response.iter_lines():
+                        if not raw:
+                            continue
+                        line = raw.decode() if isinstance(raw, bytes) else raw
+                        if not line.startswith("data:"):
+                            continue
+                        data = line[5:].strip()
+                        if data == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data)
+                        except json.JSONDecodeError:
+                            continue
+                        choices = chunk.get("choices") or []
+                        if not choices:
+                            continue
+                        delta = choices[0].get("delta") or {}
+                        piece = delta.get("content") or ""
+                        if piece:
+                            pieces.append(piece)
+                            if on_delta:
+                                on_delta(piece)
+                        for call in delta.get("tool_calls") or []:
+                            idx = int(call.get("index") or 0)
+                            slot = tool_acc.setdefault(
+                                idx,
+                                {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+                            )
+                            if call.get("id"):
+                                slot["id"] = call["id"]
+                            if call.get("type"):
+                                slot["type"] = call["type"]
+                            function = call.get("function") or {}
+                            if function.get("name"):
+                                slot["function"]["name"] += function["name"]
+                            if function.get("arguments"):
+                                slot["function"]["arguments"] += function["arguments"]
+            return {
+                "content": "".join(pieces),
+                "tool_calls": [tool_acc[index] for index in sorted(tool_acc)],
+                "provider": self.id,
+                "model": self.settings.llm_model,
+                "streamed": True,
+            }
+        except (LLMError, httpx.HTTPError, json.JSONDecodeError):
+            result = self.complete(messages, tools)
+            result["streamed"] = False
+            result["stream_fallback"] = True
+            return result
