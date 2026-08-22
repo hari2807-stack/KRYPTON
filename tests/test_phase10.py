@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -457,3 +458,82 @@ def test_delete_file_pauses_then_verifies_after_approval(tmp_path: Path) -> None
     except Exception as exc:
         if "should not be readable" in str(exc):
             raise
+
+
+def test_ready_subgoals_never_run_concurrently(tmp_path: Path) -> None:
+    agent = make_agent(tmp_path)
+    lock = threading.Lock()
+    in_flight = 0
+    max_flight = 0
+    original = agent.ctx.tools.run
+
+    def guarded(name: str, arguments: dict) -> dict:
+        nonlocal in_flight, max_flight
+        with lock:
+            in_flight += 1
+            max_flight = max(max_flight, in_flight)
+        try:
+            return original(name, arguments)
+        finally:
+            with lock:
+                in_flight -= 1
+
+    agent.ctx.tools.run = guarded  # type: ignore[method-assign]
+    original_plan = LocalReasoner.plan
+
+    def fake_plan(self, message, context=None):
+        return {
+            "intent": "tools",
+            "goal": "two ready tools",
+            "constraints": [],
+            "steps": [
+                {"name": "list_workspace", "subgoal_id": "a", "depends_on": [], "arguments": {}},
+                {"name": "calculate", "subgoal_id": "b", "depends_on": [], "arguments": {"expression": "2+2"}},
+            ],
+        }
+
+    LocalReasoner.plan = fake_plan  # type: ignore[method-assign]
+    try:
+        result = agent.run(None, "two independent tools")
+    finally:
+        LocalReasoner.plan = original_plan  # type: ignore[method-assign]
+        agent.ctx.tools.run = original  # type: ignore[method-assign]
+    names = [call["name"] for call in result["tool_calls"]]
+    assert set(names) == {"list_workspace", "calculate"}
+    assert all(call["ok"] is True for call in result["tool_calls"])
+    assert max_flight == 1
+    assert in_flight == 0
+
+
+def test_plan_created_emitted_exactly_once(tmp_path: Path) -> None:
+    agent = make_agent(tmp_path)
+    live: list[dict] = []
+    result = agent.run(None, "calculate 5+5", on_event=live.append)
+    created = [item for item in live if item.get("type") == "plan_created"]
+    assert len(created) == 1
+    stored = [item for item in agent.ctx.memory.list_events(result["execution"]["id"]) if item.get("type") == "plan_created"]
+    assert len(stored) == 1
+
+
+def test_operator_projection_includes_subgoal_planning_fields(tmp_path: Path) -> None:
+    client = make_client(tmp_path)
+    pending = client.post("/api/chat", json={"message": "write notes/p102-hud.md with secretbody"})
+    execution = pending.json()["execution"]
+    assert execution["status"] == "awaiting_approval"
+    stored = (execution.get("operator") or {}).get("subgoals") or []
+    assert stored
+    assert "intent" in stored[0]
+    assert "arguments" in stored[0]
+    assert "rationale" in stored[0]
+    assert "expected_result" in stored[0]
+    presence = client.get("/api/operator").json()
+    assert presence["execution_id"] == execution["id"]
+    hud = presence.get("subgoals") or []
+    assert hud
+    item = hud[0]
+    assert item.get("intent")
+    assert item.get("rationale")
+    assert item.get("expected_result")
+    assert (item.get("arguments") or {}).get("path") == "notes/p102-hud.md"
+    assert (item.get("arguments") or {}).get("content") != "secretbody"
+

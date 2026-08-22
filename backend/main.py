@@ -16,6 +16,7 @@ from .agent.operator import OPERATOR_STATES
 from .agent.runs import ACTIVE_STATUSES
 from .agent.stream import sse_response
 from .agent.suggestions import build_suggestions
+from .agent.events import redact
 from .config import Settings, load_settings
 from .news import fetch_research
 from .workspace import WorkspaceError
@@ -262,11 +263,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 {
                     "id": item.get("id"),
                     "title": item.get("title"),
+                    "intent": item.get("intent"),
                     "capability": item.get("capability"),
+                    "arguments": redact(
+                        {key: ("[omitted]" if key == "content" else value) for key, value in (item.get("arguments") or {}).items()}
+                    ),
                     "risk": item.get("risk"),
                     "status": item.get("status"),
                     "depends_on": item.get("depends_on") or [],
                     "requires_approval": item.get("requires_approval"),
+                    "rationale": item.get("rationale"),
+                    "expected_result": item.get("expected_result"),
                 }
                 for item in (operator.get("subgoals") or [])
             ]

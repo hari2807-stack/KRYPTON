@@ -125,9 +125,12 @@ def subgoals_from_steps(
     index = start
     for step in steps or []:
         subgoal_id = str(step.get("subgoal_id") or f"sg_{index}")
-        deps = list(step.get("depends_on") or depends_on or [])
-        if chain and previous_id and not deps:
-            deps = [previous_id]
+        if "depends_on" in step:
+            deps = list(step.get("depends_on") or [])
+        else:
+            deps = list(depends_on or [])
+            if chain and previous_id and not deps:
+                deps = [previous_id]
         subgoals.append(
             make_subgoal(
                 subgoal_id=subgoal_id,
