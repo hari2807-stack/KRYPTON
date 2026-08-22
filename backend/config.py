@@ -23,8 +23,21 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://api.openai.com/v1"
     llm_model: str = "gpt-4o-mini"
     search_enabled: bool = True
-    max_tool_rounds: int = 6
+    max_tool_rounds: int = 8
     request_timeout_seconds: float = 30.0
+    llm_provider: str = "auto"
+
+    def ensure_data_dir(self) -> Path:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        return self.data_dir
+
+    @property
+    def llm_configured(self) -> bool:
+        if self.llm_provider == "local-reasoner":
+            return False
+        if self.llm_provider == "openai-compatible":
+            return True
+        return bool(self.llm_api_key.strip())
 
     def ensure_data_dir(self) -> Path:
         self.data_dir.mkdir(parents=True, exist_ok=True)

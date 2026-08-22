@@ -26,5 +26,7 @@ class AgentContext:
             self.settings.llm_base_url = str(saved["llm_base_url"])
         if saved.get("llm_model"):
             self.settings.llm_model = str(saved["llm_model"])
+        if saved.get("llm_provider"):
+            self.settings.llm_provider = str(saved["llm_provider"])
         if "search_enabled" in saved:
             self.settings.search_enabled = bool(saved["search_enabled"])

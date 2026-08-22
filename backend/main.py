@@ -20,8 +20,12 @@ FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
 
 class ChatRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=8000)
+    message: str = Field(min_length=1)
     session_id: str | None = None
+
+
+class ApprovalRequest(BaseModel):
+    approved: bool = True
 
 
 class SessionRequest(BaseModel):
@@ -59,6 +63,7 @@ class SettingsUpdateRequest(BaseModel):
     reduce_motion: bool | None = None
     reveal_tool_details: bool | None = None
     local_only: bool | None = None
+    llm_provider: str | None = None
 
 
 class FileWriteRequest(BaseModel):
@@ -299,6 +304,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "reduce_motion": bool(saved.get("reduce_motion", False)),
             "reveal_tool_details": bool(saved.get("reveal_tool_details", True)),
             "local_only": bool(saved.get("local_only", True)),
+            "llm_provider": saved.get("llm_provider") or settings.llm_provider,
             "provider": "openai-compatible" if settings.llm_configured else "krypton-local-reasoner",
         }
 
@@ -329,6 +335,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             saved["reveal_tool_details"] = body.reveal_tool_details
         if body.local_only is not None:
             saved["local_only"] = body.local_only
+        if body.llm_provider is not None:
+            settings.llm_provider = body.llm_provider.strip() or settings.llm_provider
+            saved["llm_provider"] = settings.llm_provider
         ctx.settings_file.save(saved)
         agent.llm = LLMClient(settings)
         ctx.memory.log_activity("settings", "Updated model configuration", ok=True)
@@ -343,6 +352,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return agent.run(body.session_id, message)
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @app.get("/api/executions/{execution_id}")
+    def get_execution(execution_id: str) -> dict[str, Any]:
+        execution = ctx.memory.get_execution(execution_id)
+        if not execution:
+            raise HTTPException(status_code=404, detail="Execution not found")
+        return {"execution": execution}
+
+    @app.get("/api/sessions/{session_id}/execution")
+    def session_execution(session_id: str) -> dict[str, Any]:
+        execution = ctx.memory.latest_execution(session_id)
+        return {"execution": execution}
+
+    @app.post("/api/executions/{execution_id}/approval")
+    def resolve_execution(execution_id: str, body: ApprovalRequest) -> dict[str, Any]:
+        try:
+            return agent.resolve_approval(execution_id, body.approved)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     if FRONTEND_DIR.exists():
         app.mount("/assets", StaticFiles(directory=FRONTEND_DIR), name="assets")

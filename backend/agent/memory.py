@@ -69,6 +69,19 @@ class MemoryStore:
                     ok INTEGER NOT NULL,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS executions (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    intent TEXT NOT NULL,
+                    plan TEXT NOT NULL,
+                    steps TEXT NOT NULL,
+                    pending TEXT,
+                    resume TEXT,
+                    reply TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             fact_cols = {row[1] for row in conn.execute("PRAGMA table_info(facts)")}
@@ -361,3 +374,65 @@ class MemoryStore:
             item["ok"] = bool(item["ok"])
             items.append(item)
         return items
+
+    def save_execution(self, payload: dict[str, Any]) -> dict[str, Any]:
+        now = _utc_now()
+        item = {
+            "id": payload.get("id") or str(uuid.uuid4()),
+            "session_id": payload["session_id"],
+            "status": payload.get("status") or "planning",
+            "intent": payload.get("intent") or "",
+            "plan": payload.get("plan") or [],
+            "steps": payload.get("steps") or [],
+            "pending": payload.get("pending"),
+            "resume": payload.get("resume"),
+            "reply": payload.get("reply") or "",
+            "created_at": payload.get("created_at") or now,
+            "updated_at": now,
+        }
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO executions (id, session_id, status, intent, plan, steps, pending, resume, reply, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    status=excluded.status, intent=excluded.intent, plan=excluded.plan, steps=excluded.steps,
+                    pending=excluded.pending, resume=excluded.resume, reply=excluded.reply, updated_at=excluded.updated_at
+                """,
+                (
+                    item["id"],
+                    item["session_id"],
+                    item["status"],
+                    item["intent"],
+                    json.dumps(item["plan"]),
+                    json.dumps(item["steps"]),
+                    json.dumps(item["pending"]) if item["pending"] is not None else None,
+                    json.dumps(item["resume"]) if item["resume"] is not None else None,
+                    item["reply"],
+                    item["created_at"],
+                    item["updated_at"],
+                ),
+            )
+            conn.commit()
+        return item
+
+    def get_execution(self, execution_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM executions WHERE id = ?", (execution_id,)).fetchone()
+        return self._row_to_execution(row) if row else None
+
+    def latest_execution(self, session_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM executions WHERE session_id = ? ORDER BY updated_at DESC LIMIT 1",
+                (session_id,),
+            ).fetchone()
+        return self._row_to_execution(row) if row else None
+
+    def _row_to_execution(self, row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        item["plan"] = json.loads(item["plan"] or "[]")
+        item["steps"] = json.loads(item["steps"] or "[]")
+        item["pending"] = json.loads(item["pending"]) if item.get("pending") else None
+        item["resume"] = json.loads(item["resume"]) if item.get("resume") else None
+        return item

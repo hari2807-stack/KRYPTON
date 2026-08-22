@@ -176,6 +176,61 @@ function addMessage(role, content, toolCalls, extraClass) {
   return { wrap: div, body };
 }
 
+function addExecution(execution) {
+  if (!execution) return;
+  const empty = els.log.querySelector(".empty");
+  if (empty) empty.remove();
+  const div = document.createElement("article");
+  div.className = "msg execution";
+  const who = document.createElement("div");
+  who.className = "who";
+  who.textContent = "Execution";
+  const body = document.createElement("div");
+  body.className = "body";
+  const plan = (execution.plan || []).map((step) => step.name || step).join(" → ") || "no tools";
+  body.innerHTML = `<div>Intent: ${escapeHtml(execution.intent || "chat")} · ${escapeHtml(execution.status || "")}</div>
+    <div class="muted">Plan: ${escapeHtml(plan)}</div>`;
+  if (execution.status === "awaiting_approval" && execution.id) {
+    const row = document.createElement("div");
+    row.className = "approval-row";
+    const path = (execution.pending && execution.pending.arguments && execution.pending.arguments.path) || "workspace";
+    row.innerHTML = `<span class="muted">Approve ${escapeHtml((execution.pending && execution.pending.name) || "change")} on ${escapeHtml(path)}?</span>`;
+    const yes = document.createElement("button");
+    yes.type = "button";
+    yes.className = "tiny";
+    yes.textContent = "Approve";
+    yes.onclick = () => resolveExecution(execution.id, true);
+    const no = document.createElement("button");
+    no.type = "button";
+    no.className = "tiny ghost";
+    no.textContent = "Reject";
+    no.onclick = () => resolveExecution(execution.id, false);
+    row.append(yes, no);
+    body.appendChild(row);
+  }
+  div.append(who, body);
+  els.log.appendChild(div);
+  els.log.scrollTop = els.log.scrollHeight;
+}
+
+async function resolveExecution(executionId, approved) {
+  setSending(true);
+  try {
+    const data = await api(`/api/executions/${executionId}/approval`, {
+      method: "POST",
+      body: JSON.stringify({ approved }),
+    });
+    addExecution(data.execution);
+    addMessage("assistant", data.reply, data.tool_calls || []);
+    await loadActivity();
+    await loadMemory();
+  } catch (error) {
+    addMessage("assistant", `Error: ${error.message}`, [], "error");
+  } finally {
+    setSending(false);
+  }
+}
+
 async function reveal(body, text) {
   if (state.reduceMotion || !text || text.length < 24) {
     body.textContent = text;
@@ -346,7 +401,7 @@ async function sendMessage(raw) {
   setSending(true);
   els.prompt.value = "";
   addMessage("user", message);
-  const pending = addMessage("assistant", "Working… consulting tools and memory.", [], "pending");
+  const pending = addMessage("assistant", "Working… intent → plan → tools → verify.", [], "pending");
   try {
     const data = await api("/api/chat", {
       method: "POST",
@@ -355,8 +410,9 @@ async function sendMessage(raw) {
     state.sessionId = data.session.id;
     localStorage.setItem("krypton.sessionId", state.sessionId);
     pending.wrap.remove();
+    if (data.execution) addExecution(data.execution);
     if (data.tool_calls && data.tool_calls.length) {
-      addMessage("tool", data.tool_calls.map((t) => `${t.name}: ${t.ok ? "ok" : "failed"}`).join(" · "), data.tool_calls);
+      addMessage("tool", data.tool_calls.map((t) => `${t.name}: ${t.ok === false ? "failed" : t.ok ? "ok" : (t.status || "queued")}`).join(" · "), data.tool_calls);
     }
     const shown = addMessage("assistant", "", data.tool_calls || []);
     await reveal(shown.body, data.reply);
@@ -740,7 +796,14 @@ async function renderSettings() {
   root.innerHTML = `
     <div class="panel-head"><h2>Settings</h2><span class="muted">${escapeHtml(data.provider)}</span></div>
     <form id="settings-form" class="settings-form">
-      <label class="muted">Provider / model<input name="llm_model" value="${escapeHtml(data.llm_model)}" /></label>
+      <label class="muted">Reasoning provider
+        <select name="llm_provider">
+          <option value="auto"${(data.llm_provider || "auto") === "auto" ? " selected" : ""}>auto (key → OpenAI-compatible, else local)</option>
+          <option value="openai-compatible"${data.llm_provider === "openai-compatible" ? " selected" : ""}>openai-compatible (OpenAI, Ollama, LM Studio)</option>
+          <option value="local-reasoner"${data.llm_provider === "local-reasoner" ? " selected" : ""}>krypton local reasoner</option>
+        </select>
+      </label>
+      <label class="muted">Model<input name="llm_model" value="${escapeHtml(data.llm_model)}" /></label>
       <label class="muted">API base URL (OpenAI-compatible or local server)<input name="llm_base_url" value="${escapeHtml(data.llm_base_url)}" /></label>
       <label class="muted">API key ${data.llm_api_key_set ? `(${escapeHtml(data.llm_api_key_preview)})` : "(not set — local reasoner stays available)"}<input name="llm_api_key" type="password" placeholder="leave blank to keep" /></label>
       <label class="muted">Appearance
@@ -759,6 +822,7 @@ async function renderSettings() {
     const payload = {
       llm_model: form.llm_model.value,
       llm_base_url: form.llm_base_url.value,
+      llm_provider: form.llm_provider.value,
       search_enabled: form.search_enabled.checked,
       appearance: form.appearance.value,
       reveal_tool_details: form.reveal_tool_details.checked,

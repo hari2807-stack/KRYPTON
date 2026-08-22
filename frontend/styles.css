@@ -174,7 +174,8 @@ input, textarea {
 .msg .who { font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
 .msg .body { white-space: pre-wrap; }
 .msg .meta { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
-.msg.pending { opacity: 0.8; }
+.msg.execution { border-style: dotted; }
+.approval-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
 .msg.error { border-color: var(--danger); }
 .tool-details { margin-top: 8px; color: var(--muted); font-size: 12px; font-family: "IBM Plex Mono", monospace; }
 
