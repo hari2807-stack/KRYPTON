@@ -233,12 +233,16 @@ function createLiveTimeline() {
   if (empty) empty.remove();
   const div = document.createElement("article");
   div.className = "msg execution live-timeline";
-  div.innerHTML = `<div class="who">KRYPTON</div><ol class="timeline"></ol><div class="approval-slot"></div>`;
+  div.innerHTML = `<div class="who-row"><div class="who">KRYPTON</div><div class="run-controls"></div></div><ol class="timeline"></ol><pre class="model-out" hidden></pre><div class="approval-slot"></div>`;
   els.log.appendChild(div);
   const list = div.querySelector(".timeline");
   const slot = div.querySelector(".approval-slot");
+  const controls = div.querySelector(".run-controls");
+  const modelOut = div.querySelector(".model-out");
   const items = new Map();
   let execution = null;
+  let failedStep = null;
+  let running = true;
 
   function render() {
     list.innerHTML = "";
@@ -251,6 +255,34 @@ function createLiveTimeline() {
       list.appendChild(li);
     });
     els.log.scrollTop = els.log.scrollHeight;
+  }
+
+  function showStop() {
+    controls.innerHTML = "";
+    if (!running || !execution || !execution.id) return;
+    const stop = document.createElement("button");
+    stop.type = "button";
+    stop.className = "tiny ghost";
+    stop.textContent = "Stop";
+    stop.onclick = () => cancelExecution(execution.id, live);
+    controls.appendChild(stop);
+  }
+
+  function showRetry() {
+    if (!failedStep || !execution || !execution.id) return;
+    let row = slot.querySelector(".retry-row");
+    if (!row) {
+      row = document.createElement("div");
+      row.className = "retry-row";
+      slot.appendChild(row);
+    }
+    row.innerHTML = `<span class="muted">Retry failed ${escapeHtml(failedStep.tool || "step")}?</span>`;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "tiny";
+    btn.textContent = "Retry";
+    btn.onclick = () => retryExecution(execution.id, failedStep, live);
+    row.appendChild(btn);
   }
 
   const live = {
@@ -286,12 +318,24 @@ function createLiveTimeline() {
       no.onclick = () => resolveExecution(execution.id, false, live);
       row.append(yes, no);
       slot.appendChild(row);
+      showStop();
     },
     applyEvent(event) {
       const type = event.type;
-      if (type === "execution_started") live.upsert({ key: "start", label: "Live execution", state: "active" });
+      if (event.execution_id && execution && !execution.id) execution.id = event.execution_id;
+      if (type === "execution_started") {
+        execution = execution || {};
+        execution.id = event.execution_id || execution.id;
+        running = true;
+        live.upsert({ key: "start", label: "Live execution", state: "active" });
+        showStop();
+      }
       if (type === "thinking" || type === "processing") {
         live.upsert({ key: "think", label: event.message || "Understanding request", state: "active" });
+      }
+      if (type === "token" && event.text) {
+        modelOut.hidden = false;
+        modelOut.textContent = (modelOut.textContent + event.text).slice(-800);
       }
       if (type === "planning") {
         live.upsert({ key: "think", label: "Understanding request", state: "done" });
@@ -314,6 +358,9 @@ function createLiveTimeline() {
           detail: event.summary || event.reason || "",
           duration: event.duration_ms,
         });
+        if (event.ok === false || event.status === "failed") {
+          failedStep = { tool: event.tool };
+        }
       }
       if (type === "observation") {
         live.upsert({
@@ -322,6 +369,12 @@ function createLiveTimeline() {
           state: event.ok === false ? "failed" : "done",
           detail: event.summary || event.message || "",
         });
+      }
+      if (type === "retry") {
+        live.upsert({ key: `retry-${event.tool || items.size}`, label: `Retrying ${event.tool || "step"}`, state: "active", detail: `attempt ${event.attempt || 1}` });
+        failedStep = null;
+        running = true;
+        showStop();
       }
       if (type === "approval_required") {
         live.upsert({ key: "approval", label: "Waiting for approval", state: "wait", detail: event.tool || "" });
@@ -333,6 +386,18 @@ function createLiveTimeline() {
         live.showApproval(execution);
       }
       if (type === "verification") live.upsert({ key: "verify", label: "Verifying result", state: "active" });
+      if (type === "cancellation_requested") {
+        running = false;
+        live.upsert({ key: "cancel", label: "Cancellation requested", state: "wait" });
+        controls.innerHTML = "";
+      }
+      if (type === "cancelled") {
+        running = false;
+        live.upsert({ key: "cancel", label: "Cancelled", state: "failed" });
+        live.upsert({ key: "start", label: "Live execution", state: "failed" });
+        controls.innerHTML = "";
+        slot.innerHTML = "";
+      }
       if (type === "error") {
         live.upsert({
           key: event.tool ? `tool-${event.tool}` : `err-${items.size}`,
@@ -340,25 +405,71 @@ function createLiveTimeline() {
           state: "failed",
           detail: event.reason || event.message || "error",
         });
+        if (event.tool) failedStep = { tool: event.tool };
       }
       if (type === "execution_completed") {
+        running = false;
         live.upsert({ key: "think", state: items.get("think") ? "done" : undefined, label: items.get("think")?.label || "Understanding request" });
         live.upsert({ key: "verify", label: "Verifying result", state: "done" });
         live.upsert({ key: "done", label: "Execution complete", state: "done" });
         live.upsert({ key: "start", label: "Live execution", state: "done" });
-        slot.innerHTML = "";
+        controls.innerHTML = "";
+        if (failedStep) showRetry();
+        else slot.innerHTML = "";
       }
       if (type === "final_response" && event.text) {
-        live.upsert({ key: "reply", label: "Final response", state: "done" });
+        live.upsert({ key: "reply", label: event.status === "cancelled" ? "Cancelled" : "Final response", state: event.status === "cancelled" ? "failed" : "done" });
       }
       if (type === "result" && event.execution) {
         execution = event.execution;
         if (event.execution.status === "awaiting_approval") live.showApproval(event.execution);
+        if (event.execution.status === "cancelled" || event.execution.run_state === "cancelled") {
+          live.applyEvent({ type: "cancelled" });
+        }
+        if (failedStep && event.execution.status === "complete") showRetry();
       }
     },
   };
   live.upsert({ key: "start", label: "Live execution", state: "active" });
   return live;
+}
+
+async function cancelExecution(executionId, live) {
+  try {
+    const data = await api(`/api/executions/${executionId}/cancel`, { method: "POST" });
+    if (live) {
+      live.applyEvent({ type: "cancellation_requested", execution_id: executionId });
+      if (data.execution && (data.execution.status === "cancelled" || data.execution.run_state === "cancelled")) {
+        live.applyEvent({ type: "cancelled", execution_id: executionId });
+        live.setExecution(data.execution);
+      }
+    }
+  } catch (error) {
+    addMessage("assistant", `Error: ${error.message}`, [], "error");
+  }
+}
+
+async function retryExecution(executionId, failedStep, live) {
+  const board = live || createLiveTimeline();
+  try {
+    let data = null;
+    try {
+      data = await streamRequest(`/api/executions/${executionId}/retry/stream`, {
+        tool: failedStep && failedStep.tool,
+      }, board);
+    } catch (_error) {
+      data = await api(`/api/executions/${executionId}/retry`, {
+        method: "POST",
+        body: JSON.stringify({ tool: failedStep && failedStep.tool }),
+      });
+      hydrateTimelineFromExecution(board, data.execution);
+    }
+    if (data && data.reply) addMessage("assistant", data.reply, data.tool_calls || []);
+    await loadActivity();
+    await loadMemory();
+  } catch (error) {
+    addMessage("assistant", `Error: ${error.message}`, [], "error");
+  }
 }
 
 async function readSSE(response, onEvent) {

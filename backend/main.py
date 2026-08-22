@@ -29,6 +29,11 @@ class ApprovalRequest(BaseModel):
     approved: bool = True
 
 
+class RetryRequest(BaseModel):
+    step_index: int | None = None
+    tool: str | None = None
+
+
 class SessionRequest(BaseModel):
     title: str = "New session"
 
@@ -110,6 +115,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "search_enabled": settings.search_enabled,
             "tools": [tool.name for tool in ctx.tools.list()],
             "streaming": "sse",
+            "run_states": ["queued", "running", "cancelling", "cancelled", "completed", "failed"],
             "modules": [
                 "command",
                 "chat",
@@ -390,6 +396,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="Execution is not waiting for approval")
         return sse_response(
             lambda emit: agent.resolve_approval(execution_id, body.approved, on_event=emit)
+        )
+
+    @app.post("/api/executions/{execution_id}/cancel")
+    def cancel_execution(execution_id: str) -> dict[str, Any]:
+        try:
+            return agent.cancel(execution_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/executions/{execution_id}/retry")
+    def retry_execution(execution_id: str, body: RetryRequest | None = None) -> dict[str, Any]:
+        body = body or RetryRequest()
+        try:
+            return agent.retry_step(execution_id, step_index=body.step_index, tool=body.tool)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/executions/{execution_id}/retry/stream")
+    def retry_execution_stream(execution_id: str, body: RetryRequest | None = None):
+        body = body or RetryRequest()
+        execution = ctx.memory.get_execution(execution_id)
+        if not execution:
+            raise HTTPException(status_code=404, detail="Execution not found")
+        return sse_response(
+            lambda emit: agent.retry_step(execution_id, step_index=body.step_index, tool=body.tool, on_event=emit)
         )
 
     if FRONTEND_DIR.exists():

@@ -79,6 +79,7 @@ class MemoryStore:
                     pending TEXT,
                     resume TEXT,
                     reply TEXT NOT NULL,
+                    run_state TEXT NOT NULL DEFAULT 'queued',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -90,6 +91,9 @@ class MemoryStore:
             task_cols = {row[1] for row in conn.execute("PRAGMA table_info(tasks)")}
             if "priority" not in task_cols:
                 conn.execute("ALTER TABLE tasks ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'")
+            exec_cols = {row[1] for row in conn.execute("PRAGMA table_info(executions)")}
+            if "run_state" not in exec_cols:
+                conn.execute("ALTER TABLE executions ADD COLUMN run_state TEXT NOT NULL DEFAULT 'queued'")
             conn.commit()
 
     def create_session(self, title: str = "New session", session_id: str | None = None) -> dict[str, Any]:
@@ -376,11 +380,15 @@ class MemoryStore:
         return items
 
     def save_execution(self, payload: dict[str, Any]) -> dict[str, Any]:
+        from .runs import run_state_for
+
         now = _utc_now()
+        status = payload.get("status") or "queued"
         item = {
             "id": payload.get("id") or str(uuid.uuid4()),
             "session_id": payload["session_id"],
-            "status": payload.get("status") or "planning",
+            "status": status,
+            "run_state": payload.get("run_state") or run_state_for(status),
             "intent": payload.get("intent") or "",
             "plan": payload.get("plan") or [],
             "steps": payload.get("steps") or [],
@@ -393,11 +401,12 @@ class MemoryStore:
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO executions (id, session_id, status, intent, plan, steps, pending, resume, reply, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO executions (id, session_id, status, intent, plan, steps, pending, resume, reply, run_state, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     status=excluded.status, intent=excluded.intent, plan=excluded.plan, steps=excluded.steps,
-                    pending=excluded.pending, resume=excluded.resume, reply=excluded.reply, updated_at=excluded.updated_at
+                    pending=excluded.pending, resume=excluded.resume, reply=excluded.reply,
+                    run_state=excluded.run_state, updated_at=excluded.updated_at
                 """,
                 (
                     item["id"],
@@ -409,6 +418,7 @@ class MemoryStore:
                     json.dumps(item["pending"]) if item["pending"] is not None else None,
                     json.dumps(item["resume"]) if item["resume"] is not None else None,
                     item["reply"],
+                    item["run_state"],
                     item["created_at"],
                     item["updated_at"],
                 ),
@@ -435,4 +445,8 @@ class MemoryStore:
         item["steps"] = json.loads(item["steps"] or "[]")
         item["pending"] = json.loads(item["pending"]) if item.get("pending") else None
         item["resume"] = json.loads(item["resume"]) if item.get("resume") else None
+        if not item.get("run_state"):
+            from .runs import run_state_for
+
+            item["run_state"] = run_state_for(item.get("status") or "queued")
         return item

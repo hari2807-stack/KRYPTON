@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     llm_model: str = "gpt-4o-mini"
     search_enabled: bool = True
     max_tool_rounds: int = 8
+    max_step_retries: int = 2
     request_timeout_seconds: float = 30.0
     llm_provider: str = "auto"
 
