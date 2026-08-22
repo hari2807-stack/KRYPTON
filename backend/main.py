@@ -6,13 +6,14 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from .agent.stream import sse_response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__
 from .agent import AgentContext, KryptonAgent
 from .agent.llm import LLMClient
+from .agent.operator import OPERATOR_STATES
+from .agent.stream import sse_response
 from .config import Settings, load_settings
 from .news import fetch_research
 from .workspace import WorkspaceError
@@ -116,6 +117,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "tools": [tool.name for tool in ctx.tools.list()],
             "streaming": "sse",
             "run_states": ["queued", "running", "cancelling", "cancelled", "completed", "failed"],
+            "operator_states": OPERATOR_STATES,
             "modules": [
                 "command",
                 "chat",

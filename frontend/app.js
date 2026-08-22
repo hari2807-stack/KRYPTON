@@ -39,6 +39,7 @@ const els = {
   context: document.getElementById("chat-context"),
   runHistory: document.getElementById("run-history"),
   eventDetail: document.getElementById("event-detail"),
+  operatorPanel: document.getElementById("operator-panel"),
 };
 
 const TITLES = {
@@ -342,6 +343,39 @@ function createLiveTimeline() {
         live.upsert({ key: "start", label: "Live execution", state: "active", event });
         showStop();
       }
+      if (type === "context_built") {
+        live.upsert({ key: "context", label: "Context assembled", state: "done", detail: "bounded session/memory/workspace", event });
+      }
+      if (type === "intent_detected") {
+        renderOperatorPanel({ intent: event.intent, goal: event.goal });
+        live.upsert({ key: "intent", label: "Intent", state: "done", detail: event.intent || event.goal || "", event });
+      }
+      if (type === "plan_created") {
+        renderOperatorPanel({ plan: event.plan || [], goal: event.goal });
+      }
+      if (type === "risk_assessed") {
+        renderOperatorPanel({
+          risk_level: event.risk_level,
+          approval: event.approval_required ? "required" : "none",
+        });
+        live.upsert({ key: "risk", label: `Risk ${event.risk_level || ""}`, state: event.approval_required ? "wait" : "done", event });
+      }
+      if (type === "tool_selected") {
+        renderOperatorPanel({ tool: event.tool, risk_level: event.risk_level || renderOperatorPanel.current?.risk_level });
+      }
+      if (type === "operator_state_changed") {
+        renderOperatorPanel({ operator_state: event.operator_state });
+        live.upsert({ key: "operator", label: event.operator_state || "operator", state: "active", event });
+      }
+      if (type === "operator_summary") {
+        renderOperatorPanel({
+          operator_state: event.operator_state,
+          intent: event.intent,
+          goal: event.goal,
+          risk_level: event.risk_level,
+        });
+        live.upsert({ key: "operator", label: event.operator_state || "COMPLETED", state: event.operator_state === "FAILED" ? "failed" : "done", event });
+      }
       if (type === "thinking" || type === "processing") {
         live.upsert({ key: "think", label: event.message || "Understanding request", state: "active", event });
       }
@@ -465,6 +499,8 @@ function inspectEvent(event) {
     ["SEQ", event.seq != null ? String(event.seq) : ""],
     ["TIME", event.ts ? new Date(event.ts * 1000).toISOString().replace("T", " ").slice(0, 19) : ""],
     ["RUN", event.run_state || ""],
+    ["OPERATOR", event.operator_state || ""],
+    ["RISK", event.risk_level || ""],
     ["EXEC", event.execution_id || ""],
     ["TOOL", event.tool || ""],
     ["DURATION", event.duration_ms != null ? `${event.duration_ms}ms` : ""],
@@ -474,6 +510,33 @@ function inspectEvent(event) {
   ].filter((row) => row[1]);
   els.eventDetail.classList.remove("muted");
   els.eventDetail.innerHTML = `<div class="kv">${rows.map(([key, value]) => `<span>${escapeHtml(key)}</span><span>${escapeHtml(String(value).slice(0, 500))}</span>`).join("")}</div>`;
+}
+
+function renderOperatorPanel(patch = {}) {
+  if (!els.operatorPanel) return;
+  const current = renderOperatorPanel.current || {
+    operator_state: "IDLE",
+    intent: "",
+    goal: "",
+    plan: [],
+    tool: "",
+    risk_level: "",
+    approval: "",
+  };
+  Object.assign(current, patch);
+  renderOperatorPanel.current = current;
+  const plan = (current.plan || []).map((step) => step.name || step).filter(Boolean).join(" → ");
+  els.operatorPanel.classList.remove("muted");
+  els.operatorPanel.innerHTML = `
+    <div class="operator-state">${escapeHtml(current.operator_state || "IDLE")}</div>
+    <div class="kv">
+      <span>INTENT</span><span>${escapeHtml(current.intent || "—")}</span>
+      <span>GOAL</span><span>${escapeHtml((current.goal || "").slice(0, 160) || "—")}</span>
+      <span>PLAN</span><span>${escapeHtml(plan || "—")}</span>
+      <span>TOOL</span><span>${escapeHtml(current.tool || "—")}</span>
+      <span>RISK</span><span>${escapeHtml(current.risk_level || "—")}</span>
+      <span>APPROVAL</span><span>${escapeHtml(current.approval || "none")}</span>
+    </div>`;
 }
 
 async function loadRunHistory() {
@@ -818,6 +881,18 @@ async function sendMessage(raw) {
     if (data.execution && data.execution.status === "awaiting_approval") {
       live.showApproval(data.execution);
     }
+    if (data.execution) {
+      const op = data.execution.operator || {};
+      renderOperatorPanel({
+        operator_state: data.execution.operator_state || "COMPLETED",
+        intent: data.execution.intent,
+        goal: op.goal,
+        plan: data.execution.plan || op.planned_steps,
+        risk_level: op.risk_level,
+        approval: data.execution.status === "awaiting_approval" ? "required" : "none",
+        tool: (data.execution.pending && data.execution.pending.name) || "",
+      });
+    }
     const shown = addMessage("assistant", "", data.tool_calls || []);
     shown.body.textContent = data.reply || "";
     els.title.textContent = data.session.title;
@@ -925,7 +1000,7 @@ async function renderCommand() {
     const box = document.getElementById("command-runs");
     if (box) {
       box.innerHTML = runs.length
-        ? runs.map((run) => `<div class="activity-item" data-run="${escapeHtml(run.id)}"><b>#${escapeHtml(String(run.run_seq || ""))}</b> ${escapeHtml(run.run_state || run.status)} · ${escapeHtml(formatRunTime(run.updated_at))}</div>`).join("")
+        ? runs.map((run) => `<div class="activity-item" data-run="${escapeHtml(run.id)}"><b>#${escapeHtml(String(run.run_seq || ""))}</b> ${escapeHtml(run.operator_state || run.run_state || run.status)} · ${escapeHtml(formatRunTime(run.updated_at))}</div>`).join("")
         : '<p class="muted">No executions yet.</p>';
       box.querySelectorAll("[data-run]").forEach((row) => { row.onclick = () => openRunReplay(row.dataset.run); });
     }

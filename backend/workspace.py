@@ -80,6 +80,7 @@ class Workspace:
                     "depth": 0 if parent == "" else parent.count("/") + 1,
                     "kind": "dir" if path.is_dir() else "file",
                     "size": 0 if path.is_dir() else path.stat().st_size,
+                    "mtime": int(path.stat().st_mtime),
                 }
             )
         return items
