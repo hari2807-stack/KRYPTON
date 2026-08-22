@@ -249,5 +249,5 @@ def test_provider_stream_fallback(tmp_path: Path, monkeypatch) -> None:
 def test_health_reports_sse(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "8.0.0"
+    assert health["version"] == "9.0.0"
     assert health["streaming"] == "sse"

@@ -40,6 +40,10 @@ const els = {
   runHistory: document.getElementById("run-history"),
   eventDetail: document.getElementById("event-detail"),
   operatorPanel: document.getElementById("operator-panel"),
+  operatorPresence: document.getElementById("operator-presence"),
+  approvalQueue: document.getElementById("approval-queue"),
+  memoryLayers: document.getElementById("memory-layers"),
+  jobList: document.getElementById("job-list"),
 };
 
 const TITLES = {
@@ -365,6 +369,7 @@ function createLiveTimeline() {
       }
       if (type === "operator_state_changed") {
         renderOperatorPanel({ operator_state: event.operator_state });
+        if (els.operatorPresence) els.operatorPresence.textContent = event.operator_state || "IDLE";
         live.upsert({ key: "operator", label: event.operator_state || "operator", state: "active", event });
       }
       if (type === "operator_summary") {
@@ -735,6 +740,101 @@ async function loadHealth() {
     els.health.textContent = "offline";
     els.health.className = "dot bad";
   }
+  await loadOperatorPresence();
+  await loadApprovalQueue();
+  await loadJobs();
+}
+
+async function loadOperatorPresence() {
+  if (!els.operatorPresence) return;
+  try {
+    const data = await api("/api/operator");
+    const label = data.operator_state || "IDLE";
+    const extra = data.pending_approvals ? ` · ${data.pending_approvals} wait` : "";
+    els.operatorPresence.textContent = label + extra;
+    renderOperatorPanel({
+      operator_state: label,
+      intent: data.intent,
+      goal: data.goal,
+      risk_level: data.risk_level,
+      approval: data.approval_required ? "required" : "none",
+    });
+  } catch (_error) {
+    els.operatorPresence.textContent = "IDLE";
+  }
+}
+
+async function loadApprovalQueue() {
+  if (!els.approvalQueue) return;
+  try {
+    const data = await api("/api/approvals");
+    const items = data.approvals || [];
+    if (!items.length) {
+      els.approvalQueue.classList.add("muted");
+      els.approvalQueue.textContent = "No pending approvals.";
+      return;
+    }
+    els.approvalQueue.classList.remove("muted");
+    els.approvalQueue.innerHTML = items.map((item) => `
+      <div class="approval-item" data-exec="${escapeHtml(item.id)}">
+        <div><b>#${escapeHtml(String(item.run_seq || ""))}</b> ${escapeHtml(item.tool || "change")} ${escapeHtml(item.pending && item.pending.path ? item.pending.path : "")}</div>
+        <div>
+          <button class="tiny" data-approve="yes" type="button">APPROVE</button>
+          <button class="tiny ghost" data-approve="no" type="button">REJECT</button>
+        </div>
+      </div>`).join("");
+    els.approvalQueue.querySelectorAll(".approval-item").forEach((row) => {
+      row.querySelectorAll("[data-approve]").forEach((btn) => {
+        btn.onclick = async () => {
+          await resolveExecution(row.dataset.exec, btn.dataset.approve === "yes");
+          await loadApprovalQueue();
+          await loadOperatorPresence();
+          await loadRunHistory();
+        };
+      });
+    });
+  } catch (error) {
+    els.approvalQueue.textContent = error.message;
+  }
+}
+
+async function loadJobs() {
+  if (!els.jobList) return;
+  try {
+    const data = await api("/api/jobs");
+    const jobs = data.jobs || [];
+    if (!jobs.length) {
+      els.jobList.classList.add("muted");
+      els.jobList.textContent = "No recorded jobs.";
+      return;
+    }
+    els.jobList.classList.remove("muted");
+    els.jobList.innerHTML = jobs.map((job) => `<div class="job-item"><b>${escapeHtml(job.kind)}</b> ${escapeHtml(job.status)} · ${escapeHtml(job.title)}</div>`).join("");
+  } catch (error) {
+    els.jobList.textContent = error.message;
+  }
+}
+
+async function loadMemoryLayers() {
+  if (!els.memoryLayers) return;
+  try {
+    const data = await api(`/api/memory?session_id=${encodeURIComponent(state.sessionId || "")}`);
+    const layers = data.layers || {};
+    const order = ["session", "persistent", "runs", "workspace"];
+    els.memoryLayers.classList.remove("muted");
+    els.memoryLayers.innerHTML = order.map((key) => {
+      const layer = layers[key] || { label: key.toUpperCase(), count: 0, items: [] };
+      const preview = (layer.items || []).slice(0, 3).map((item) => {
+        if (item.path) return item.path;
+        if (item.key) return `${item.key}`;
+        if (item.intent) return `#${item.run_seq || ""} ${item.operator_state || ""}`;
+        return `${item.role || ""} ${(item.content || "").slice(0, 40)}`;
+      }).join(" · ") || "empty";
+      return `<div class="layer-block"><h3>${escapeHtml(layer.label || key.toUpperCase())} · ${escapeHtml(String(layer.count || 0))}</h3><div class="muted">${escapeHtml(preview)}</div></div>`;
+    }).join("");
+  } catch (error) {
+    els.memoryLayers.textContent = error.message;
+  }
 }
 
 async function loadSessions() {
@@ -774,39 +874,49 @@ async function loadSessions() {
 }
 
 async function loadMemory(query = "") {
-  const data = await api(`/api/memory?q=${encodeURIComponent(query)}`);
+  const data = await api(`/api/memory?q=${encodeURIComponent(query)}&session_id=${encodeURIComponent(state.sessionId || "")}`);
+  await loadMemoryLayers();
   els.facts.innerHTML = "";
-  if (!data.facts.length) {
-    els.facts.innerHTML = '<div class="fact">No stored facts yet. Store a key or ask KRYPTON to remember something.</div>';
-    return;
-  }
-  const groups = {};
-  data.facts.forEach((fact) => {
-    const cat = fact.category || "general";
-    groups[cat] = groups[cat] || [];
-    groups[cat].push(fact);
-  });
-  Object.keys(groups).sort().forEach((category) => {
+  const layerNote = document.createElement("div");
+  layerNote.className = "muted";
+  layerNote.textContent = "Layers: SESSION · PERSISTENT · RUNS · WORKSPACE. Facts below are PERSISTENT only.";
+  els.facts.appendChild(layerNote);
+  const layers = data.layers || {};
+  ["session", "persistent", "runs", "workspace"].forEach((key) => {
+    const layer = layers[key];
+    if (!layer) return;
     const heading = document.createElement("h2");
-    heading.textContent = category === "important" ? "Important" : category;
+    heading.textContent = `${layer.label} · ${layer.count}`;
     els.facts.appendChild(heading);
-    groups[category].forEach((fact) => {
-      const item = document.createElement("div");
-      item.className = "fact" + (category === "important" ? " important" : "");
-      const text = document.createElement("span");
-      text.innerHTML = `<strong>${escapeHtml(fact.key)}</strong>: ${escapeHtml(fact.value)}`;
-      const remove = document.createElement("button");
-      remove.className = "danger tiny";
-      remove.type = "button";
-      remove.textContent = "✕";
-      remove.onclick = async () => {
-        await api(`/api/memory/${encodeURIComponent(fact.key)}`, { method: "DELETE" });
-        await loadMemory(query);
-      };
-      item.append(text, remove);
-      els.facts.appendChild(item);
+    if (!(layer.items || []).length) {
+      const empty = document.createElement("div");
+      empty.className = "fact muted";
+      empty.textContent = "empty";
+      els.facts.appendChild(empty);
+    }
+    (layer.items || []).slice(0, 8).forEach((item) => {
+      const row = document.createElement("div");
+      row.className = "fact";
+      if (item.key) {
+        row.innerHTML = `<span><strong>${escapeHtml(item.key)}</strong>: ${escapeHtml(item.value || "")}</span>`;
+        const remove = document.createElement("button");
+        remove.className = "danger tiny";
+        remove.type = "button";
+        remove.textContent = "✕";
+        remove.onclick = async () => {
+          await api(`/api/memory/${encodeURIComponent(item.key)}`, { method: "DELETE" });
+          await loadMemory(query);
+        };
+        row.appendChild(remove);
+      } else if (item.path) row.textContent = item.path;
+      else if (item.intent) row.textContent = `#${item.run_seq || ""} ${item.operator_state || ""} ${item.intent || ""}`;
+      else row.textContent = `${item.role || ""} ${(item.content || "")}`;
+      els.facts.appendChild(row);
     });
   });
+  if (!data.facts.length && !(layers.persistent && layers.persistent.count)) {
+    return;
+  }
 }
 
 function paintMessages(messages) {
@@ -901,6 +1011,9 @@ async function sendMessage(raw) {
     await loadMemory();
     await loadActivity();
     await loadRunHistory();
+    await loadOperatorPresence();
+    await loadApprovalQueue();
+    await loadJobs();
     if (window.KryptonSignal) window.KryptonSignal.reload();
   } catch (error) {
     live.applyEvent({ type: "error", message: error.message });
@@ -941,6 +1054,11 @@ async function renderCommand() {
     </div>
     <p class="lede">Personal AI operating system. Local memory, sandboxed tools, and a live workspace on this machine.</p>
     <div class="module-grid">
+      <article class="card" data-go="chat">
+        <h3>Operator</h3>
+        <div class="stat">${escapeHtml((status.operator && status.operator.operator_state) || "IDLE")}</div>
+        <p class="muted">${escapeHtml((status.operator && status.operator.goal) || "No live run")} · ${(status.pending_approvals || []).length} waiting</p>
+      </article>
       <article class="card" data-go="chat">
         <h3>AI status</h3>
         <div class="stat">${escapeHtml(status.mode)}</div>
