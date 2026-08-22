@@ -488,8 +488,8 @@ class LocalReasoner:
                 numbered = "\n".join(f"  {i}. {step}" for i, step in enumerate(result["steps"], 1))
                 lines.append(f"- Plan for {result['goal']}:\n{numbered}")
             elif name == "list_workspace":
-                files = ", ".join(item["path"] for item in (result.get("files") or [])[:12])
-                lines.append(f"- Workspace files: {files or '(empty)'}")
+                file_names = [item["path"] for item in (result.get("files") or []) if item.get("kind") == "file"][:12]
+                lines.append(f"- Workspace files: {', '.join(file_names) or '(empty)'}")
             elif name == "read_file":
                 lines.append(f"- Read `{result.get('path')}` ({len(result.get('content') or '')} chars)")
             elif name == "write_file":
@@ -507,7 +507,7 @@ class LocalReasoner:
             else:
                 lines.append(f"- {name}: {json.dumps(result)}")
 
-        if re.search(r"\b(hello|hi|hey)\b", lower) or "who are you" in lower:
+        if re.match(r"^(hello|hi|hey)\b", lower) or "who are you" in lower:
             lines.insert(0, "I am KRYPTON, your local-first AI agent.")
         return "\n".join(lines)
 
