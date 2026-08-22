@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -80,6 +81,7 @@ class MemoryStore:
                     resume TEXT,
                     reply TEXT NOT NULL,
                     run_state TEXT NOT NULL DEFAULT 'queued',
+                    run_seq INTEGER,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -94,6 +96,34 @@ class MemoryStore:
             exec_cols = {row[1] for row in conn.execute("PRAGMA table_info(executions)")}
             if "run_state" not in exec_cols:
                 conn.execute("ALTER TABLE executions ADD COLUMN run_state TEXT NOT NULL DEFAULT 'queued'")
+            if "run_seq" not in exec_cols:
+                conn.execute("ALTER TABLE executions ADD COLUMN run_seq INTEGER")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS execution_events (
+                    event_id TEXT PRIMARY KEY,
+                    execution_id TEXT NOT NULL,
+                    seq INTEGER NOT NULL,
+                    ts REAL NOT NULL,
+                    event_type TEXT NOT NULL,
+                    run_state TEXT,
+                    payload TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE (execution_id, seq)
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_execution_events_execution_seq "
+                "ON execution_events(execution_id, seq)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_execution_events_ts ON execution_events(ts)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_execution_events_execution_ts "
+                "ON execution_events(execution_id, ts)"
+            )
             conn.commit()
 
     def create_session(self, title: str = "New session", session_id: str | None = None) -> dict[str, Any]:
@@ -397,12 +427,19 @@ class MemoryStore:
             "reply": payload.get("reply") or "",
             "created_at": payload.get("created_at") or now,
             "updated_at": now,
+            "run_seq": payload.get("run_seq"),
         }
         with self._lock, self._connect() as conn:
+            existing = conn.execute("SELECT run_seq FROM executions WHERE id = ?", (item["id"],)).fetchone()
+            if existing:
+                item["run_seq"] = existing["run_seq"] if item["run_seq"] is None else item["run_seq"]
+            else:
+                row = conn.execute("SELECT COALESCE(MAX(run_seq), 1000) FROM executions").fetchone()
+                item["run_seq"] = int(row[0] or 1000) + 1
             conn.execute(
                 """
-                INSERT INTO executions (id, session_id, status, intent, plan, steps, pending, resume, reply, run_state, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO executions (id, session_id, status, intent, plan, steps, pending, resume, reply, run_state, run_seq, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     status=excluded.status, intent=excluded.intent, plan=excluded.plan, steps=excluded.steps,
                     pending=excluded.pending, resume=excluded.resume, reply=excluded.reply,
@@ -419,12 +456,96 @@ class MemoryStore:
                     json.dumps(item["resume"]) if item["resume"] is not None else None,
                     item["reply"],
                     item["run_state"],
+                    item["run_seq"],
                     item["created_at"],
                     item["updated_at"],
                 ),
             )
             conn.commit()
         return item
+
+    def list_executions(self, limit: int = 40) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT e.id, e.session_id, e.status, e.run_state, e.intent, e.reply, e.run_seq,
+                       e.created_at, e.updated_at,
+                       (SELECT COUNT(*) FROM execution_events ev WHERE ev.execution_id = e.id) AS event_count
+                FROM executions e
+                ORDER BY e.updated_at DESC
+                LIMIT ?
+                """,
+                (max(1, min(limit, 200)),),
+            ).fetchall()
+        items = []
+        for row in rows:
+            item = dict(row)
+            item["reply"] = (item.get("reply") or "")[:180]
+            items.append(item)
+        return items
+
+    def append_event(self, execution_id: str, event: dict[str, Any]) -> dict[str, Any]:
+        from .events import redact
+
+        now = _utc_now()
+        clean = redact(dict(event))
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(MAX(seq), 0) FROM execution_events WHERE execution_id = ?",
+                (execution_id,),
+            ).fetchone()
+            seq = int(row[0] or 0) + 1
+            event_id = str(uuid.uuid4())
+            stored = {
+                **clean,
+                "event_id": event_id,
+                "execution_id": execution_id,
+                "seq": seq,
+                "ts": float(clean.get("ts") or time.time()),
+                "type": clean.get("type") or "unknown",
+            }
+            if "run_state" not in stored or stored.get("run_state") is None:
+                exec_row = conn.execute("SELECT run_state FROM executions WHERE id = ?", (execution_id,)).fetchone()
+                if exec_row:
+                    stored["run_state"] = exec_row["run_state"]
+            conn.execute(
+                """
+                INSERT INTO execution_events (event_id, execution_id, seq, ts, event_type, run_state, payload, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event_id,
+                    execution_id,
+                    seq,
+                    stored["ts"],
+                    stored["type"],
+                    stored.get("run_state"),
+                    json.dumps(stored, default=str),
+                    now,
+                ),
+            )
+            conn.commit()
+        return stored
+
+    def list_events(self, execution_id: str, after: int = 0, limit: int | None = None) -> list[dict[str, Any]]:
+        sql = """
+            SELECT payload FROM execution_events
+            WHERE execution_id = ? AND seq > ?
+            ORDER BY seq ASC
+        """
+        params: list[Any] = [execution_id, max(0, after)]
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(max(1, min(int(limit), 2000)))
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        events = []
+        for row in rows:
+            try:
+                events.append(json.loads(row["payload"]))
+            except json.JSONDecodeError:
+                continue
+        return events
 
     def get_execution(self, execution_id: str) -> dict[str, Any] | None:
         with self._lock, self._connect() as conn:
