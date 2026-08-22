@@ -368,12 +368,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="Message is required")
         return sse_response(lambda emit: agent.run(body.session_id, message, on_event=emit))
 
+    @app.get("/api/executions")
+    def list_executions(limit: int = Query(default=40, ge=1, le=200)) -> dict[str, Any]:
+        return {"executions": ctx.memory.list_executions(limit=limit)}
+
     @app.get("/api/executions/{execution_id}")
     def get_execution(execution_id: str) -> dict[str, Any]:
         execution = ctx.memory.get_execution(execution_id)
         if not execution:
             raise HTTPException(status_code=404, detail="Execution not found")
         return {"execution": execution}
+
+    @app.get("/api/executions/{execution_id}/events")
+    def execution_events(
+        execution_id: str,
+        after: int = Query(default=0, ge=0),
+        limit: int | None = Query(default=None, ge=1, le=2000),
+    ) -> dict[str, Any]:
+        execution = ctx.memory.get_execution(execution_id)
+        if not execution:
+            raise HTTPException(status_code=404, detail="Execution not found")
+        return {
+            "execution_id": execution_id,
+            "events": ctx.memory.list_events(execution_id, after=after, limit=limit),
+        }
 
     @app.get("/api/sessions/{session_id}/execution")
     def session_execution(session_id: str) -> dict[str, Any]:

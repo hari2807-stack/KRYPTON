@@ -37,6 +37,8 @@ const els = {
   toolStatus: document.getElementById("tool-status"),
   clock: document.getElementById("clock"),
   context: document.getElementById("chat-context"),
+  runHistory: document.getElementById("run-history"),
+  eventDetail: document.getElementById("event-detail"),
 };
 
 const TITLES = {
@@ -243,15 +245,23 @@ function createLiveTimeline() {
   let execution = null;
   let failedStep = null;
   let running = true;
+  const recorded = [];
 
   function render() {
     list.innerHTML = "";
     items.forEach((item) => {
       const li = document.createElement("li");
       li.className = item.state || "active";
+      if (item.selected) li.classList.add("selected");
       const mark = item.state === "done" ? "✓" : item.state === "failed" ? "✕" : item.state === "wait" ? "○" : "●";
       const dur = item.duration ? `${item.duration}ms` : "";
       li.innerHTML = `<span class="mark">${mark}</span><span>${escapeHtml(item.label)}${item.detail ? `<div class="detail">${escapeHtml(item.detail)}</div>` : ""}</span><span class="dur">${escapeHtml(dur)}</span>`;
+      li.onclick = () => {
+        items.forEach((other) => { other.selected = false; });
+        item.selected = true;
+        inspectEvent(item.event || { type: item.label, ...item });
+        render();
+      };
       list.appendChild(li);
     });
     els.log.scrollTop = els.log.scrollHeight;
@@ -259,7 +269,7 @@ function createLiveTimeline() {
 
   function showStop() {
     controls.innerHTML = "";
-    if (!running || !execution || !execution.id) return;
+    if (!running || live.replay || !execution || !execution.id) return;
     const stop = document.createElement("button");
     stop.type = "button";
     stop.className = "tiny ghost";
@@ -269,7 +279,7 @@ function createLiveTimeline() {
   }
 
   function showRetry() {
-    if (!failedStep || !execution || !execution.id) return;
+    if (live.replay || !failedStep || !execution || !execution.id) return;
     let row = slot.querySelector(".retry-row");
     if (!row) {
       row = document.createElement("div");
@@ -291,6 +301,7 @@ function createLiveTimeline() {
       execution = next;
     },
     upsert(item) {
+      if (!item.event && recorded.length) item.event = recorded[recorded.length - 1];
       items.set(item.key, { ...items.get(item.key), ...item });
       render();
       if (els.toolStatus) {
@@ -299,7 +310,7 @@ function createLiveTimeline() {
     },
     showApproval(current) {
       execution = current || execution;
-      if (!execution || !execution.id) return;
+      if (live.replay || !execution || !execution.id) return;
       const path = (execution.pending && execution.pending.arguments && execution.pending.arguments.path) || "workspace";
       const name = (execution.pending && execution.pending.name) || "change";
       slot.innerHTML = "";
@@ -322,25 +333,26 @@ function createLiveTimeline() {
     },
     applyEvent(event) {
       const type = event.type;
+      if (type && type !== "result" && type !== "stream_end") recorded.push(event);
       if (event.execution_id && execution && !execution.id) execution.id = event.execution_id;
       if (type === "execution_started") {
         execution = execution || {};
         execution.id = event.execution_id || execution.id;
-        running = true;
-        live.upsert({ key: "start", label: "Live execution", state: "active" });
+        running = !live.replay;
+        live.upsert({ key: "start", label: "Live execution", state: "active", event });
         showStop();
       }
       if (type === "thinking" || type === "processing") {
-        live.upsert({ key: "think", label: event.message || "Understanding request", state: "active" });
+        live.upsert({ key: "think", label: event.message || "Understanding request", state: "active", event });
       }
       if (type === "token" && event.text) {
         modelOut.hidden = false;
         modelOut.textContent = (modelOut.textContent + event.text).slice(-800);
       }
       if (type === "planning") {
-        live.upsert({ key: "think", label: "Understanding request", state: "done" });
+        live.upsert({ key: "think", label: "Understanding request", state: "done", event });
         const names = (event.plan || []).map((step) => step.name || step).join(" → ");
-        live.upsert({ key: "plan", label: "Creating execution plan", state: "done", detail: names || event.intent || "" });
+        live.upsert({ key: "plan", label: "Creating execution plan", state: "done", detail: names || event.intent || "", event });
       }
       if (type === "tool_started" || type === "tool_progress") {
         live.upsert({
@@ -348,6 +360,7 @@ function createLiveTimeline() {
           label: toolLabel(event.tool),
           state: "active",
           detail: event.message || event.tool,
+          event,
         });
       }
       if (type === "tool_completed") {
@@ -357,6 +370,7 @@ function createLiveTimeline() {
           state: event.ok === false || event.status === "failed" ? "failed" : "done",
           detail: event.summary || event.reason || "",
           duration: event.duration_ms,
+          event,
         });
         if (event.ok === false || event.status === "failed") {
           failedStep = { tool: event.tool };
@@ -368,16 +382,17 @@ function createLiveTimeline() {
           label: "Observed result",
           state: event.ok === false ? "failed" : "done",
           detail: event.summary || event.message || "",
+          event,
         });
       }
       if (type === "retry") {
-        live.upsert({ key: `retry-${event.tool || items.size}`, label: `Retrying ${event.tool || "step"}`, state: "active", detail: `attempt ${event.attempt || 1}` });
+        live.upsert({ key: `retry-${event.tool || items.size}`, label: `Retrying ${event.tool || "step"}`, state: "active", detail: `attempt ${event.attempt || 1}`, event });
         failedStep = null;
         running = true;
         showStop();
       }
       if (type === "approval_required") {
-        live.upsert({ key: "approval", label: "Waiting for approval", state: "wait", detail: event.tool || "" });
+        live.upsert({ key: "approval", label: "Waiting for approval", state: "wait", detail: event.tool || "", event });
         if (!execution) execution = { id: event.execution_id, pending: { name: event.tool, arguments: event.arguments || {} }, status: "awaiting_approval" };
         else {
           execution.status = "awaiting_approval";
@@ -388,12 +403,12 @@ function createLiveTimeline() {
       if (type === "verification") live.upsert({ key: "verify", label: "Verifying result", state: "active" });
       if (type === "cancellation_requested") {
         running = false;
-        live.upsert({ key: "cancel", label: "Cancellation requested", state: "wait" });
+        live.upsert({ key: "cancel", label: "Cancellation requested", state: "wait", event });
         controls.innerHTML = "";
       }
       if (type === "cancelled") {
         running = false;
-        live.upsert({ key: "cancel", label: "Cancelled", state: "failed" });
+        live.upsert({ key: "cancel", label: "Cancelled", state: "failed", event });
         live.upsert({ key: "start", label: "Live execution", state: "failed" });
         controls.innerHTML = "";
         slot.innerHTML = "";
@@ -404,6 +419,7 @@ function createLiveTimeline() {
           label: event.tool ? `${toolLabel(event.tool)} failed` : "Execution error",
           state: "failed",
           detail: event.reason || event.message || "error",
+          event,
         });
         if (event.tool) failedStep = { tool: event.tool };
       }
@@ -411,14 +427,14 @@ function createLiveTimeline() {
         running = false;
         live.upsert({ key: "think", state: items.get("think") ? "done" : undefined, label: items.get("think")?.label || "Understanding request" });
         live.upsert({ key: "verify", label: "Verifying result", state: "done" });
-        live.upsert({ key: "done", label: "Execution complete", state: "done" });
+        live.upsert({ key: "done", label: "Execution complete", state: "done", event });
         live.upsert({ key: "start", label: "Live execution", state: "done" });
         controls.innerHTML = "";
         if (failedStep) showRetry();
         else slot.innerHTML = "";
       }
       if (type === "final_response" && event.text) {
-        live.upsert({ key: "reply", label: event.status === "cancelled" ? "Cancelled" : "Final response", state: event.status === "cancelled" ? "failed" : "done" });
+        live.upsert({ key: "reply", label: event.status === "cancelled" ? "Cancelled" : "Final response", state: event.status === "cancelled" ? "failed" : "done", event });
       }
       if (type === "result" && event.execution) {
         execution = event.execution;
@@ -431,7 +447,75 @@ function createLiveTimeline() {
     },
   };
   live.upsert({ key: "start", label: "Live execution", state: "active" });
+  live.recorded = recorded;
   return live;
+}
+
+function formatRunTime(value) {
+  if (!value) return "";
+  const text = String(value);
+  if (text.includes("T")) return text.replace("T", " ").slice(11, 16);
+  return text.slice(11, 16) || text.slice(0, 16);
+}
+
+function inspectEvent(event) {
+  if (!els.eventDetail || !event) return;
+  const rows = [
+    ["TYPE", event.type || ""],
+    ["SEQ", event.seq != null ? String(event.seq) : ""],
+    ["TIME", event.ts ? new Date(event.ts * 1000).toISOString().replace("T", " ").slice(0, 19) : ""],
+    ["RUN", event.run_state || ""],
+    ["EXEC", event.execution_id || ""],
+    ["TOOL", event.tool || ""],
+    ["DURATION", event.duration_ms != null ? `${event.duration_ms}ms` : ""],
+    ["INPUT", event.arguments ? JSON.stringify(event.arguments) : (event.message || "")],
+    ["OUTPUT", event.summary || event.text || event.reply || ""],
+    ["ERROR", event.reason || event.error || ""],
+  ].filter((row) => row[1]);
+  els.eventDetail.classList.remove("muted");
+  els.eventDetail.innerHTML = `<div class="kv">${rows.map(([key, value]) => `<span>${escapeHtml(key)}</span><span>${escapeHtml(String(value).slice(0, 500))}</span>`).join("")}</div>`;
+}
+
+async function loadRunHistory() {
+  if (!els.runHistory) return;
+  try {
+    const data = await api("/api/executions?limit=12");
+    const runs = data.executions || [];
+    if (!runs.length) {
+      els.runHistory.innerHTML = '<div class="muted">No runs yet.</div>';
+      return;
+    }
+    els.runHistory.innerHTML = runs.map((run) => {
+      const label = run.run_state || run.status || "";
+      const seq = run.run_seq != null ? `#${run.run_seq}` : String(run.id || "").slice(0, 8);
+      return `<div class="run-item" data-run="${escapeHtml(run.id)}"><b>${escapeHtml(seq)}</b><span>${escapeHtml(label)}</span><span>${escapeHtml(formatRunTime(run.updated_at))}</span></div>`;
+    }).join("");
+    els.runHistory.querySelectorAll("[data-run]").forEach((row) => {
+      row.onclick = () => openRunReplay(row.dataset.run);
+    });
+  } catch (error) {
+    els.runHistory.textContent = error.message;
+  }
+}
+
+async function openRunReplay(executionId) {
+  setView("chat");
+  document.querySelector(".os").classList.add("show-inspector");
+  const data = await api(`/api/executions/${executionId}/events`);
+  const live = createLiveTimeline();
+  live.replay = true;
+  const who = live.wrap.querySelector(".who");
+  if (who) who.textContent = "KRYPTON · replay";
+  live.setExecution({ id: executionId });
+  (data.events || []).forEach((event) => live.applyEvent(event));
+  const first = (data.events || []).find((event) => event.type && event.type !== "result");
+  if (first) inspectEvent(first);
+  if (els.runHistory) {
+    els.runHistory.querySelectorAll("[data-run]").forEach((row) => {
+      row.classList.toggle("active", row.dataset.run === executionId);
+    });
+  }
+  addMessage("assistant", "Replay is read-only. Tools were not executed again.", []);
 }
 
 async function cancelExecution(executionId, live) {
@@ -741,6 +825,7 @@ async function sendMessage(raw) {
     await loadSessions();
     await loadMemory();
     await loadActivity();
+    await loadRunHistory();
     if (window.KryptonSignal) window.KryptonSignal.reload();
   } catch (error) {
     live.applyEvent({ type: "error", message: error.message });
@@ -812,6 +897,11 @@ async function renderCommand() {
     </div>
     <div class="split-panels">
       <section>
+        <h2>Run history</h2>
+        <div id="command-runs" class="live-list"></div>
+        <button class="tiny" data-go="chat" type="button">Open console</button>
+      </section>
+      <section>
         <h2>Recent activity</h2>
         <div class="live-list">${activity.slice(0, 7).map((item) => `<div class="activity-item"><b>${escapeHtml(item.kind)}</b> ${escapeHtml(item.title)} ${item.ok === false ? "· fail" : ""}</div>`).join("") || '<p class="muted">Idle. Dispatch a command to start a trail.</p>'}</div>
       </section>
@@ -830,6 +920,19 @@ async function renderCommand() {
     </div>`;
   root.querySelectorAll("[data-go]").forEach((el) => { el.onclick = () => setView(el.dataset.go); });
   root.querySelectorAll("[data-chat]").forEach((el) => { el.onclick = () => sendMessage(el.dataset.chat); });
+  try {
+    const runs = (await api("/api/executions?limit=6")).executions || [];
+    const box = document.getElementById("command-runs");
+    if (box) {
+      box.innerHTML = runs.length
+        ? runs.map((run) => `<div class="activity-item" data-run="${escapeHtml(run.id)}"><b>#${escapeHtml(String(run.run_seq || ""))}</b> ${escapeHtml(run.run_state || run.status)} · ${escapeHtml(formatRunTime(run.updated_at))}</div>`).join("")
+        : '<p class="muted">No executions yet.</p>';
+      box.querySelectorAll("[data-run]").forEach((row) => { row.onclick = () => openRunReplay(row.dataset.run); });
+    }
+  } catch (_error) {
+    const box = document.getElementById("command-runs");
+    if (box) box.innerHTML = '<p class="muted">Run history unavailable.</p>';
+  }
 }
 
 async function renderWorkspace() {
@@ -1095,16 +1198,23 @@ async function renderPlans() {
 
 async function renderSystems() {
   const root = document.getElementById("view-systems");
-  const [tools, activity, status] = await Promise.all([api("/api/tools"), api("/api/activity"), api("/api/status")]);
+  const [tools, activity, status, runs] = await Promise.all([
+    api("/api/tools"),
+    api("/api/activity"),
+    api("/api/status"),
+    api("/api/executions?limit=12").catch(() => ({ executions: [] })),
+  ]);
   const toolRuns = activity.activity.filter((item) => item.kind === "tool" || item.kind === "terminal");
+  const executions = runs.executions || [];
   root.innerHTML = `
     <div class="panel-head"><h2>Systems</h2><span class="muted">${status.mode} · ${tools.tools.length} tools ready</span></div>
     <div class="task-list">${tools.tools.map((tool) => {
       const last = toolRuns.find((item) => (item.title || "").includes(tool.name));
       return `<div class="card"><h3>${tool.name}</h3><p class="muted">${escapeHtml(tool.description)}</p><p class="muted">${last ? `${last.ok ? "last ok" : "last failed"} · ${escapeHtml(last.detail || last.title)}` : "ready · no recent execution"}</p></div>`;
     }).join("")}</div>
-    <h2>Recent executions</h2>
-    <div class="live-list">${toolRuns.slice(0, 12).map((item) => `<div class="activity-item"><b>${escapeHtml(item.title)}</b> ${item.ok ? "ok" : "failed"} · ${escapeHtml(item.detail || "")}</div>`).join("") || '<p class="muted">No tool runs yet.</p>'}</div>`;
+    <h2>Run history</h2>
+    <div class="live-list">${executions.map((run) => `<div class="activity-item" data-run="${escapeHtml(run.id)}"><b>#${escapeHtml(String(run.run_seq || ""))}</b> ${escapeHtml(run.run_state || run.status)} · ${escapeHtml((run.intent || "").slice(0, 40))}</div>`).join("") || '<p class="muted">No executions yet.</p>'}</div>`;
+  root.querySelectorAll("[data-run]").forEach((row) => { row.onclick = () => openRunReplay(row.dataset.run); });
 }
 
 async function renderSettings() {
@@ -1212,6 +1322,7 @@ async function boot() {
   await loadSessions();
   await loadMemory();
   await loadActivity();
+  await loadRunHistory();
   const hash = location.hash.replace(/^#/, "");
   setView(TITLES[hash] ? hash : state.view);
 }

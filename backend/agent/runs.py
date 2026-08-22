@@ -4,8 +4,6 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
-from .events import make_event
-
 TERMINAL_STATUSES = {"complete", "cancelled", "error"}
 ACTIVE_STATUSES = {"queued", "planning", "executing", "verifying", "awaiting_approval", "cancelling"}
 
@@ -64,7 +62,4 @@ class RunRegistry:
                 item = {"cancel": threading.Event(), "on_event": None, "active": False}
                 self._items[execution_id] = item
             item["cancel"].set()
-            on_event = item.get("on_event")
-        if on_event:
-            on_event(make_event("cancellation_requested", execution_id=execution_id, status="cancelling"))
         return True

@@ -29,14 +29,24 @@ class KryptonAgent:
         self._on_event: Callable[[dict[str, Any]], None] | None = None
 
     def _emit(self, event_type: str, **payload: Any) -> None:
-        if not self._on_event:
-            return
+        execution_id = payload.get("execution_id") or getattr(self, "_execution_id", None)
+        if execution_id and not payload.get("execution_id"):
+            payload["execution_id"] = execution_id
+        if getattr(self, "_run_state", None) and "run_state" not in payload:
+            payload["run_state"] = self._run_state
         event = make_event(event_type, ts=time.time(), **payload)
-        self._on_event(event)
+        if execution_id:
+            event = self.ctx.memory.append_event(execution_id, event)
+        if self._on_event:
+            try:
+                self._on_event(event)
+            except Exception:
+                pass
 
     def _set_status(self, execution: dict[str, Any], status: str, persist: bool = False) -> None:
         execution["status"] = status
         execution["run_state"] = run_state_for(status)
+        self._run_state = execution["run_state"]
         if persist:
             self.ctx.memory.save_execution(execution)
 
@@ -131,6 +141,7 @@ class KryptonAgent:
         except Exception:
             pass
         self.ctx.runs.detach(execution["id"])
+        self._on_event = None
         return {
             "session": session,
             "message": stored,
@@ -148,11 +159,14 @@ class KryptonAgent:
         if execution["status"] in {"complete", "cancelled", "error"}:
             raise ValueError("Execution is not running")
         self.ctx.runs.request_cancel(execution_id)
+        self._execution_id = execution_id
+        self._emit("cancellation_requested", execution_id=execution_id, status="cancelling")
         if execution["status"] == "awaiting_approval" or not self.ctx.runs.is_active(execution_id):
             execution["pending"] = None
             execution["reply"] = "Run cancelled by operator. No further tools were executed."
             self._set_status(execution, "cancelled")
             execution = self.ctx.memory.save_execution(execution)
+            self._emit("cancelled", execution_id=execution_id, status="cancelled")
             return {"execution": execution}
         self._set_status(execution, "cancelling", persist=True)
         return {"execution": self.ctx.memory.get_execution(execution_id) or execution}
@@ -300,6 +314,7 @@ class KryptonAgent:
             }
         finally:
             self.ctx.runs.detach(execution["id"])
+            self._on_event = None
 
     def resolve_approval(
         self,
@@ -341,6 +356,7 @@ class KryptonAgent:
             self._emit("observation", tool=pending["name"], ok=False, summary="rejected by operator")
             self._emit("execution_completed", execution_id=execution["id"], status="complete")
             self._emit("final_response", text=execution["reply"], execution_id=execution["id"])
+            self._on_event = None
             return {
                 "session": session,
                 "message": stored,
@@ -393,6 +409,7 @@ class KryptonAgent:
                 message=result["reply"],
                 execution_id=execution.get("id"),
             )
+        self._on_event = None
         return {
             "session": session,
             "message": stored,

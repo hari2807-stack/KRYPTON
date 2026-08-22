@@ -216,6 +216,19 @@ textarea { resize: none; min-height: 48px; }
 .activity, .tool-status { display: grid; gap: 7px; margin-bottom: 16px; }
 .activity-item { font-size: 12px; color: var(--muted); }
 .activity-item b { color: var(--text); font-weight: 500; }
+.run-history { display: grid; gap: 6px; margin-bottom: 16px; }
+.run-item {
+  display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center;
+  font-size: 12px; color: var(--muted); cursor: pointer; padding: 6px 0; border-bottom: 1px solid var(--line);
+}
+.run-item:hover, .run-item.active { color: var(--text); }
+.event-detail {
+  font-size: 12px; margin-bottom: 16px; font-family: "IBM Plex Mono", monospace;
+  white-space: pre-wrap; overflow: auto; max-height: 240px;
+}
+.event-detail .kv { display: grid; grid-template-columns: 88px 1fr; gap: 4px 8px; margin-bottom: 8px; font-family: "IBM Plex Sans", sans-serif; }
+.timeline li { cursor: pointer; }
+.timeline li.selected { outline: 1px solid #2c5a45; border-radius: 6px; }
 
 .module-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
 .card h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--muted); letter-spacing: 0.08em; text-transform: uppercase; }
