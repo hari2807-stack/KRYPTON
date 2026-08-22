@@ -176,6 +176,19 @@ input, textarea {
 .msg .meta { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
 .msg.execution { border-style: dotted; }
 .approval-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.timeline {
+  list-style: none; margin: 0; padding: 0; display: grid; gap: 6px;
+  font-family: "IBM Plex Mono", monospace; font-size: 13px; line-height: 1.35;
+}
+.timeline li { display: grid; grid-template-columns: 1.1em 1fr auto; gap: 8px; align-items: start; }
+.timeline .mark { color: var(--accent); }
+.timeline li.done .mark { color: var(--accent); }
+.timeline li.failed .mark { color: var(--danger); }
+.timeline li.wait .mark { color: var(--muted); }
+.timeline li.active .mark { color: var(--accent); }
+.timeline .detail { color: var(--muted); font-size: 12px; grid-column: 2 / span 1; }
+.timeline .dur { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.live-timeline { width: 100%; }
 .msg.error { border-color: var(--danger); }
 .tool-details { margin-top: 8px; color: var(--muted); font-size: 12px; font-family: "IBM Plex Mono", monospace; }
 

@@ -178,50 +178,251 @@ function addMessage(role, content, toolCalls, extraClass) {
 
 function addExecution(execution) {
   if (!execution) return;
+  const live = createLiveTimeline();
+  hydrateTimelineFromExecution(live, execution);
+}
+
+function hydrateTimelineFromExecution(live, execution) {
+  if (!live || !execution) return;
+  live.setExecution(execution);
+  if (execution.intent) live.upsert({ key: "intent", label: "Understanding request", state: "done" });
+  if ((execution.plan || []).length) {
+    const names = execution.plan.map((step) => step.name || step).join(" → ");
+    live.upsert({ key: "plan", label: "Creating execution plan", state: "done", detail: names });
+  }
+  (execution.steps || []).forEach((step, index) => {
+    if (!step.name) return;
+    const failed = step.ok === false || step.status === "failed" || step.status === "rejected";
+    live.upsert({
+      key: `tool-${step.name}-${index}`,
+      label: toolLabel(step.name),
+      state: failed ? "failed" : "done",
+      detail: step.result && step.result.error ? String(step.result.error) : "",
+      duration: step.duration_ms,
+    });
+  });
+  if (execution.status === "awaiting_approval") {
+    live.upsert({ key: "approval", label: "Waiting for approval", state: "wait" });
+    live.showApproval(execution);
+  } else if (execution.status === "complete") {
+    live.upsert({ key: "verify", label: "Verifying result", state: "done" });
+    live.upsert({ key: "done", label: "Execution complete", state: "done" });
+  }
+}
+
+function toolLabel(name) {
+  const labels = {
+    calculate: "Calculating",
+    current_time: "Checking time",
+    remember: "Writing memory",
+    recall: "Reading memory",
+    forget: "Forgetting fact",
+    list_memory: "Listing memory",
+    plan_tasks: "Planning tasks",
+    web_search: "Searching the web",
+    list_workspace: "Searching workspace",
+    read_file: "Reading file",
+    write_file: "Writing file",
+    delete_file: "Deleting file",
+  };
+  return labels[name] || `Running ${name}`;
+}
+
+function createLiveTimeline() {
   const empty = els.log.querySelector(".empty");
   if (empty) empty.remove();
   const div = document.createElement("article");
-  div.className = "msg execution";
-  const who = document.createElement("div");
-  who.className = "who";
-  who.textContent = "Execution";
-  const body = document.createElement("div");
-  body.className = "body";
-  const plan = (execution.plan || []).map((step) => step.name || step).join(" → ") || "no tools";
-  body.innerHTML = `<div>Intent: ${escapeHtml(execution.intent || "chat")} · ${escapeHtml(execution.status || "")}</div>
-    <div class="muted">Plan: ${escapeHtml(plan)}</div>`;
-  if (execution.status === "awaiting_approval" && execution.id) {
-    const row = document.createElement("div");
-    row.className = "approval-row";
-    const path = (execution.pending && execution.pending.arguments && execution.pending.arguments.path) || "workspace";
-    row.innerHTML = `<span class="muted">Approve ${escapeHtml((execution.pending && execution.pending.name) || "change")} on ${escapeHtml(path)}?</span>`;
-    const yes = document.createElement("button");
-    yes.type = "button";
-    yes.className = "tiny";
-    yes.textContent = "Approve";
-    yes.onclick = () => resolveExecution(execution.id, true);
-    const no = document.createElement("button");
-    no.type = "button";
-    no.className = "tiny ghost";
-    no.textContent = "Reject";
-    no.onclick = () => resolveExecution(execution.id, false);
-    row.append(yes, no);
-    body.appendChild(row);
-  }
-  div.append(who, body);
+  div.className = "msg execution live-timeline";
+  div.innerHTML = `<div class="who">KRYPTON</div><ol class="timeline"></ol><div class="approval-slot"></div>`;
   els.log.appendChild(div);
-  els.log.scrollTop = els.log.scrollHeight;
+  const list = div.querySelector(".timeline");
+  const slot = div.querySelector(".approval-slot");
+  const items = new Map();
+  let execution = null;
+
+  function render() {
+    list.innerHTML = "";
+    items.forEach((item) => {
+      const li = document.createElement("li");
+      li.className = item.state || "active";
+      const mark = item.state === "done" ? "✓" : item.state === "failed" ? "✕" : item.state === "wait" ? "○" : "●";
+      const dur = item.duration ? `${item.duration}ms` : "";
+      li.innerHTML = `<span class="mark">${mark}</span><span>${escapeHtml(item.label)}${item.detail ? `<div class="detail">${escapeHtml(item.detail)}</div>` : ""}</span><span class="dur">${escapeHtml(dur)}</span>`;
+      list.appendChild(li);
+    });
+    els.log.scrollTop = els.log.scrollHeight;
+  }
+
+  const live = {
+    wrap: div,
+    setExecution(next) {
+      execution = next;
+    },
+    upsert(item) {
+      items.set(item.key, { ...items.get(item.key), ...item });
+      render();
+      if (els.toolStatus) {
+        els.toolStatus.textContent = `${item.label}${item.detail ? ` · ${item.detail}` : ""}`;
+      }
+    },
+    showApproval(current) {
+      execution = current || execution;
+      if (!execution || !execution.id) return;
+      const path = (execution.pending && execution.pending.arguments && execution.pending.arguments.path) || "workspace";
+      const name = (execution.pending && execution.pending.name) || "change";
+      slot.innerHTML = "";
+      const row = document.createElement("div");
+      row.className = "approval-row";
+      row.innerHTML = `<span class="muted">APPROVE or REJECT ${escapeHtml(name)} on ${escapeHtml(path)}</span>`;
+      const yes = document.createElement("button");
+      yes.type = "button";
+      yes.className = "tiny";
+      yes.textContent = "APPROVE";
+      yes.onclick = () => resolveExecution(execution.id, true, live);
+      const no = document.createElement("button");
+      no.type = "button";
+      no.className = "tiny ghost";
+      no.textContent = "REJECT";
+      no.onclick = () => resolveExecution(execution.id, false, live);
+      row.append(yes, no);
+      slot.appendChild(row);
+    },
+    applyEvent(event) {
+      const type = event.type;
+      if (type === "execution_started") live.upsert({ key: "start", label: "Live execution", state: "active" });
+      if (type === "thinking" || type === "processing") {
+        live.upsert({ key: "think", label: event.message || "Understanding request", state: "active" });
+      }
+      if (type === "planning") {
+        live.upsert({ key: "think", label: "Understanding request", state: "done" });
+        const names = (event.plan || []).map((step) => step.name || step).join(" → ");
+        live.upsert({ key: "plan", label: "Creating execution plan", state: "done", detail: names || event.intent || "" });
+      }
+      if (type === "tool_started" || type === "tool_progress") {
+        live.upsert({
+          key: `tool-${event.tool}`,
+          label: toolLabel(event.tool),
+          state: "active",
+          detail: event.message || event.tool,
+        });
+      }
+      if (type === "tool_completed") {
+        live.upsert({
+          key: `tool-${event.tool}`,
+          label: toolLabel(event.tool),
+          state: event.ok === false || event.status === "failed" ? "failed" : "done",
+          detail: event.summary || event.reason || "",
+          duration: event.duration_ms,
+        });
+      }
+      if (type === "observation") {
+        live.upsert({
+          key: `obs-${event.tool || items.size}`,
+          label: "Observed result",
+          state: event.ok === false ? "failed" : "done",
+          detail: event.summary || event.message || "",
+        });
+      }
+      if (type === "approval_required") {
+        live.upsert({ key: "approval", label: "Waiting for approval", state: "wait", detail: event.tool || "" });
+        if (!execution) execution = { id: event.execution_id, pending: { name: event.tool, arguments: event.arguments || {} }, status: "awaiting_approval" };
+        else {
+          execution.status = "awaiting_approval";
+          execution.pending = { name: event.tool, arguments: event.arguments || {} };
+        }
+        live.showApproval(execution);
+      }
+      if (type === "verification") live.upsert({ key: "verify", label: "Verifying result", state: "active" });
+      if (type === "error") {
+        live.upsert({
+          key: event.tool ? `tool-${event.tool}` : `err-${items.size}`,
+          label: event.tool ? `${toolLabel(event.tool)} failed` : "Execution error",
+          state: "failed",
+          detail: event.reason || event.message || "error",
+        });
+      }
+      if (type === "execution_completed") {
+        live.upsert({ key: "think", state: items.get("think") ? "done" : undefined, label: items.get("think")?.label || "Understanding request" });
+        live.upsert({ key: "verify", label: "Verifying result", state: "done" });
+        live.upsert({ key: "done", label: "Execution complete", state: "done" });
+        live.upsert({ key: "start", label: "Live execution", state: "done" });
+        slot.innerHTML = "";
+      }
+      if (type === "final_response" && event.text) {
+        live.upsert({ key: "reply", label: "Final response", state: "done" });
+      }
+      if (type === "result" && event.execution) {
+        execution = event.execution;
+        if (event.execution.status === "awaiting_approval") live.showApproval(event.execution);
+      }
+    },
+  };
+  live.upsert({ key: "start", label: "Live execution", state: "active" });
+  return live;
 }
 
-async function resolveExecution(executionId, approved) {
-  setSending(true);
-  try {
-    const data = await api(`/api/executions/${executionId}/approval`, {
-      method: "POST",
-      body: JSON.stringify({ approved }),
+async function readSSE(response, onEvent) {
+  if (!response.body || !response.body.getReader) {
+    const text = await response.text();
+    text.split("\n\n").forEach((block) => {
+      block.split("\n").forEach((line) => {
+        if (line.startsWith("data:")) onEvent(JSON.parse(line.slice(5).trim()));
+      });
     });
-    addExecution(data.execution);
-    addMessage("assistant", data.reply, data.tool_calls || []);
+    return;
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    buffer += decoder.decode(chunk.value, { stream: true });
+    let split;
+    while ((split = buffer.indexOf("\n\n")) >= 0) {
+      const block = buffer.slice(0, split);
+      buffer = buffer.slice(split + 2);
+      block.split("\n").forEach((line) => {
+        if (!line.startsWith("data:")) return;
+        onEvent(JSON.parse(line.slice(5).trim()));
+      });
+    }
+  }
+}
+
+async function streamRequest(path, payload, live) {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(errorMessage(data, response.statusText || "Stream failed"));
+  }
+  let result = null;
+  await readSSE(response, (event) => {
+    live.applyEvent(event);
+    if (event.type === "result") result = event;
+  });
+  return result;
+}
+
+async function resolveExecution(executionId, approved, live) {
+  setSending(true);
+  const board = live || createLiveTimeline();
+  try {
+    let data = null;
+    try {
+      data = await streamRequest(`/api/executions/${executionId}/approval/stream`, { approved }, board);
+    } catch (_error) {
+      data = await api(`/api/executions/${executionId}/approval`, {
+        method: "POST",
+        body: JSON.stringify({ approved }),
+      });
+      hydrateTimelineFromExecution(board, data.execution);
+    }
+    if (data && data.reply) addMessage("assistant", data.reply, data.tool_calls || []);
     await loadActivity();
     await loadMemory();
   } catch (error) {
@@ -401,21 +602,29 @@ async function sendMessage(raw) {
   setSending(true);
   els.prompt.value = "";
   addMessage("user", message);
-  const pending = addMessage("assistant", "Working… intent → plan → tools → verify.", [], "pending");
+  const live = createLiveTimeline();
   try {
-    const data = await api("/api/chat", {
-      method: "POST",
-      body: JSON.stringify({ message, session_id: state.sessionId }),
-    });
+    let data = null;
+    try {
+      data = await streamRequest("/api/chat/stream", { message, session_id: state.sessionId }, live);
+    } catch (_error) {
+      data = await api("/api/chat", {
+        method: "POST",
+        body: JSON.stringify({ message, session_id: state.sessionId }),
+      });
+      hydrateTimelineFromExecution(live, data.execution);
+    }
+    if (!data) throw new Error("No execution result");
     state.sessionId = data.session.id;
     localStorage.setItem("krypton.sessionId", state.sessionId);
-    pending.wrap.remove();
-    if (data.execution) addExecution(data.execution);
     if (data.tool_calls && data.tool_calls.length) {
       addMessage("tool", data.tool_calls.map((t) => `${t.name}: ${t.ok === false ? "failed" : t.ok ? "ok" : (t.status || "queued")}`).join(" · "), data.tool_calls);
     }
+    if (data.execution && data.execution.status === "awaiting_approval") {
+      live.showApproval(data.execution);
+    }
     const shown = addMessage("assistant", "", data.tool_calls || []);
-    await reveal(shown.body, data.reply);
+    shown.body.textContent = data.reply || "";
     els.title.textContent = data.session.title;
     els.context.textContent = `Session · ${data.session.title}`;
     await loadSessions();
@@ -423,7 +632,7 @@ async function sendMessage(raw) {
     await loadActivity();
     if (window.KryptonSignal) window.KryptonSignal.reload();
   } catch (error) {
-    pending.wrap.remove();
+    live.applyEvent({ type: "error", message: error.message });
     els.prompt.value = message;
     addMessage("assistant", `Error: ${error.message}`, [], "error");
   } finally {

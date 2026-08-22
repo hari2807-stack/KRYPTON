@@ -2,19 +2,13 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+import time
+from typing import Any, Callable
 
+from .events import make_event, redact, summarize_tool
 from .llm import LLMClient, LLMError
 from .runtime import AgentContext
 from .tools import ToolError
-
-
-SYSTEM_PROMPT = """You are KRYPTON, a precise local-first AI agent.
-Use tools when they improve correctness: math, time, memory, planning, and web search.
-Remember durable user facts with the remember tool.
-If a tool fails, explain the error and continue with the best available answer.
-Keep replies concise, structured, and actionable.
-"""
 
 
 SYSTEM_PROMPT = """You are KRYPTON, a precise local-first AI agent.
@@ -31,20 +25,32 @@ class KryptonAgent:
     def __init__(self, ctx: AgentContext) -> None:
         self.ctx = ctx
         self.llm = LLMClient(ctx.settings)
+        self._on_event: Callable[[dict[str, Any]], None] | None = None
 
-    def run(self, session_id: str, user_message: str) -> dict[str, Any]:
+    def _emit(self, event_type: str, **payload: Any) -> None:
+        if not self._on_event:
+            return
+        event = make_event(event_type, ts=time.time(), **payload)
+        self._on_event(event)
+
+    def run(self, session_id: str, user_message: str, on_event: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
+        self._on_event = on_event
         session = self.ctx.memory.get_or_create_session(session_id)
         self.ctx.memory.add_message(session["id"], "user", user_message)
-        execution = {
-            "session_id": session["id"],
-            "status": "planning",
-            "intent": "",
-            "plan": [],
-            "steps": [],
-            "pending": None,
-            "resume": None,
-            "reply": "",
-        }
+        execution = self.ctx.memory.save_execution(
+            {
+                "session_id": session["id"],
+                "status": "planning",
+                "intent": "",
+                "plan": [],
+                "steps": [],
+                "pending": None,
+                "resume": None,
+                "reply": "",
+            }
+        )
+        self._emit("execution_started", execution_id=execution["id"], session_id=session["id"])
+        self._emit("thinking", message="Understanding request", execution_id=execution["id"])
         try:
             if self.llm.available:
                 result = self._run_llm(session["id"], user_message, execution)
@@ -60,6 +66,13 @@ class KryptonAgent:
             }
             execution["status"] = "error"
             execution["reply"] = result["reply"]
+            self._emit("error", message=str(exc), execution_id=execution.get("id"))
+        execution = result.get("execution") or execution
+        if execution.get("status") == "complete":
+            self._emit("execution_completed", execution_id=execution["id"], status="complete")
+            self._emit("final_response", text=result["reply"], execution_id=execution["id"])
+        elif execution.get("status") == "error":
+            self._emit("error", message=result.get("error") or result["reply"], execution_id=execution.get("id"))
         execution = self.ctx.memory.save_execution(execution)
         stored = self.ctx.memory.add_message(
             session["id"],
@@ -92,7 +105,13 @@ class KryptonAgent:
             "execution": execution,
         }
 
-    def resolve_approval(self, execution_id: str, approved: bool) -> dict[str, Any]:
+    def resolve_approval(
+        self,
+        execution_id: str,
+        approved: bool,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
+        self._on_event = on_event
         execution = self.ctx.memory.get_execution(execution_id)
         if not execution:
             raise ValueError("Execution not found")
@@ -101,6 +120,12 @@ class KryptonAgent:
         pending = execution["pending"]
         resume = execution.get("resume") or {}
         user_message = resume.get("user_message") or ""
+        self._emit(
+            "processing",
+            message="Applying operator decision",
+            execution_id=execution.get("id"),
+            approved=approved,
+        )
         if not approved:
             execution["steps"].append(
                 {
@@ -117,6 +142,9 @@ class KryptonAgent:
             execution = self.ctx.memory.save_execution(execution)
             session = self.ctx.memory.get_or_create_session(execution["session_id"])
             stored = self.ctx.memory.add_message(session["id"], "assistant", execution["reply"], meta={"execution_id": execution["id"]})
+            self._emit("observation", tool=pending["name"], ok=False, summary="rejected by operator")
+            self._emit("execution_completed", execution_id=execution["id"], status="complete")
+            self._emit("final_response", text=execution["reply"], execution_id=execution["id"])
             return {
                 "session": session,
                 "message": stored,
@@ -131,6 +159,12 @@ class KryptonAgent:
         remaining = resume.get("remaining") or []
         messages = resume.get("messages")
         prior = [item for item in execution["steps"] if item.get("name") and "result" in item]
+        self._emit(
+            "observation",
+            tool=pending["name"],
+            ok=executed["ok"],
+            summary=summarize_tool(pending["name"], executed["result"], executed["ok"]),
+        )
         if messages is not None:
             messages.append(
                 {
@@ -151,6 +185,18 @@ class KryptonAgent:
             result["reply"],
             meta={"mode": result.get("mode"), "tool_calls": result.get("tool_calls", []), "execution_id": execution["id"]},
         )
+        if execution.get("status") == "complete":
+            self._emit("execution_completed", execution_id=execution["id"], status="complete")
+            self._emit("final_response", text=result["reply"], execution_id=execution["id"])
+        elif execution.get("status") == "awaiting_approval":
+            pending_next = execution.get("pending") or {}
+            self._emit(
+                "approval_required",
+                tool=pending_next.get("name"),
+                arguments=redact(pending_next.get("arguments") or {}),
+                message=result["reply"],
+                execution_id=execution.get("id"),
+            )
         return {
             "session": session,
             "message": stored,
@@ -182,14 +228,31 @@ class KryptonAgent:
         last_error = None
         for _ in range(self.ctx.settings.max_tool_rounds):
             execution["status"] = "executing"
+            self._emit("processing", status="processing", message="Consulting the language model")
+            streamed_notice = {"sent": False}
+
+            def on_delta(_piece: str) -> None:
+                if streamed_notice["sent"]:
+                    return
+                streamed_notice["sent"] = True
+                self._emit("thinking", message="Generating reply", partial=True)
+
             try:
-                response = self.llm.chat(messages, self.ctx.tools.schemas())
+                response = self.llm.chat_stream(
+                    messages,
+                    self.ctx.tools.schemas(),
+                    on_delta=on_delta,
+                )
             except LLMError as exc:
                 last_error = str(exc)
+                self._emit("error", reason=last_error, status="failed")
                 break
+            if response.get("stream_fallback"):
+                self._emit("processing", message="Provider stream unavailable; using complete response")
             tool_calls = response.get("tool_calls") or []
             content = (response.get("content") or "").strip()
             if not tool_calls:
+                self._emit("verification", status="verifying", message="Checking the model reply")
                 execution["status"] = "verifying"
                 execution["reply"] = content or "I have no additional output."
                 execution["status"] = "complete"
@@ -200,6 +263,12 @@ class KryptonAgent:
                     "tool_calls": tool_trace,
                     "execution": execution,
                 }
+            self._emit(
+                "planning",
+                status="planning",
+                intent=execution.get("intent") or "llm-reason",
+                plan=[{"name": ((call.get("function") or {}).get("name"))} for call in tool_calls],
+            )
             messages.append({"role": "assistant", "content": content, "tool_calls": tool_calls})
             for call in tool_calls:
                 function = call.get("function") or {}
@@ -219,6 +288,13 @@ class KryptonAgent:
                     execution["pending"] = {"name": name, "arguments": arguments, "call_id": call.get("id") or name}
                     execution["resume"] = {"kind": "llm", "messages": messages, "user_message": user_message, "mode": "llm"}
                     execution["reply"] = f"Approval required to run `{name}` on {arguments.get('path', 'the workspace')}."
+                    self._emit(
+                        "approval_required",
+                        tool=name,
+                        arguments=redact(arguments),
+                        message=execution["reply"],
+                        execution_id=execution.get("id"),
+                    )
                     return {
                         "reply": execution["reply"],
                         "mode": "llm",
@@ -228,6 +304,12 @@ class KryptonAgent:
                 executed = self._execute_tool(name, arguments)
                 tool_trace.append(executed)
                 execution["steps"].append({"stage": "execute", **executed, "status": "done" if executed["ok"] else "failed"})
+                self._emit(
+                    "observation",
+                    tool=name,
+                    ok=executed["ok"],
+                    summary=summarize_tool(name, executed["result"], executed["ok"]),
+                )
                 messages.append(
                     {
                         "role": "tool",
@@ -244,11 +326,23 @@ class KryptonAgent:
         return fallback
 
     def _execute_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        started = time.time()
+        self._emit("tool_started", tool=name, arguments=redact(arguments or {}), status="running")
+        self._emit("tool_progress", tool=name, status="running", message=f"Running `{name}`")
         try:
             result = self.ctx.tools.run(name, arguments or {})
             executed = {"name": name, "arguments": arguments, "ok": True, "result": result}
         except ToolError as exc:
             executed = {"name": name, "arguments": arguments, "ok": False, "result": {"error": str(exc)}}
+        duration_ms = int((time.time() - started) * 1000)
+        executed["duration_ms"] = duration_ms
+        summary = summarize_tool(name, executed["result"], executed["ok"])
+        if executed["ok"]:
+            self._emit("tool_completed", tool=name, status="success", ok=True, summary=summary, duration_ms=duration_ms)
+        else:
+            reason = str((executed["result"] or {}).get("error") or "Tool failed")
+            self._emit("error", tool=name, status="failed", ok=False, reason=reason, summary=summary, duration_ms=duration_ms)
+            self._emit("tool_completed", tool=name, status="failed", ok=False, reason=reason, summary=summary, duration_ms=duration_ms)
         try:
             self.ctx.memory.log_activity(
                 "tool",
@@ -264,6 +358,7 @@ class KryptonAgent:
         plan = LocalReasoner(self).plan(user_message)
         execution["intent"] = plan.get("intent") or "chat"
         execution["plan"] = [{"name": step["name"], "arguments": step.get("arguments") or {}} for step in plan["steps"]]
+        self._emit("planning", intent=execution["intent"], plan=execution["plan"], status="planning")
         execution["status"] = "executing"
         execution["steps"].append({"stage": "intent", "intent": execution["intent"]})
         execution["steps"].append({"stage": "plan", "plan": execution["plan"]})
@@ -297,6 +392,13 @@ class KryptonAgent:
                     "mode": "local",
                 }
                 execution["reply"] = f"Approval required to run `{name}` on {arguments.get('path', 'the workspace')}."
+                self._emit(
+                    "approval_required",
+                    tool=name,
+                    arguments=redact(arguments),
+                    message=execution["reply"],
+                    execution_id=execution.get("id"),
+                )
                 return {
                     "reply": execution["reply"],
                     "mode": "local",
@@ -306,6 +408,12 @@ class KryptonAgent:
             executed = self._execute_tool(name, arguments)
             tool_trace.append(executed)
             execution["steps"].append({"stage": "observe", **executed, "status": "done" if executed["ok"] else "failed"})
+            self._emit(
+                "observation",
+                tool=name,
+                ok=executed["ok"],
+                summary=summarize_tool(name, executed["result"], executed["ok"]),
+            )
             extra = reasoner.follow_up(user_message, tool_trace)
             for item in extra:
                 sig = (item["name"], json.dumps(item.get("arguments") or {}, sort_keys=True))
@@ -314,6 +422,7 @@ class KryptonAgent:
                 if sig not in seen:
                     remaining.append(item)
         execution["status"] = "verifying"
+        self._emit("verification", status="verifying", message="Checking tool results")
         reply = reasoner.compose(user_message, {"intent": execution["intent"], "steps": execution["plan"]}, tool_trace)
         execution["reply"] = reply
         execution["status"] = "complete"
