@@ -246,7 +246,7 @@ function createLiveTimeline() {
       const li = document.createElement("li");
       li.className = item.state || "active";
       const mark = item.state === "done" ? "✓" : item.state === "failed" ? "✕" : item.state === "wait" ? "○" : "●";
-      const dur = item.duration != null ? `${item.duration}ms` : "";
+      const dur = item.duration ? `${item.duration}ms` : "";
       li.innerHTML = `<span class="mark">${mark}</span><span>${escapeHtml(item.label)}${item.detail ? `<div class="detail">${escapeHtml(item.detail)}</div>` : ""}</span><span class="dur">${escapeHtml(dur)}</span>`;
       list.appendChild(li);
     });
