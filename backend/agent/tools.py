@@ -22,6 +22,7 @@ class ToolSpec:
     description: str
     parameters: dict[str, Any]
     handler: Callable[..., Any]
+    requires_approval: bool = False
 
     def openai_schema(self) -> dict[str, Any]:
         return {
@@ -148,6 +149,15 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
 
     def list_workspace() -> dict[str, Any]:
         return {"files": ctx.workspace.list_tree()}
+
+    def read_file(path: str) -> dict[str, Any]:
+        return ctx.workspace.read_file(path)
+
+    def write_file(path: str, content: str) -> dict[str, Any]:
+        return ctx.workspace.write_file(path, content)
+
+    def delete_file(path: str) -> dict[str, Any]:
+        return ctx.workspace.delete_path(path)
 
     def web_search(query: str, limit: int = 5) -> dict[str, Any]:
         if not ctx.settings.search_enabled:
@@ -293,5 +303,46 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             description="List files in the personal coding workspace.",
             parameters={"type": "object", "properties": {}},
             handler=list_workspace,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="read_file",
+            description="Read a text file from the personal workspace.",
+            parameters={
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+            },
+            handler=read_file,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="write_file",
+            description="Write a text file in the personal workspace. Requires user approval.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["path", "content"],
+            },
+            handler=write_file,
+            requires_approval=True,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="delete_file",
+            description="Delete a workspace file or empty folder. Requires user approval.",
+            parameters={
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+            },
+            handler=delete_file,
+            requires_approval=True,
         )
     )
