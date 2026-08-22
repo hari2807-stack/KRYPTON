@@ -3,6 +3,7 @@ from __future__ import annotations
 from ..config import Settings, load_settings
 from ..workspace import SettingsFile, Workspace
 from .memory import MemoryStore
+from .runs import RunRegistry
 from .tools import ToolRegistry, default_tools
 
 
@@ -17,6 +18,7 @@ class AgentContext:
         self._apply_saved_settings()
         self.tools = ToolRegistry()
         default_tools(self.tools, self)
+        self.runs = RunRegistry()
 
     def _apply_saved_settings(self) -> None:
         saved = self.settings_file.load()

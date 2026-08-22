@@ -8,6 +8,7 @@ from typing import Any, Callable
 from .events import make_event, redact, summarize_tool
 from .llm import LLMClient, LLMError
 from .runtime import AgentContext
+from .runs import ACTIVE_STATUSES, run_state_for
 from .tools import ToolError
 
 
@@ -33,6 +34,30 @@ class KryptonAgent:
         event = make_event(event_type, ts=time.time(), **payload)
         self._on_event(event)
 
+    def _set_status(self, execution: dict[str, Any], status: str, persist: bool = False) -> None:
+        execution["status"] = status
+        execution["run_state"] = run_state_for(status)
+        if persist:
+            self.ctx.memory.save_execution(execution)
+
+    def _cancel_requested(self, execution: dict[str, Any]) -> bool:
+        execution_id = execution.get("id") or ""
+        return self.ctx.runs.is_cancel_requested(execution_id)
+
+    def _stop_cancelled(self, execution: dict[str, Any], tool_trace: list[dict[str, Any]]) -> dict[str, Any]:
+        self._set_status(execution, "cancelling")
+        self.ctx.memory.save_execution(execution)
+        execution["pending"] = None
+        execution["reply"] = "Run cancelled by operator. No further tools were executed."
+        self._set_status(execution, "cancelled")
+        self._emit("cancelled", execution_id=execution.get("id"), status="cancelled")
+        return {
+            "reply": execution["reply"],
+            "mode": "cancelled",
+            "tool_calls": tool_trace,
+            "execution": execution,
+        }
+
     def run(self, session_id: str, user_message: str, on_event: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
         self._on_event = on_event
         session = self.ctx.memory.get_or_create_session(session_id)
@@ -40,7 +65,8 @@ class KryptonAgent:
         execution = self.ctx.memory.save_execution(
             {
                 "session_id": session["id"],
-                "status": "planning",
+                "status": "queued",
+                "run_state": "queued",
                 "intent": "",
                 "plan": [],
                 "steps": [],
@@ -49,10 +75,15 @@ class KryptonAgent:
                 "reply": "",
             }
         )
-        self._emit("execution_started", execution_id=execution["id"], session_id=session["id"])
+        self.ctx.runs.attach(execution["id"], on_event)
+        self._execution_id = execution["id"]
+        self._set_status(execution, "planning", persist=True)
+        self._emit("execution_started", execution_id=execution["id"], session_id=session["id"], run_state="running")
         self._emit("thinking", message="Understanding request", execution_id=execution["id"])
         try:
-            if self.llm.available:
+            if self._cancel_requested(execution):
+                result = self._stop_cancelled(execution, [])
+            elif self.llm.available:
                 result = self._run_llm(session["id"], user_message, execution)
             else:
                 result = self._run_local(user_message, execution)
@@ -64,13 +95,16 @@ class KryptonAgent:
                 "error": str(exc),
                 "execution": execution,
             }
-            execution["status"] = "error"
+            self._set_status(execution, "error")
             execution["reply"] = result["reply"]
             self._emit("error", message=str(exc), execution_id=execution.get("id"))
         execution = result.get("execution") or execution
         if execution.get("status") == "complete":
-            self._emit("execution_completed", execution_id=execution["id"], status="complete")
+            self._set_status(execution, "complete")
+            self._emit("execution_completed", execution_id=execution["id"], status="complete", run_state="completed")
             self._emit("final_response", text=result["reply"], execution_id=execution["id"])
+        elif execution.get("status") == "cancelled":
+            self._emit("final_response", text=result["reply"], execution_id=execution["id"], status="cancelled")
         elif execution.get("status") == "error":
             self._emit("error", message=result.get("error") or result["reply"], execution_id=execution.get("id"))
         execution = self.ctx.memory.save_execution(execution)
@@ -83,6 +117,7 @@ class KryptonAgent:
                 "tool_calls": result.get("tool_calls", []),
                 "execution_id": execution["id"],
                 "execution_status": execution["status"],
+                "run_state": execution.get("run_state"),
             },
         )
         session = self.ctx.memory.get_or_create_session(session["id"])
@@ -91,10 +126,11 @@ class KryptonAgent:
                 "chat",
                 user_message[:80],
                 result["reply"][:240],
-                ok=result.get("mode") != "error",
+                ok=result.get("mode") not in {"error", "cancelled"},
             )
         except Exception:
             pass
+        self.ctx.runs.detach(execution["id"])
         return {
             "session": session,
             "message": stored,
@@ -104,6 +140,166 @@ class KryptonAgent:
             "error": result.get("error"),
             "execution": execution,
         }
+
+    def cancel(self, execution_id: str) -> dict[str, Any]:
+        execution = self.ctx.memory.get_execution(execution_id)
+        if not execution:
+            raise ValueError("Execution not found")
+        if execution["status"] in {"complete", "cancelled", "error"}:
+            raise ValueError("Execution is not running")
+        self.ctx.runs.request_cancel(execution_id)
+        if execution["status"] == "awaiting_approval" or not self.ctx.runs.is_active(execution_id):
+            execution["pending"] = None
+            execution["reply"] = "Run cancelled by operator. No further tools were executed."
+            self._set_status(execution, "cancelled")
+            execution = self.ctx.memory.save_execution(execution)
+            return {"execution": execution}
+        self._set_status(execution, "cancelling", persist=True)
+        return {"execution": self.ctx.memory.get_execution(execution_id) or execution}
+
+    def retry_step(
+        self,
+        execution_id: str,
+        step_index: int | None = None,
+        tool: str | None = None,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
+        self._on_event = on_event
+        execution = self.ctx.memory.get_execution(execution_id)
+        if not execution:
+            raise ValueError("Execution not found")
+        if execution["status"] in ACTIVE_STATUSES:
+            raise ValueError("Cannot retry while an execution is still running")
+        if execution["status"] == "cancelled":
+            raise ValueError("Cancelled executions cannot be retried")
+        tool_steps = [item for item in execution["steps"] if item.get("name") and "result" in item]
+        target = None
+        target_pos = None
+        if step_index is not None:
+            if step_index < 0 or step_index >= len(execution["steps"]):
+                raise ValueError("Unknown step")
+            candidate = execution["steps"][step_index]
+            if not candidate.get("name") or candidate.get("ok") is not False:
+                raise ValueError("Step is not retryable")
+            target = candidate
+            target_pos = step_index
+        elif tool:
+            for index, item in enumerate(execution["steps"]):
+                if item.get("name") == tool and item.get("ok") is False:
+                    target = item
+                    target_pos = index
+            if target is None:
+                raise ValueError("No failed step for that tool")
+        else:
+            for index, item in enumerate(execution["steps"]):
+                if item.get("name") and item.get("ok") is False:
+                    target = item
+                    target_pos = index
+            if target is None:
+                raise ValueError("No failed step to retry")
+        retries = int(target.get("retries") or 0)
+        limit = max(1, int(self.ctx.settings.max_step_retries or 2))
+        if retries >= limit:
+            raise ValueError("Retry limit reached")
+        name = target["name"]
+        arguments = target.get("arguments") or {}
+        self.ctx.runs.attach(execution["id"], on_event)
+        self._execution_id = execution["id"]
+        self._set_status(execution, "executing", persist=True)
+        self._emit(
+            "retry",
+            tool=name,
+            step_index=target_pos,
+            attempt=retries + 1,
+            execution_id=execution["id"],
+        )
+        try:
+            spec = None
+            try:
+                spec = self.ctx.tools.get(name)
+            except ToolError:
+                spec = None
+            if spec and spec.requires_approval:
+                execution["pending"] = {"name": name, "arguments": arguments}
+                resume = execution.get("resume") or {}
+                resume["user_message"] = resume.get("user_message") or ""
+                execution["resume"] = resume
+                execution["reply"] = f"Approval required to run `{name}` on {arguments.get('path', 'the workspace')}."
+                self._set_status(execution, "awaiting_approval", persist=True)
+                self._emit(
+                    "approval_required",
+                    tool=name,
+                    arguments=redact(arguments),
+                    message=execution["reply"],
+                    execution_id=execution.get("id"),
+                )
+                session = self.ctx.memory.get_or_create_session(execution["session_id"])
+                stored = self.ctx.memory.add_message(session["id"], "assistant", execution["reply"], meta={"execution_id": execution["id"]})
+                return {
+                    "session": session,
+                    "message": stored,
+                    "reply": execution["reply"],
+                    "mode": resume.get("mode") or "local",
+                    "tool_calls": tool_steps,
+                    "execution": execution,
+                }
+            executed = self._execute_tool(name, arguments)
+            executed["retries"] = retries + 1
+            target["retries"] = retries + 1
+            execution["steps"].append({"stage": "retry", **executed, "status": "done" if executed["ok"] else "failed"})
+            self._emit(
+                "observation",
+                tool=name,
+                ok=executed["ok"],
+                summary=summarize_tool(name, executed["result"], executed["ok"]),
+            )
+            trace = []
+            replaced = False
+            for item in tool_steps:
+                if not replaced and item is target:
+                    trace.append(executed)
+                    replaced = True
+                elif not replaced and item.get("name") == name and item.get("ok") is False and tool and item.get("name") == tool:
+                    trace.append(executed)
+                    replaced = True
+                else:
+                    trace.append(item)
+            if not replaced:
+                trace.append(executed)
+            user_message = (execution.get("resume") or {}).get("user_message") or ""
+            self._emit("verification", status="verifying", message="Checking retry result")
+            reply = LocalReasoner(self).compose(user_message, {"intent": execution.get("intent") or "tools", "steps": execution.get("plan") or []}, trace)
+            if executed["ok"]:
+                target["ok"] = True
+                target["result"] = executed["result"]
+                target["status"] = "done"
+                self._set_status(execution, "complete")
+            else:
+                target["ok"] = False
+                target["result"] = executed["result"]
+                target["status"] = "failed"
+                self._set_status(execution, "complete")
+            execution["reply"] = reply
+            execution = self.ctx.memory.save_execution(execution)
+            self._emit("execution_completed", execution_id=execution["id"], status=execution["status"], run_state=execution["run_state"])
+            self._emit("final_response", text=reply, execution_id=execution["id"])
+            session = self.ctx.memory.get_or_create_session(execution["session_id"])
+            stored = self.ctx.memory.add_message(
+                session["id"],
+                "assistant",
+                reply,
+                meta={"mode": "retry", "tool_calls": trace, "execution_id": execution["id"]},
+            )
+            return {
+                "session": session,
+                "message": stored,
+                "reply": reply,
+                "mode": "retry",
+                "tool_calls": trace,
+                "execution": execution,
+            }
+        finally:
+            self.ctx.runs.detach(execution["id"])
 
     def resolve_approval(
         self,
@@ -137,7 +333,7 @@ class KryptonAgent:
                 }
             )
             execution["pending"] = None
-            execution["status"] = "complete"
+            self._set_status(execution, "complete")
             execution["reply"] = f"Declined `{pending['name']}` on {pending.get('arguments', {}).get('path', 'workspace')}."
             execution = self.ctx.memory.save_execution(execution)
             session = self.ctx.memory.get_or_create_session(execution["session_id"])
@@ -215,7 +411,7 @@ class KryptonAgent:
         if not messages or messages[-1].get("content") != user_message:
             messages.append({"role": "user", "content": user_message})
         execution["intent"] = "llm-reason"
-        execution["status"] = "executing"
+        self._set_status(execution, "executing")
         return self._continue_llm(execution, messages, user_message, [])
 
     def _continue_llm(
@@ -227,11 +423,15 @@ class KryptonAgent:
     ) -> dict[str, Any]:
         last_error = None
         for _ in range(self.ctx.settings.max_tool_rounds):
-            execution["status"] = "executing"
+            if self._cancel_requested(execution):
+                return self._stop_cancelled(execution, tool_trace)
+            self._set_status(execution, "executing")
             self._emit("processing", status="processing", message="Consulting the language model")
             streamed_notice = {"sent": False}
 
-            def on_delta(_piece: str) -> None:
+            def on_delta(piece: str) -> None:
+                if piece:
+                    self._emit("token", text=piece[:120], execution_id=execution.get("id"))
                 if streamed_notice["sent"]:
                     return
                 streamed_notice["sent"] = True
@@ -252,10 +452,12 @@ class KryptonAgent:
             tool_calls = response.get("tool_calls") or []
             content = (response.get("content") or "").strip()
             if not tool_calls:
+                if self._cancel_requested(execution):
+                    return self._stop_cancelled(execution, tool_trace)
                 self._emit("verification", status="verifying", message="Checking the model reply")
-                execution["status"] = "verifying"
+                self._set_status(execution, "verifying")
                 execution["reply"] = content or "I have no additional output."
-                execution["status"] = "complete"
+                self._set_status(execution, "complete")
                 execution["steps"].append({"stage": "verify", "status": "complete"})
                 return {
                     "reply": execution["reply"],
@@ -284,7 +486,7 @@ class KryptonAgent:
                 except ToolError:
                     spec = None
                 if spec and spec.requires_approval:
-                    execution["status"] = "awaiting_approval"
+                    self._set_status(execution, "awaiting_approval")
                     execution["pending"] = {"name": name, "arguments": arguments, "call_id": call.get("id") or name}
                     execution["resume"] = {"kind": "llm", "messages": messages, "user_message": user_message, "mode": "llm"}
                     execution["reply"] = f"Approval required to run `{name}` on {arguments.get('path', 'the workspace')}."
@@ -301,6 +503,8 @@ class KryptonAgent:
                         "tool_calls": tool_trace,
                         "execution": execution,
                     }
+                if self._cancel_requested(execution):
+                    return self._stop_cancelled(execution, tool_trace)
                 executed = self._execute_tool(name, arguments)
                 tool_trace.append(executed)
                 execution["steps"].append({"stage": "execute", **executed, "status": "done" if executed["ok"] else "failed"})
@@ -326,6 +530,8 @@ class KryptonAgent:
         return fallback
 
     def _execute_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if self._cancel_requested({"id": getattr(self, "_execution_id", "")}):
+            return {"name": name, "arguments": arguments, "ok": False, "result": {"error": "cancelled"}}
         started = time.time()
         self._emit("tool_started", tool=name, arguments=redact(arguments or {}), status="running")
         self._emit("tool_progress", tool=name, status="running", message=f"Running `{name}`")
@@ -359,7 +565,8 @@ class KryptonAgent:
         execution["intent"] = plan.get("intent") or "chat"
         execution["plan"] = [{"name": step["name"], "arguments": step.get("arguments") or {}} for step in plan["steps"]]
         self._emit("planning", intent=execution["intent"], plan=execution["plan"], status="planning")
-        execution["status"] = "executing"
+        self._set_status(execution, "executing")
+        execution["resume"] = {"kind": "local", "user_message": user_message, "mode": "local"}
         execution["steps"].append({"stage": "intent", "intent": execution["intent"]})
         execution["steps"].append({"stage": "plan", "plan": execution["plan"]})
         return self._finish_local(user_message, execution, plan["steps"], [])
@@ -374,6 +581,8 @@ class KryptonAgent:
         reasoner = LocalReasoner(self)
         remaining = list(steps)
         while remaining:
+            if self._cancel_requested(execution):
+                return self._stop_cancelled(execution, tool_trace)
             step = remaining.pop(0)
             name = step["name"]
             arguments = step.get("arguments") or {}
@@ -383,7 +592,7 @@ class KryptonAgent:
             except ToolError:
                 spec = None
             if spec and spec.requires_approval:
-                execution["status"] = "awaiting_approval"
+                self._set_status(execution, "awaiting_approval")
                 execution["pending"] = {"name": name, "arguments": arguments}
                 execution["resume"] = {
                     "kind": "local",
@@ -421,11 +630,11 @@ class KryptonAgent:
                 seen |= {(t.get("name"), json.dumps(t.get("arguments") or {}, sort_keys=True)) for t in tool_trace}
                 if sig not in seen:
                     remaining.append(item)
-        execution["status"] = "verifying"
+        self._set_status(execution, "verifying")
         self._emit("verification", status="verifying", message="Checking tool results")
         reply = reasoner.compose(user_message, {"intent": execution["intent"], "steps": execution["plan"]}, tool_trace)
         execution["reply"] = reply
-        execution["status"] = "complete"
+        self._set_status(execution, "complete")
         execution["steps"].append({"stage": "verify", "status": "complete"})
         return {"reply": reply, "mode": "local", "tool_calls": tool_trace, "execution": execution}
 
