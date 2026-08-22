@@ -82,6 +82,8 @@ class MemoryStore:
                     reply TEXT NOT NULL,
                     run_state TEXT NOT NULL DEFAULT 'queued',
                     run_seq INTEGER,
+                    operator_state TEXT NOT NULL DEFAULT 'IDLE',
+                    operator_meta TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -98,6 +100,10 @@ class MemoryStore:
                 conn.execute("ALTER TABLE executions ADD COLUMN run_state TEXT NOT NULL DEFAULT 'queued'")
             if "run_seq" not in exec_cols:
                 conn.execute("ALTER TABLE executions ADD COLUMN run_seq INTEGER")
+            if "operator_state" not in exec_cols:
+                conn.execute("ALTER TABLE executions ADD COLUMN operator_state TEXT NOT NULL DEFAULT 'IDLE'")
+            if "operator_meta" not in exec_cols:
+                conn.execute("ALTER TABLE executions ADD COLUMN operator_meta TEXT")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS execution_events (
@@ -410,15 +416,24 @@ class MemoryStore:
         return items
 
     def save_execution(self, payload: dict[str, Any]) -> dict[str, Any]:
+        from .operator import operator_state_for
         from .runs import run_state_for
 
         now = _utc_now()
         status = payload.get("status") or "queued"
+        operator_meta = payload.get("operator") or payload.get("operator_meta") or {}
+        if isinstance(operator_meta, str):
+            try:
+                operator_meta = json.loads(operator_meta)
+            except json.JSONDecodeError:
+                operator_meta = {}
         item = {
             "id": payload.get("id") or str(uuid.uuid4()),
             "session_id": payload["session_id"],
             "status": status,
             "run_state": payload.get("run_state") or run_state_for(status),
+            "operator_state": payload.get("operator_state") or operator_state_for(status),
+            "operator": operator_meta,
             "intent": payload.get("intent") or "",
             "plan": payload.get("plan") or [],
             "steps": payload.get("steps") or [],
@@ -438,12 +453,13 @@ class MemoryStore:
                 item["run_seq"] = int(row[0] or 1000) + 1
             conn.execute(
                 """
-                INSERT INTO executions (id, session_id, status, intent, plan, steps, pending, resume, reply, run_state, run_seq, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO executions (id, session_id, status, intent, plan, steps, pending, resume, reply, run_state, run_seq, operator_state, operator_meta, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     status=excluded.status, intent=excluded.intent, plan=excluded.plan, steps=excluded.steps,
                     pending=excluded.pending, resume=excluded.resume, reply=excluded.reply,
-                    run_state=excluded.run_state, updated_at=excluded.updated_at
+                    run_state=excluded.run_state, operator_state=excluded.operator_state,
+                    operator_meta=excluded.operator_meta, updated_at=excluded.updated_at
                 """,
                 (
                     item["id"],
@@ -457,6 +473,8 @@ class MemoryStore:
                     item["reply"],
                     item["run_state"],
                     item["run_seq"],
+                    item["operator_state"],
+                    json.dumps(item["operator"]) if item["operator"] else None,
                     item["created_at"],
                     item["updated_at"],
                 ),
@@ -468,7 +486,7 @@ class MemoryStore:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT e.id, e.session_id, e.status, e.run_state, e.intent, e.reply, e.run_seq,
+                SELECT e.id, e.session_id, e.status, e.run_state, e.operator_state, e.intent, e.reply, e.run_seq,
                        e.created_at, e.updated_at,
                        (SELECT COUNT(*) FROM execution_events ev WHERE ev.execution_id = e.id) AS event_count
                 FROM executions e
@@ -566,8 +584,22 @@ class MemoryStore:
         item["steps"] = json.loads(item["steps"] or "[]")
         item["pending"] = json.loads(item["pending"]) if item.get("pending") else None
         item["resume"] = json.loads(item["resume"]) if item.get("resume") else None
+        raw_operator = item.pop("operator_meta", None)
+        if isinstance(raw_operator, str) and raw_operator:
+            try:
+                item["operator"] = json.loads(raw_operator)
+            except json.JSONDecodeError:
+                item["operator"] = {}
+        elif isinstance(raw_operator, dict):
+            item["operator"] = raw_operator
+        else:
+            item["operator"] = item.get("operator") or {}
         if not item.get("run_state"):
             from .runs import run_state_for
 
             item["run_state"] = run_state_for(item.get("status") or "queued")
+        if not item.get("operator_state"):
+            from .operator import operator_state_for
+
+            item["operator_state"] = operator_state_for(item.get("status") or "queued")
         return item

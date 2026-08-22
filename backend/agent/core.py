@@ -5,8 +5,10 @@ import re
 import time
 from typing import Any, Callable
 
+from .context_engine import build_operator_context, compact_context_for_llm, context_event_payload
 from .events import make_event, redact, summarize_tool
 from .llm import LLMClient, LLMError
+from .operator import build_task_model, classify_tool, operator_state_for
 from .runtime import AgentContext
 from .runs import ACTIVE_STATUSES, run_state_for
 from .tools import ToolError
@@ -43,12 +45,23 @@ class KryptonAgent:
             except Exception:
                 pass
 
-    def _set_status(self, execution: dict[str, Any], status: str, persist: bool = False) -> None:
+    def _set_status(self, execution: dict[str, Any], status: str, persist: bool = False, operator_state: str | None = None) -> None:
         execution["status"] = status
         execution["run_state"] = run_state_for(status)
         self._run_state = execution["run_state"]
+        next_op = operator_state or operator_state_for(status)
+        previous = execution.get("operator_state")
+        execution["operator_state"] = next_op
         if persist:
             self.ctx.memory.save_execution(execution)
+        if previous != next_op:
+            self._emit(
+                "operator_state_changed",
+                operator_state=next_op,
+                previous=previous,
+                status=status,
+                execution_id=execution.get("id"),
+            )
 
     def _cancel_requested(self, execution: dict[str, Any]) -> bool:
         execution_id = execution.get("id") or ""
@@ -77,6 +90,8 @@ class KryptonAgent:
                 "session_id": session["id"],
                 "status": "queued",
                 "run_state": "queued",
+                "operator_state": "IDLE",
+                "operator": {},
                 "intent": "",
                 "plan": [],
                 "steps": [],
@@ -87,16 +102,18 @@ class KryptonAgent:
         )
         self.ctx.runs.attach(execution["id"], on_event)
         self._execution_id = execution["id"]
-        self._set_status(execution, "planning", persist=True)
         self._emit("execution_started", execution_id=execution["id"], session_id=session["id"], run_state="running")
+        self._set_status(execution, "planning", persist=True, operator_state="UNDERSTANDING")
         self._emit("thinking", message="Understanding request", execution_id=execution["id"])
+        context = build_operator_context(self.ctx, session["id"], user_message, exclude_execution_id=execution["id"])
+        self._emit("context_built", **context_event_payload(context))
         try:
             if self._cancel_requested(execution):
                 result = self._stop_cancelled(execution, [])
             elif self.llm.available:
-                result = self._run_llm(session["id"], user_message, execution)
+                result = self._run_llm(session["id"], user_message, execution, context)
             else:
-                result = self._run_local(user_message, execution)
+                result = self._run_local(user_message, execution, context)
         except Exception as exc:
             result = {
                 "reply": f"KRYPTON hit an unexpected error: {exc}",
@@ -109,6 +126,18 @@ class KryptonAgent:
             execution["reply"] = result["reply"]
             self._emit("error", message=str(exc), execution_id=execution.get("id"))
         execution = result.get("execution") or execution
+        operator = execution.get("operator") or {}
+        self._emit(
+            "operator_summary",
+            intent=execution.get("intent"),
+            goal=operator.get("goal") or execution.get("intent"),
+            risk_level=operator.get("risk_level"),
+            approval_required=operator.get("approval_required"),
+            operator_state=execution.get("operator_state"),
+            tools=[call.get("name") for call in (result.get("tool_calls") or []) if call.get("name")],
+            known="tool results and stored memory only",
+            inferred="continuation and workspace change hints when present",
+        )
         if execution.get("status") == "complete":
             self._set_status(execution, "complete")
             self._emit("execution_completed", execution_id=execution["id"], status="complete", run_state="completed")
@@ -128,6 +157,7 @@ class KryptonAgent:
                 "execution_id": execution["id"],
                 "execution_status": execution["status"],
                 "run_state": execution.get("run_state"),
+                "operator_state": execution.get("operator_state"),
             },
         )
         session = self.ctx.memory.get_or_create_session(session["id"])
@@ -419,9 +449,11 @@ class KryptonAgent:
             "execution": execution,
         }
 
-    def _run_llm(self, session_id: str, user_message: str, execution: dict[str, Any]) -> dict[str, Any]:
+    def _run_llm(self, session_id: str, user_message: str, execution: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
         history = self.ctx.memory.get_messages(session_id)
         messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        if context:
+            messages.append({"role": "system", "content": compact_context_for_llm(context)})
         for item in history[-20:]:
             if item["role"] in {"user", "assistant"}:
                 messages.append({"role": item["role"], "content": item["content"]})
@@ -550,6 +582,13 @@ class KryptonAgent:
         if self._cancel_requested({"id": getattr(self, "_execution_id", "")}):
             return {"name": name, "arguments": arguments, "ok": False, "result": {"error": "cancelled"}}
         started = time.time()
+        self._emit(
+            "tool_selected",
+            tool=name,
+            risk_level=classify_tool(name),
+            arguments=redact(arguments or {}),
+            status="running",
+        )
         self._emit("tool_started", tool=name, arguments=redact(arguments or {}), status="running")
         self._emit("tool_progress", tool=name, status="running", message=f"Running `{name}`")
         try:
@@ -577,16 +616,40 @@ class KryptonAgent:
             pass
         return executed
 
-    def _run_local(self, user_message: str, execution: dict[str, Any]) -> dict[str, Any]:
-        plan = LocalReasoner(self).plan(user_message)
-        execution["intent"] = plan.get("intent") or "chat"
-        execution["plan"] = [{"name": step["name"], "arguments": step.get("arguments") or {}} for step in plan["steps"]]
+    def _run_local(self, user_message: str, execution: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
+        context = context or build_operator_context(
+            self.ctx, execution.get("session_id"), user_message, exclude_execution_id=execution.get("id")
+        )
+        reasoner = LocalReasoner(self)
+        reasoner.context = context
+        plan = reasoner.plan(user_message, context=context)
+        steps = plan.get("steps") or []
+        task = build_task_model(
+            intent=plan.get("intent") or "chat",
+            goal=plan.get("goal") or user_message[:180],
+            steps=steps,
+            constraints=plan.get("constraints") or [],
+            tools=self.ctx.tools,
+            execution_state="PLANNING",
+        )
+        execution["intent"] = task["intent"]
+        execution["plan"] = task["planned_steps"]
+        execution["operator"] = task
+        self._set_status(execution, "planning", operator_state="PLANNING")
+        self._emit("intent_detected", intent=task["intent"], goal=task["goal"], execution_id=execution.get("id"))
+        self._emit("plan_created", plan=task["planned_steps"], goal=task["goal"], required_tools=task["required_tools"])
+        self._emit(
+            "risk_assessed",
+            risk_level=task["risk_level"],
+            approval_required=task["approval_required"],
+            constraints=task["constraints"],
+        )
         self._emit("planning", intent=execution["intent"], plan=execution["plan"], status="planning")
         self._set_status(execution, "executing")
         execution["resume"] = {"kind": "local", "user_message": user_message, "mode": "local"}
         execution["steps"].append({"stage": "intent", "intent": execution["intent"]})
         execution["steps"].append({"stage": "plan", "plan": execution["plan"]})
-        return self._finish_local(user_message, execution, plan["steps"], [])
+        return self._finish_local(user_message, execution, steps, [], context=context)
 
     def _finish_local(
         self,
@@ -594,8 +657,10 @@ class KryptonAgent:
         execution: dict[str, Any],
         steps: list[dict[str, Any]],
         tool_trace: list[dict[str, Any]],
+        context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         reasoner = LocalReasoner(self)
+        reasoner.context = context or {}
         remaining = list(steps)
         while remaining:
             if self._cancel_requested(execution):
@@ -624,6 +689,7 @@ class KryptonAgent:
                     arguments=redact(arguments),
                     message=execution["reply"],
                     execution_id=execution.get("id"),
+                    risk_level=classify_tool(name),
                 )
                 return {
                     "reply": execution["reply"],
@@ -631,9 +697,11 @@ class KryptonAgent:
                     "tool_calls": tool_trace,
                     "execution": execution,
                 }
+            self._set_status(execution, "executing", operator_state="EXECUTING")
             executed = self._execute_tool(name, arguments)
             tool_trace.append(executed)
             execution["steps"].append({"stage": "observe", **executed, "status": "done" if executed["ok"] else "failed"})
+            self._set_status(execution, "executing", operator_state="OBSERVING")
             self._emit(
                 "observation",
                 tool=name,
@@ -649,7 +717,16 @@ class KryptonAgent:
                     remaining.append(item)
         self._set_status(execution, "verifying")
         self._emit("verification", status="verifying", message="Checking tool results")
-        reply = reasoner.compose(user_message, {"intent": execution["intent"], "steps": execution["plan"]}, tool_trace)
+        reply = reasoner.compose(
+            user_message,
+            {
+                "intent": execution["intent"],
+                "steps": execution["plan"],
+                "goal": (execution.get("operator") or {}).get("goal"),
+                "constraints": (execution.get("operator") or {}).get("constraints") or [],
+            },
+            tool_trace,
+        )
         execution["reply"] = reply
         self._set_status(execution, "complete")
         execution["steps"].append({"stage": "verify", "status": "complete"})
@@ -661,14 +738,38 @@ class LocalReasoner:
 
     def __init__(self, agent: KryptonAgent) -> None:
         self.agent = agent
+        self.context: dict[str, Any] = {}
 
-    def plan(self, message: str) -> dict[str, Any]:
+    def plan(self, message: str, context: dict[str, Any] | None = None) -> dict[str, Any]:
         text = message.strip()
         lower = text.lower()
         steps: list[dict[str, Any]] = []
+        context = context if context is not None else self.context
+        goal = text[:180]
+        constraints: list[str] = []
 
         def has_word(*words: str) -> bool:
             return any(re.search(rf"\b{re.escape(word)}\b", lower) for word in words)
+
+        cont = context.get("continuation") if isinstance(context, dict) else None
+        if cont and re.search(r"\b(continue|retry|try again|resume|keep going|that task)\b", lower):
+            if cont.get("status") == "awaiting_approval":
+                constraints.append("approval_required")
+                return {
+                    "intent": "chat",
+                    "goal": "previous run is waiting for approval",
+                    "constraints": constraints,
+                    "steps": [],
+                }
+            failed = cont.get("failed_tool") or {}
+            if failed.get("name"):
+                steps.append({"name": failed["name"], "arguments": failed.get("arguments") or {}})
+                return {
+                    "intent": "tools",
+                    "goal": f"continue failed {failed['name']}",
+                    "constraints": constraints,
+                    "steps": steps,
+                }
 
         remember_match = re.search(
             r"(?:remember|store|save)(?:\s+that)?\s+(.+?)\s+(?:is|:)\s+(.+?)(?:\.|$)",
@@ -732,6 +833,12 @@ class LocalReasoner:
 
         if "list files" in lower or "list workspace" in lower:
             steps.append({"name": "list_workspace", "arguments": {}})
+        elif re.search(r"\bworkspace\b", lower) and re.search(
+            r"\b(check|changed|changes|inspect|status|summarize|what changed)\b", lower
+        ):
+            steps.append({"name": "list_workspace", "arguments": {}})
+        elif "what changed" in lower:
+            steps.append({"name": "list_workspace", "arguments": {}})
 
         write_match = re.search(
             r"(?:write|save|create file)\s+(\S+\.\w{1,8})\s+(?:with|:)\s+(.+)$",
@@ -761,7 +868,20 @@ class LocalReasoner:
             )
             steps.append({"name": "web_search", "arguments": {"query": query or text}})
 
-        return {"intent": "tools" if steps else "chat", "steps": steps}
+        unique: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for step in steps:
+            key = (step["name"], json.dumps(step.get("arguments") or {}, sort_keys=True))
+            if key in seen:
+                continue
+            seen.add(key)
+            unique.append(step)
+        return {
+            "intent": "tools" if unique else "chat",
+            "goal": goal,
+            "constraints": constraints,
+            "steps": unique,
+        }
 
     def follow_up(self, message: str, tool_trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
         extra: list[dict[str, Any]] = []
@@ -781,67 +901,128 @@ class LocalReasoner:
             key = (step["name"], json.dumps(step["arguments"], sort_keys=True))
             if key not in already:
                 extra.append(step)
+        if listed and re.search(r"\b(changed|changes|inspect|check)\b", lower):
+            files = [item for item in (listed.get("result") or {}).get("files") or [] if item.get("kind") == "file"]
+            paths = {item.get("path") for item in files}
+            candidates: list[str] = []
+            for msg in reversed((self.context or {}).get("session") or []):
+                for match in re.findall(r"[\w./-]+\.\w{1,8}", str(msg.get("content") or "")):
+                    if match in paths and match not in candidates:
+                        candidates.append(match)
+            if not candidates:
+                for item in files:
+                    path = item.get("path") or ""
+                    if path.startswith("notes/") and path.endswith(".md") and path not in candidates:
+                        candidates.append(path)
+            for path in candidates[:2]:
+                step = {"name": "read_file", "arguments": {"path": path}}
+                key = (step["name"], json.dumps(step["arguments"], sort_keys=True))
+                if key not in already:
+                    extra.append(step)
+                    already.add(key)
         return extra
 
     def compose(self, message: str, plan: dict[str, Any], tool_trace: list[dict[str, Any]]) -> str:
         lower = message.lower()
         if not tool_trace:
+            if plan.get("constraints") and "approval_required" in (plan.get("constraints") or []):
+                return (
+                    "UNDERSTOOD: you asked to continue a previous run.\n"
+                    "PLAN: do not bypass approval.\n"
+                    "ACTION: none executed.\n"
+                    "RESULT: the previous execution is still waiting for approval.\n"
+                    "NEXT: approve or reject that change in the timeline."
+                )
             return self._chat(message)
 
-        lines = ["KRYPTON local reasoner used tools to answer."]
+        simple = len(tool_trace) == 1 and tool_trace[0].get("name") in {"calculate", "current_time"}
+        result_lines = []
         for call in tool_trace:
             name = call["name"]
             result = call["result"]
             if not call["ok"]:
-                lines.append(f"- {name} error: {result.get('error')}")
+                result_lines.append(f"- {name} error: {result.get('error')}")
                 continue
             if name == "calculate":
-                lines.append(f"- Result: {result['expression']} = {result['result']}")
+                result_lines.append(f"- Result: {result['expression']} = {result['result']}")
             elif name == "current_time":
-                lines.append(f"- Current time: {result['human']}")
+                result_lines.append(f"- Current time: {result['human']}")
             elif name == "remember":
-                lines.append(f"- Stored memory `{result['key']}` = {result['value']}")
+                result_lines.append(f"- Stored memory `{result['key']}` = {result['value']}")
             elif name == "recall":
                 if result.get("status") == "found":
                     fact = result["fact"]
-                    lines.append(f"- Recalled `{fact['key']}` = {fact['value']}")
+                    result_lines.append(f"- Recalled `{fact['key']}` = {fact['value']}")
                 elif result.get("facts"):
                     facts = "; ".join(f"{item['key']}={item['value']}" for item in result["facts"])
-                    lines.append(f"- Memory search: {facts}")
+                    result_lines.append(f"- Memory search: {facts}")
                 else:
-                    lines.append("- No matching memory found.")
+                    result_lines.append("- No matching memory found.")
             elif name == "forget":
-                lines.append(f"- Forget `{result['key']}`: {result['status']}")
+                result_lines.append(f"- Forget `{result['key']}`: {result['status']}")
             elif name == "list_memory":
                 facts = result.get("facts") or []
                 if not facts:
-                    lines.append("- Memory is empty.")
+                    result_lines.append("- Memory is empty.")
                 else:
                     rendered = ", ".join(f"{item['key']}={item['value']}" for item in facts)
-                    lines.append(f"- Known facts: {rendered}")
+                    result_lines.append(f"- Known facts: {rendered}")
             elif name == "plan_tasks":
                 numbered = "\n".join(f"  {i}. {step}" for i, step in enumerate(result["steps"], 1))
-                lines.append(f"- Plan for {result['goal']}:\n{numbered}")
+                result_lines.append(f"- Plan for {result['goal']}:\n{numbered}")
             elif name == "list_workspace":
                 file_names = [item["path"] for item in (result.get("files") or []) if item.get("kind") == "file"][:12]
-                lines.append(f"- Workspace files: {', '.join(file_names) or '(empty)'}")
+                result_lines.append(f"- Workspace files: {', '.join(file_names) or '(empty)'}")
+                known_count = next(
+                    (item for item in (self.context or {}).get("memories") or [] if item.get("key") == "workspace_file_count"),
+                    None,
+                )
+                actual = len([item for item in (result.get("files") or []) if item.get("kind") == "file"])
+                if known_count:
+                    result_lines.append(
+                        f"- Compared with remembered count {known_count.get('value')}: now {actual} files."
+                    )
             elif name == "read_file":
-                lines.append(f"- Read `{result.get('path')}` ({len(result.get('content') or '')} chars)")
+                result_lines.append(f"- Read `{result.get('path')}` ({len(result.get('content') or '')} chars)")
             elif name == "write_file":
-                lines.append(f"- Wrote `{result.get('path')}`")
+                result_lines.append(f"- Wrote `{result.get('path')}`")
             elif name == "delete_file":
-                lines.append(f"- Deleted `{result.get('deleted') or result.get('path')}`")
+                result_lines.append(f"- Deleted `{result.get('deleted') or result.get('path')}`")
             elif name == "web_search":
                 if result.get("status") != "ok" or not result.get("results"):
                     error = result.get("error") or "no results"
-                    lines.append(f"- Web search unavailable ({error}).")
+                    result_lines.append(f"- Web search unavailable ({error}).")
                 else:
-                    lines.append("- Web results:")
+                    result_lines.append("- Web results:")
                     for item in result["results"][:5]:
-                        lines.append(f"  • {item['title']} — {item['url']}")
+                        result_lines.append(f"  • {item['title']} — {item['url']}")
             else:
-                lines.append(f"- {name}: {json.dumps(result)}")
+                result_lines.append(f"- {name}: {json.dumps(result)}")
 
+        if simple:
+            lines = ["KRYPTON local reasoner used tools to answer."]
+            lines.extend(result_lines)
+            if re.match(r"^(hello|hi|hey)\b", lower) or "who are you" in lower:
+                lines.insert(0, "I am KRYPTON, your local-first AI agent.")
+            return "\n".join(lines)
+
+        executed = [call["name"] for call in tool_trace]
+        failed = [call["name"] for call in tool_trace if not call.get("ok")]
+        goal = plan.get("goal") or plan.get("intent") or "request"
+        plan_names = [step.get("name") or step for step in (plan.get("steps") or [])]
+        lines = [
+            f"UNDERSTOOD: {goal}",
+            f"PLAN: {' → '.join(str(name) for name in plan_names) or 'no tools'}",
+            "ACTION: executed "
+            + (", ".join(executed) if executed else "nothing")
+            + ". Known from tool results; inferred only continuation/workspace hints.",
+            "RESULT:",
+            *result_lines,
+        ]
+        if failed:
+            lines.append(f"NEXT: `{failed[-1]}` failed. Retry after the input exists; results were not invented.")
+        else:
+            lines.append("NEXT: write/delete still require approval. Ask if you want another step.")
         if re.match(r"^(hello|hi|hey)\b", lower) or "who are you" in lower:
             lines.insert(0, "I am KRYPTON, your local-first AI agent.")
         return "\n".join(lines)

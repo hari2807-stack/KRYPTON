@@ -217,6 +217,11 @@ textarea { resize: none; min-height: 48px; }
 .activity-item { font-size: 12px; color: var(--muted); }
 .activity-item b { color: var(--text); font-weight: 500; }
 .run-history { display: grid; gap: 6px; margin-bottom: 16px; }
+.operator-panel {
+  font-size: 12px; margin-bottom: 16px; font-family: "IBM Plex Mono", monospace;
+}
+.operator-panel .kv { display: grid; grid-template-columns: 88px 1fr; gap: 4px 8px; font-family: "IBM Plex Sans", sans-serif; }
+.operator-state { color: var(--accent); letter-spacing: 0.08em; font-size: 12px; margin-bottom: 8px; }
 .run-item {
   display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center;
   font-size: 12px; color: var(--muted); cursor: pointer; padding: 6px 0; border-bottom: 1px solid var(--line);
