@@ -61,6 +61,20 @@ class TaskUpdateRequest(BaseModel):
     priority: str | None = None
 
 
+class JobCreateRequest(BaseModel):
+    kind: str = "remind"
+    title: str = Field(min_length=1)
+    notes: str = ""
+    session_id: str | None = None
+    execution_id: str | None = None
+
+
+class JobUpdateRequest(BaseModel):
+    status: str | None = None
+    notes: str | None = None
+    execution_id: str | None = None
+
+
 class SettingsUpdateRequest(BaseModel):
     llm_api_key: str | None = None
     llm_base_url: str | None = None
@@ -118,6 +132,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "streaming": "sse",
             "run_states": ["queued", "running", "cancelling", "cancelled", "completed", "failed"],
             "operator_states": OPERATOR_STATES,
+            "jobs": True,
             "modules": [
                 "command",
                 "chat",
@@ -167,6 +182,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "tools": len(ctx.tools.list()),
             },
             "tools": [tool.name for tool in ctx.tools.list()],
+            "operator": ctx.memory.operator_presence(),
+            "pending_approvals": ctx.memory.list_pending_approvals(limit=8),
+            "jobs": ctx.memory.list_jobs(limit=8),
         }
 
     @app.get("/api/tools")
@@ -206,8 +224,52 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"deleted": session_id}
 
     @app.get("/api/memory")
-    def list_memory(q: str = "") -> dict[str, Any]:
-        return {"facts": ctx.memory.search_facts(q, limit=100)}
+    def list_memory(q: str = "", session_id: str | None = None) -> dict[str, Any]:
+        layers = ctx.memory.memory_layers(session_id=session_id, workspace_files=ctx.workspace.list_tree())
+        return {"facts": ctx.memory.search_facts(q, limit=100), "layers": layers}
+
+    @app.get("/api/operator")
+    def operator() -> dict[str, Any]:
+        return ctx.memory.operator_presence()
+
+    @app.get("/api/approvals")
+    def approval_queue() -> dict[str, Any]:
+        return {"approvals": ctx.memory.list_pending_approvals()}
+
+    @app.get("/api/jobs")
+    def list_jobs(limit: int = Query(default=40, ge=1, le=200)) -> dict[str, Any]:
+        return {"jobs": ctx.memory.list_jobs(limit=limit)}
+
+    @app.post("/api/jobs")
+    def create_job(body: JobCreateRequest) -> dict[str, Any]:
+        job = ctx.memory.save_job(
+            {
+                "kind": body.kind,
+                "title": body.title,
+                "notes": body.notes,
+                "session_id": body.session_id,
+                "execution_id": body.execution_id,
+                "status": "recorded",
+            }
+        )
+        ctx.memory.log_activity("job", f"Recorded {job['kind']}", job["title"], ok=True)
+        return {"job": job}
+
+    @app.patch("/api/jobs/{job_id}")
+    def patch_job(job_id: str, body: JobUpdateRequest) -> dict[str, Any]:
+        existing = ctx.memory.get_job(job_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Job not found")
+        if body.status is not None:
+            existing["status"] = body.status
+        if body.notes is not None:
+            existing["notes"] = body.notes
+        if body.execution_id is not None:
+            existing["execution_id"] = body.execution_id
+            if existing["status"] == "recorded":
+                existing["status"] = "linked"
+        job = ctx.memory.save_job(existing)
+        return {"job": job}
 
     @app.post("/api/memory")
     def add_memory(body: RememberRequest) -> dict[str, Any]:

@@ -645,6 +645,39 @@ class KryptonAgent:
             constraints=task["constraints"],
         )
         self._emit("planning", intent=execution["intent"], plan=execution["plan"], status="planning")
+        if plan.get("job"):
+            job = self.ctx.memory.save_job(
+                {
+                    "kind": plan["job"].get("kind") or "remind",
+                    "title": plan["job"].get("title") or user_message[:180],
+                    "notes": "Recorded only. Not executed autonomously.",
+                    "session_id": execution.get("session_id"),
+                    "execution_id": execution.get("id"),
+                    "status": "recorded",
+                }
+            )
+            self._emit(
+                "job_recorded",
+                job_id=job["id"],
+                kind=job["kind"],
+                title=job["title"],
+                autonomous=False,
+                execution_id=execution.get("id"),
+            )
+            try:
+                self.ctx.memory.log_activity("job", f"Recorded {job['kind']}", job["title"], ok=True)
+            except Exception:
+                pass
+            execution["reply"] = (
+                f"UNDERSTOOD: {job['kind']} request.\n"
+                f"PLAN: record a job; do not run it in the background.\n"
+                f"ACTION: stored job `{job['id']}` as {job['status']}. No tools executed.\n"
+                f"RESULT: inspectable in jobs; it will only run if you start it later.\n"
+                "NEXT: this is not autonomous. Ask KRYPTON when you want the work done."
+            )
+            execution["steps"].append({"stage": "job", "job_id": job["id"], "kind": job["kind"], "status": "recorded"})
+            self._set_status(execution, "complete")
+            return {"reply": execution["reply"], "mode": "job", "tool_calls": [], "execution": execution, "job": job}
         self._set_status(execution, "executing")
         execution["resume"] = {"kind": "local", "user_message": user_message, "mode": "local"}
         execution["steps"].append({"stage": "intent", "intent": execution["intent"]})
@@ -752,6 +785,30 @@ class LocalReasoner:
             return any(re.search(rf"\b{re.escape(word)}\b", lower) for word in words)
 
         cont = context.get("continuation") if isinstance(context, dict) else None
+        if re.search(r"\bcontinue later\b", lower) or re.search(r"\b(save|defer) (this|it) for later\b", lower):
+            return {
+                "intent": "job",
+                "goal": text[:180],
+                "constraints": ["not_autonomous"],
+                "job": {"kind": "continue", "title": text[:180]},
+                "steps": [],
+            }
+        if re.search(r"\bremind me\b", lower):
+            return {
+                "intent": "job",
+                "goal": text[:180],
+                "constraints": ["not_autonomous"],
+                "job": {"kind": "remind", "title": text[:180]},
+                "steps": [],
+            }
+        if re.search(r"\bwatch\b", lower) and not has_word("search"):
+            return {
+                "intent": "job",
+                "goal": text[:180],
+                "constraints": ["not_autonomous"],
+                "job": {"kind": "watch", "title": text[:180]},
+                "steps": [],
+            }
         if cont and re.search(r"\b(continue|retry|try again|resume|keep going|that task)\b", lower):
             if cont.get("status") == "awaiting_approval":
                 constraints.append("approval_required")
@@ -925,6 +982,15 @@ class LocalReasoner:
     def compose(self, message: str, plan: dict[str, Any], tool_trace: list[dict[str, Any]]) -> str:
         lower = message.lower()
         if not tool_trace:
+            if plan.get("intent") == "job" or plan.get("job"):
+                kind = (plan.get("job") or {}).get("kind") or "job"
+                return (
+                    f"UNDERSTOOD: {kind} request.\n"
+                    "PLAN: record only.\n"
+                    "ACTION: no tools executed.\n"
+                    "RESULT: job recorded; not run autonomously.\n"
+                    "NEXT: start the work explicitly when you want it done."
+                )
             if plan.get("constraints") and "approval_required" in (plan.get("constraints") or []):
                 return (
                     "UNDERSTOOD: you asked to continue a previous run.\n"

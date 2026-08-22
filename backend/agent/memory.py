@@ -130,6 +130,21 @@ class MemoryStore:
                 "CREATE INDEX IF NOT EXISTS idx_execution_events_execution_ts "
                 "ON execution_events(execution_id, ts)"
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    notes TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    session_id TEXT,
+                    execution_id TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
             conn.commit()
 
     def create_session(self, title: str = "New session", session_id: str | None = None) -> dict[str, Any]:
@@ -481,6 +496,180 @@ class MemoryStore:
             )
             conn.commit()
         return item
+
+    def list_pending_approvals(self, limit: int = 20) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, session_id, status, operator_state, intent, pending, run_seq, created_at, updated_at
+                FROM executions
+                WHERE status = 'awaiting_approval'
+                ORDER BY updated_at DESC
+                LIMIT ?
+                """,
+                (max(1, min(limit, 100)),),
+            ).fetchall()
+        items = []
+        for row in rows:
+            item = dict(row)
+            pending = json.loads(item["pending"]) if item.get("pending") else None
+            tool = (pending or {}).get("name")
+            arguments = (pending or {}).get("arguments") or {}
+            item["pending"] = {
+                "name": tool,
+                "path": arguments.get("path"),
+            }
+            item["tool"] = tool
+            items.append(item)
+        return items
+
+    def operator_presence(self) -> dict[str, Any]:
+        from .operator import operator_state_for
+        from .runs import ACTIVE_STATUSES
+
+        pending = self.list_pending_approvals(limit=1)
+        chosen = None
+        if pending:
+            chosen = self.get_execution(pending[0]["id"])
+        if not chosen:
+            with self._lock, self._connect() as conn:
+                row = conn.execute(
+                    """
+                    SELECT * FROM executions
+                    WHERE status IN ('queued', 'planning', 'executing', 'verifying', 'cancelling')
+                    ORDER BY updated_at DESC LIMIT 1
+                    """
+                ).fetchone()
+            if row:
+                chosen = self._row_to_execution(row)
+        if not chosen:
+            with self._lock, self._connect() as conn:
+                row = conn.execute("SELECT * FROM executions ORDER BY updated_at DESC LIMIT 1").fetchone()
+            if row:
+                chosen = self._row_to_execution(row)
+        if not chosen:
+            return {
+                "operator_state": "IDLE",
+                "execution_id": None,
+                "intent": "",
+                "goal": "",
+                "risk_level": "",
+                "approval_required": False,
+                "pending_approvals": 0,
+                "active": False,
+            }
+        operator = chosen.get("operator") or {}
+        pending_count = len(self.list_pending_approvals(limit=100))
+        return {
+            "operator_state": chosen.get("operator_state") or operator_state_for(chosen.get("status") or "queued"),
+            "execution_id": chosen.get("id"),
+            "run_seq": chosen.get("run_seq"),
+            "intent": chosen.get("intent") or "",
+            "goal": operator.get("goal") or chosen.get("intent") or "",
+            "risk_level": operator.get("risk_level") or "",
+            "approval_required": chosen.get("status") == "awaiting_approval" or bool(operator.get("approval_required")),
+            "pending_approvals": pending_count,
+            "active": chosen.get("status") in ACTIVE_STATUSES,
+            "status": chosen.get("status"),
+        }
+
+    def save_job(self, payload: dict[str, Any]) -> dict[str, Any]:
+        now = _utc_now()
+        item = {
+            "id": payload.get("id") or str(uuid.uuid4()),
+            "kind": (payload.get("kind") or "remind").strip().lower(),
+            "title": (payload.get("title") or "Job").strip()[:240],
+            "notes": (payload.get("notes") or "").strip()[:2000],
+            "status": payload.get("status") or "recorded",
+            "session_id": payload.get("session_id"),
+            "execution_id": payload.get("execution_id"),
+            "created_at": payload.get("created_at") or now,
+            "updated_at": now,
+        }
+        if item["kind"] not in {"watch", "remind", "continue"}:
+            item["kind"] = "remind"
+        if item["status"] not in {"recorded", "waiting", "linked", "cancelled"}:
+            item["status"] = "recorded"
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO jobs (id, kind, title, notes, status, session_id, execution_id, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    kind=excluded.kind, title=excluded.title, notes=excluded.notes,
+                    status=excluded.status, session_id=excluded.session_id,
+                    execution_id=excluded.execution_id, updated_at=excluded.updated_at
+                """,
+                (
+                    item["id"],
+                    item["kind"],
+                    item["title"],
+                    item["notes"],
+                    item["status"],
+                    item["session_id"],
+                    item["execution_id"],
+                    item["created_at"],
+                    item["updated_at"],
+                ),
+            )
+            conn.commit()
+        return item
+
+    def list_jobs(self, limit: int = 40) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM jobs ORDER BY updated_at DESC LIMIT ?",
+                (max(1, min(limit, 200)),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return dict(row) if row else None
+
+    def memory_layers(self, session_id: str | None = None, workspace_files: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        session_items = []
+        if session_id:
+            for item in self.get_messages(session_id, limit=6):
+                session_items.append(
+                    {
+                        "role": item.get("role"),
+                        "content": (item.get("content") or "")[:160],
+                    }
+                )
+        facts = self.search_facts("", limit=8)
+        runs = self.list_executions(limit=6)
+        files = [item for item in (workspace_files or []) if item.get("kind") == "file"][:16]
+        return {
+            "session": {"label": "SESSION", "count": len(session_items), "items": session_items},
+            "persistent": {
+                "label": "PERSISTENT",
+                "count": len(facts),
+                "items": [
+                    {"key": f.get("key"), "value": (f.get("value") or "")[:120], "category": f.get("category")}
+                    for f in facts
+                ],
+            },
+            "runs": {
+                "label": "RUNS",
+                "count": len(runs),
+                "items": [
+                    {
+                        "id": item.get("id"),
+                        "run_seq": item.get("run_seq"),
+                        "operator_state": item.get("operator_state"),
+                        "intent": item.get("intent"),
+                    }
+                    for item in runs
+                ],
+            },
+            "workspace": {
+                "label": "WORKSPACE",
+                "count": len(files),
+                "items": [{"path": item.get("path"), "size": item.get("size")} for item in files],
+            },
+        }
 
     def list_executions(self, limit: int = 40) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:

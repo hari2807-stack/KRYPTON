@@ -10,7 +10,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="/assets/styles.css?v=8.0.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=9.0.0" />
   </head>
   <body>
     <div class="os">
@@ -52,6 +52,7 @@
             <div>
               <strong id="session-title">Command Center</strong>
               <span id="health-dot" class="dot">connecting</span>
+              <span id="operator-presence" class="operator-presence">IDLE</span>
             </div>
           </div>
           <form id="omni" class="omni">
@@ -110,6 +111,12 @@
           <aside class="inspector" id="inspector" aria-label="Agent activity">
             <h2>Operator</h2>
             <div id="operator-panel" class="operator-panel muted">IDLE</div>
+            <h2>Approvals</h2>
+            <div id="approval-queue" class="approval-queue muted">No pending approvals.</div>
+            <h2>Memory layers</h2>
+            <div id="memory-layers" class="memory-layers muted">SESSION · PERSISTENT · RUNS · WORKSPACE</div>
+            <h2>Jobs</h2>
+            <div id="job-list" class="job-list muted">No recorded jobs.</div>
             <h2>Run history</h2>
             <div id="run-history" class="run-history"></div>
             <h2>Selected event</h2>
@@ -129,7 +136,7 @@
       <button data-view="code" type="button">Code</button>
       <button id="dock-more" type="button">More</button>
     </nav>
-    <script src="/assets/js/signal.js?v=8.0.0"></script>
-    <script src="/assets/app.js?v=8.0.0"></script>
+    <script src="/assets/js/signal.js?v=9.0.0"></script>
+    <script src="/assets/app.js?v=9.0.0"></script>
   </body>
 </html>
