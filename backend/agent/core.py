@@ -9,7 +9,7 @@ from .context_engine import build_operator_context, compact_context_for_llm, con
 from .decompose import PlanError, make_subgoal, registered_capabilities, subgoals_from_steps, topological_order
 from .events import make_event, redact, summarize_tool
 from .llm import LLMClient, LLMError
-from .operator import action_fingerprint, build_task_model, classify_tool, operator_state_for, server_requires_approval
+from .operator import DEFAULT_POLICY, action_fingerprint, build_task_model, classify_tool, merge_policy, operator_state_for, server_requires_approval
 from .runtime import AgentContext
 from .runs import ACTIVE_STATUSES, run_state_for
 from .tools import ToolError
@@ -83,17 +83,24 @@ class KryptonAgent:
             "execution": execution,
         }
 
-    def run(self, session_id: str, user_message: str, on_event: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
+    def run(
+        self,
+        session_id: str | None,
+        user_message: str,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+        policy: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         self._on_event = on_event
         session = self.ctx.memory.get_or_create_session(session_id)
         self.ctx.memory.add_message(session["id"], "user", user_message)
+        effective_policy = merge_policy(getattr(self.ctx, "policy", DEFAULT_POLICY), policy)
         execution = self.ctx.memory.save_execution(
             {
                 "session_id": session["id"],
                 "status": "queued",
                 "run_state": "queued",
                 "operator_state": "IDLE",
-                "operator": {},
+                "operator": {"policy": effective_policy},
                 "intent": "",
                 "plan": [],
                 "steps": [],
@@ -113,9 +120,9 @@ class KryptonAgent:
             if self._cancel_requested(execution):
                 result = self._stop_cancelled(execution, [])
             elif self.llm.available:
-                result = self._run_llm(session["id"], user_message, execution, context)
+                result = self._run_llm(session["id"], user_message, execution, context, policy=effective_policy)
             else:
-                result = self._run_local(user_message, execution, context)
+                result = self._run_local(user_message, execution, context, policy=effective_policy)
         except Exception as exc:
             result = {
                 "reply": f"KRYPTON hit an unexpected error: {exc}",
@@ -428,6 +435,39 @@ class KryptonAgent:
                 "tool_calls": [item for item in execution["steps"] if item.get("name")],
                 "execution": execution,
             }
+        name = pending.get("name") or ""
+        operator = execution.get("operator") or {}
+        policy = operator.get("policy") or getattr(self.ctx, "policy", DEFAULT_POLICY)
+        budget = (policy.get("budget") or {}) if isinstance(policy, dict) else {}
+        max_writes = budget.get("max_writes")
+        is_write = classify_tool(name) in {"MODIFY", "DESTRUCTIVE"} or name in {"write_file", "delete_file"}
+        if is_write and max_writes is not None:
+            executed_writes = sum(
+                1 for item in (execution.get("steps") or [])
+                if item.get("ok") and (classify_tool(item.get("name") or "") in {"MODIFY", "DESTRUCTIVE"} or item.get("name") in {"write_file", "delete_file"})
+            )
+            if executed_writes >= int(max_writes):
+                execution["pending"] = None
+                self._mark_subgoal(execution, pending.get("subgoal_id"), "skipped")
+                self._skip_dependents(execution, pending.get("subgoal_id"))
+                self._set_status(execution, "complete")
+                execution["reply"] = f"Write budget limit ({max_writes}) exceeded. The action `{name}` was not executed."
+                self._remember_fact(f"last_decision_{execution.get('intent') or 'task'}", "budget_exceeded")
+                execution = self.ctx.memory.save_execution(execution)
+                session = self.ctx.memory.get_or_create_session(execution["session_id"])
+                stored = self.ctx.memory.add_message(session["id"], "assistant", execution["reply"], meta={"execution_id": execution["id"]})
+                self._emit("budget_exceeded", budget="max_writes", limit=int(max_writes), current=executed_writes, capability=name, execution_id=execution.get("id"))
+                self._emit("execution_completed", execution_id=execution["id"], status="complete")
+                self._emit("final_response", text=execution["reply"], execution_id=execution["id"])
+                self._on_event = None
+                return {
+                    "session": session,
+                    "message": stored,
+                    "reply": execution["reply"],
+                    "mode": resume.get("mode") or "local",
+                    "tool_calls": [item for item in execution["steps"] if item.get("name")],
+                    "execution": execution,
+                }
         executed = self._execute_tool(pending["name"], pending.get("arguments") or {})
         execution["steps"].append({"stage": "execute", **executed, "status": "done" if executed["ok"] else "failed"})
         self._observe_and_verify(execution, pending.get("subgoal_id"), executed)
@@ -478,7 +518,14 @@ class KryptonAgent:
             "execution": execution,
         }
 
-    def _run_llm(self, session_id: str, user_message: str, execution: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _run_llm(
+        self,
+        session_id: str,
+        user_message: str,
+        execution: dict[str, Any],
+        context: dict[str, Any] | None = None,
+        policy: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         history = self.ctx.memory.get_messages(session_id)
         messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
         if context:
@@ -489,6 +536,8 @@ class KryptonAgent:
         if not messages or messages[-1].get("content") != user_message:
             messages.append({"role": "user", "content": user_message})
         execution["intent"] = "llm-reason"
+        if policy:
+            execution.setdefault("operator", {})["policy"] = merge_policy(getattr(self.ctx, "policy", DEFAULT_POLICY), policy)
         self._set_status(execution, "executing")
         return self._continue_llm(execution, messages, user_message, [])
 
@@ -666,7 +715,13 @@ class KryptonAgent:
             pass
         return executed
 
-    def _run_local(self, user_message: str, execution: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _run_local(
+        self,
+        user_message: str,
+        execution: dict[str, Any],
+        context: dict[str, Any] | None = None,
+        policy: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         context = context or build_operator_context(
             self.ctx, execution.get("session_id"), user_message, exclude_execution_id=execution.get("id")
         )
@@ -684,6 +739,7 @@ class KryptonAgent:
             self._set_status(execution, "error")
             self._emit("error", message=str(exc), execution_id=execution.get("id"), reason="plan_error")
             return {"reply": execution["reply"], "mode": "error", "tool_calls": [], "execution": execution, "error": str(exc)}
+        effective_policy = merge_policy(getattr(self.ctx, "policy", DEFAULT_POLICY), policy or (execution.get("operator") or {}).get("policy"))
         task = build_task_model(
             intent=plan.get("intent") or "chat",
             goal=plan.get("goal") or user_message[:180],
@@ -693,6 +749,7 @@ class KryptonAgent:
             execution_state="PLANNING",
             subgoals=subgoals,
             context=context,
+            policy=effective_policy,
         )
         execution["intent"] = task["intent"]
         execution["plan"] = task["planned_steps"]
@@ -775,12 +832,32 @@ class KryptonAgent:
             return {"reply": execution["reply"], "mode": "error", "tool_calls": tool_trace, "execution": execution, "error": str(exc)}
 
         by_id = {item["id"]: item for item in subgoals}
+        policy = operator.get("policy") or getattr(self.ctx, "policy", DEFAULT_POLICY)
+        budget = (policy.get("budget") or {}) if isinstance(policy, dict) else {}
+        max_steps = budget.get("max_steps")
+        max_writes = budget.get("max_writes")
         while True:
             if self._cancel_requested(execution):
                 return self._stop_cancelled(execution, tool_trace)
             acted = False
             skipped = False
             current = None
+
+            if max_steps is not None and len(tool_trace) >= int(max_steps):
+                for sg_id in order:
+                    sg = by_id[sg_id]
+                    if sg.get("status") == "pending":
+                        sg["status"] = "skipped"
+                        sg["rationale"] = f"Step budget limit ({max_steps}) reached"
+                self._emit(
+                    "budget_exceeded",
+                    budget="max_steps",
+                    limit=int(max_steps),
+                    current=len(tool_trace),
+                    execution_id=execution.get("id"),
+                )
+                break
+
             for sg_id in order:
                 sg = by_id[sg_id]
                 if sg.get("status") != "pending":
@@ -805,6 +882,28 @@ class KryptonAgent:
                 continue
             name = current.get("capability") or ""
             arguments = current.get("arguments") or {}
+
+            is_write = classify_tool(name) in {"MODIFY", "DESTRUCTIVE"} or name in {"write_file", "delete_file"}
+            if is_write and max_writes is not None:
+                executed_writes = sum(
+                    1 for item in tool_trace
+                    if classify_tool(item.get("name") or "") in {"MODIFY", "DESTRUCTIVE"} or item.get("name") in {"write_file", "delete_file"}
+                )
+                if executed_writes >= int(max_writes):
+                    current["status"] = "skipped"
+                    current["rationale"] = f"Write budget limit ({max_writes}) reached"
+                    self._emit(
+                        "budget_exceeded",
+                        budget="max_writes",
+                        limit=int(max_writes),
+                        current=executed_writes,
+                        capability=name,
+                        execution_id=execution.get("id"),
+                    )
+                    self._skip_dependents(execution, current.get("id"))
+                    skipped = True
+                    continue
+
             requires = server_requires_approval(name, self.ctx.tools) or bool(current.get("requires_approval"))
             if requires:
                 current["status"] = "waiting_approval"
@@ -1370,6 +1469,10 @@ class LocalReasoner:
             lines.append(f"NEXT: `{failed[-1]}` failed. Retry after the input exists; results were not invented.")
         else:
             lines.append("NEXT: write/delete still require approval. Ask if you want another step.")
+        subgoals = (self.agent.ctx.memory.get_execution(getattr(self.agent, "_execution_id", "")) or {}).get("operator", {}).get("subgoals") or []
+        budget_skipped = [sg for sg in subgoals if sg.get("status") == "skipped" and "budget" in (sg.get("rationale") or "").lower()]
+        if budget_skipped:
+            lines.append(f"POLICY: {budget_skipped[0].get('rationale')}.")
         if re.match(r"^(hello|hi|hey)\b", lower) or "who are you" in lower:
             lines.insert(0, "I am KRYPTON, your local-first AI agent.")
         return "\n".join(lines)

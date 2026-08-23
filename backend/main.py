@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .agent import AgentContext, KryptonAgent
 from .agent.llm import LLMClient
-from .agent.operator import OPERATOR_STATES
+from .agent.operator import DEFAULT_POLICY, OPERATOR_STATES, merge_policy
 from .agent.runs import ACTIVE_STATUSES
 from .agent.stream import sse_response
 from .agent.suggestions import build_suggestions
@@ -27,6 +27,13 @@ FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1)
     session_id: str | None = None
+    policy: dict[str, Any] | None = None
+
+
+class PolicyUpdateRequest(BaseModel):
+    approval_mode: str | None = None
+    permissions: dict[str, Any] | None = None
+    budget: dict[str, Any] | None = None
 
 
 class ApprovalRequest(BaseModel):
@@ -154,6 +161,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "run_states": ["queued", "running", "cancelling", "cancelled", "completed", "failed"],
             "operator_states": OPERATOR_STATES,
             "jobs": True,
+            "policy": True,
             "modules": [
                 "command",
                 "chat",
@@ -204,9 +212,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             },
             "tools": [tool.name for tool in ctx.tools.list()],
             "operator": ctx.memory.operator_presence(),
+            "policy": getattr(ctx, "policy", DEFAULT_POLICY),
             "pending_approvals": ctx.memory.list_pending_approvals(limit=8),
             "jobs": ctx.memory.list_jobs(limit=8),
         }
+
+    @app.get("/api/policy")
+    def get_policy() -> dict[str, Any]:
+        return {"policy": getattr(ctx, "policy", DEFAULT_POLICY)}
+
+    @app.put("/api/policy")
+    @app.patch("/api/policy")
+    def update_policy(body: PolicyUpdateRequest) -> dict[str, Any]:
+        patch = body.model_dump(exclude_unset=True)
+        ctx.policy = merge_policy(getattr(ctx, "policy", DEFAULT_POLICY), patch)
+        ctx.memory.log_activity("policy", "Updated operator policy", str(ctx.policy)[:200], ok=True)
+        return {"policy": ctx.policy}
 
     @app.get("/api/tools")
     def list_tools() -> dict[str, Any]:
@@ -280,9 +301,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             presence["verification"] = operator.get("verification")
             presence["context_digest"] = operator.get("context_digest")
             presence["capabilities"] = operator.get("capabilities") or [tool.name for tool in ctx.tools.list()]
-            presence["policy"] = operator.get("policy")
+            presence["policy"] = operator.get("policy") or getattr(ctx, "policy", DEFAULT_POLICY)
         else:
             presence["capabilities"] = [tool.name for tool in ctx.tools.list()]
+            presence["policy"] = getattr(ctx, "policy", DEFAULT_POLICY)
         return presence
 
     @app.get("/api/suggestions")
@@ -502,7 +524,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not message:
             raise HTTPException(status_code=400, detail="Message is required")
         try:
-            return agent.run(body.session_id, message)
+            return agent.run(body.session_id, message, policy=body.policy)
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -511,7 +533,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         message = body.message.strip()
         if not message:
             raise HTTPException(status_code=400, detail="Message is required")
-        return sse_response(lambda emit: agent.run(body.session_id, message, on_event=emit))
+        return sse_response(lambda emit: agent.run(body.session_id, message, on_event=emit, policy=body.policy))
 
     @app.get("/api/executions")
     def list_executions(limit: int = Query(default=40, ge=1, le=200)) -> dict[str, Any]:
