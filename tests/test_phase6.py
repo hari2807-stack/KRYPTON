@@ -193,6 +193,6 @@ def test_cancel_awaiting_approval_does_not_write(tmp_path: Path) -> None:
 def test_health_version_phase6(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "14.0.0"
+    assert health["version"] == "16.0.0"
     assert health["streaming"] == "sse"
     assert "cancelled" in health["run_states"]

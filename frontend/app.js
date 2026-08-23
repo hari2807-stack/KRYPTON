@@ -1549,23 +1549,35 @@ async function renderPlans() {
 
 async function renderSystems() {
   const root = document.getElementById("view-systems");
-  const [tools, activity, status, runs] = await Promise.all([
+  const [tools, activity, status, runs, health] = await Promise.all([
     api("/api/tools"),
     api("/api/activity"),
     api("/api/status"),
     api("/api/executions?limit=12").catch(() => ({ executions: [] })),
+    api("/api/tools/health").catch(() => ({ tools: {} })),
   ]);
   const toolRuns = activity.activity.filter((item) => item.kind === "tool" || item.kind === "terminal");
   const executions = runs.executions || [];
+  const healthData = health.tools || {};
   root.innerHTML = `
     <div class="panel-head"><h2>Systems</h2><span class="muted">${status.mode} · ${tools.tools.length} tools ready</span></div>
     <div class="task-list">${tools.tools.map((tool) => {
       const last = toolRuns.find((item) => (item.title || "").includes(tool.name));
-      return `<div class="card"><h3>${tool.name}</h3><p class="muted">${escapeHtml(tool.description)}</p><p class="muted">${last ? `${last.ok ? "last ok" : "last failed"} · ${escapeHtml(last.detail || last.title)}` : "ready · no recent execution"}</p></div>`;
+      const metric = healthData[tool.name] || {};
+      const statusBadge = metric.status ? ` · <span class="badge ${escapeHtml(metric.status)}">${escapeHtml(metric.status)}</span>` : "";
+      const stats = metric.total_calls != null ? ` · calls: ${metric.total_calls} (fail: ${metric.failure_count || 0})` : "";
+      const resetBtn = metric.tripped ? ` <button class="tiny reset-tool-btn" data-reset-tool="${escapeHtml(tool.name)}" type="button">Reset</button>` : "";
+      return `<div class="card"><h3>${tool.name}${statusBadge}</h3><p class="muted">${escapeHtml(tool.description)}</p><p class="muted">${last ? `${last.ok ? "last ok" : "last failed"} · ${escapeHtml(last.detail || last.title)}` : "ready · no recent execution"}${stats}${resetBtn}</p></div>`;
     }).join("")}</div>
     <h2>Run history</h2>
     <div class="live-list">${executions.map((run) => `<div class="activity-item" data-run="${escapeHtml(run.id)}"><b>#${escapeHtml(String(run.run_seq || ""))}</b> ${escapeHtml(run.run_state || run.status)} · ${escapeHtml((run.intent || "").slice(0, 40))}</div>`).join("") || '<p class="muted">No executions yet.</p>'}</div>`;
   root.querySelectorAll("[data-run]").forEach((row) => { row.onclick = () => openRunReplay(row.dataset.run); });
+  root.querySelectorAll("[data-reset-tool]").forEach((btn) => {
+    btn.onclick = async () => {
+      await api(`/api/tools/${encodeURIComponent(btn.dataset.resetTool)}/reset`, { method: "POST" });
+      renderSystems();
+    };
+  });
 }
 
 async function renderSettings() {

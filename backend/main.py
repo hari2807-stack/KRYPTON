@@ -194,6 +194,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "policy_audit": True,
             "rate_limiting": True,
             "checkpoints": True,
+            "tool_health": True,
             "modules": [
                 "command",
                 "chat",
@@ -281,6 +282,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 for tool in ctx.tools.list()
             ]
         }
+
+    @app.get("/api/tools/health")
+    def tools_health(name: str | None = None) -> dict[str, Any]:
+        try:
+            return {"tools": ctx.tools.get_health(name=name)}
+        except Exception as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/tools/{name}/reset")
+    def reset_tool_circuit(name: str) -> dict[str, Any]:
+        try:
+            metric = ctx.tools.reset_health(name)
+            ctx.memory.log_activity("tool", f"Reset circuit breaker for {name}", ok=True)
+            return {"status": "ok", "tool": metric}
+        except Exception as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/api/sessions")
     def list_sessions() -> dict[str, Any]:
