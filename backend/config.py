@@ -40,14 +40,6 @@ class Settings(BaseSettings):
             return True
         return bool(self.llm_api_key.strip())
 
-    def ensure_data_dir(self) -> Path:
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        return self.data_dir
-
-    @property
-    def llm_configured(self) -> bool:
-        return bool(self.llm_api_key.strip())
-
     @property
     def db_path(self) -> Path:
         return self.ensure_data_dir() / "krypton.db"
