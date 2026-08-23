@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import shlex
 from typing import Any
 
@@ -89,19 +91,55 @@ def classify_plan(steps: list[dict[str, Any]]) -> str:
     return level if steps else "READ_ONLY"
 
 
+def server_requires_approval(capability: str, tools: Any | None = None) -> bool:
+    """Server-derived gate. Planner/LLM cannot disable write/delete/destructive."""
+    name = capability or ""
+    if name in {"write_file", "delete_file"}:
+        return True
+    if name and classify_tool(name) == "DESTRUCTIVE":
+        return True
+    if tools is not None and name:
+        try:
+            spec = tools.get(name)
+        except Exception:
+            spec = None
+        if spec is not None and getattr(spec, "requires_approval", False):
+            return True
+    return False
+
+
+def action_fingerprint(capability: str, arguments: dict[str, Any] | None = None) -> str:
+    blob = json.dumps({"capability": capability, "arguments": arguments or {}}, sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:32]
+
+
 def approval_required_for(steps: list[dict[str, Any]], tools: Any | None = None) -> bool:
     for step in steps or []:
-        name = step.get("name") or ""
-        if name in {"write_file", "delete_file"}:
+        name = step.get("name") or step.get("capability") or ""
+        if server_requires_approval(name, tools):
             return True
-        if tools is not None:
-            try:
-                spec = tools.get(name)
-            except Exception:
-                spec = None
-            if spec is not None and getattr(spec, "requires_approval", False):
-                return True
     return False
+
+
+DEFAULT_POLICY = {
+    "approval_mode": "server_gates",
+    "permissions": {"auto_read_only": False},
+    "budget": {"max_steps": None, "max_writes": None},
+}
+
+
+def context_digest(context: dict[str, Any] | None) -> dict[str, Any]:
+    context = context or {}
+    return {
+        "session_messages": len(context.get("session") or []),
+        "memories": len(context.get("memories") or []),
+        "recent_executions": len(context.get("recent_executions") or []),
+        "failed_runs": len(context.get("failed_runs") or []),
+        "pending_approvals": len(context.get("pending_approvals") or []),
+        "jobs": len(context.get("jobs") or []),
+        "workspace_files": (context.get("workspace") or {}).get("file_count") or 0,
+        "capabilities": list(context.get("capabilities") or context.get("tools") or []),
+    }
 
 
 def build_task_model(
@@ -112,30 +150,66 @@ def build_task_model(
     constraints: list[str] | None = None,
     tools: Any | None = None,
     execution_state: str = "IDLE",
+    subgoals: list[dict[str, Any]] | None = None,
+    context: dict[str, Any] | None = None,
+    policy: dict[str, Any] | None = None,
+    verification: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    from .decompose import subgoals_from_steps
+
+    if subgoals is None:
+        subgoals = subgoals_from_steps(steps, tools, intent=intent)
     required = []
     seen = set()
-    for step in steps or []:
-        name = step.get("name")
+    for item in subgoals or []:
+        name = item.get("capability")
         if name and name not in seen:
             seen.add(name)
             required.append(name)
-    risk = classify_plan(steps)
-    approval = approval_required_for(steps, tools)
+    if not required:
+        for step in steps or []:
+            name = step.get("name")
+            if name and name not in seen:
+                seen.add(name)
+                required.append(name)
+    planned_steps = [
+        {
+            "name": item.get("capability"),
+            "arguments": item.get("arguments") or {},
+            "subgoal_id": item.get("id"),
+        }
+        for item in (subgoals or [])
+        if item.get("capability")
+    ]
+    if not planned_steps:
+        planned_steps = [{"name": step.get("name"), "arguments": step.get("arguments") or {}} for step in (steps or [])]
+    risk = classify_plan([{"name": item.get("capability")} for item in (subgoals or [])] or steps)
+    approval = any(bool(item.get("requires_approval")) for item in (subgoals or [])) or approval_required_for(steps, tools)
     constraint_list = list(constraints or [])
     if approval and "approval_required" not in constraint_list:
         constraint_list.append("approval_required")
     if risk == "DESTRUCTIVE" and "destructive_action" not in constraint_list:
         constraint_list.append("destructive_action")
+    capabilities = []
+    if tools is not None and hasattr(tools, "list"):
+        capabilities = [spec.name for spec in tools.list()]
+    elif context:
+        capabilities = list(context.get("capabilities") or context.get("tools") or [])
+    stored_policy = dict(DEFAULT_POLICY)
+    if policy:
+        stored_policy.update(policy)
     return {
         "intent": intent,
         "goal": goal,
         "constraints": constraint_list,
         "required_tools": required,
-        "planned_steps": [
-            {"name": step.get("name"), "arguments": step.get("arguments") or {}} for step in (steps or [])
-        ],
+        "planned_steps": planned_steps,
+        "subgoals": subgoals or [],
         "risk_level": risk,
         "approval_required": approval,
         "execution_state": execution_state,
+        "context_digest": context_digest(context),
+        "verification": verification or {"items": [], "last": None},
+        "capabilities": capabilities,
+        "policy": stored_policy,
     }

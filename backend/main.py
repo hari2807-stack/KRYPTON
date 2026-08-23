@@ -13,7 +13,10 @@ from . import __version__
 from .agent import AgentContext, KryptonAgent
 from .agent.llm import LLMClient
 from .agent.operator import OPERATOR_STATES
+from .agent.runs import ACTIVE_STATUSES
 from .agent.stream import sse_response
+from .agent.suggestions import build_suggestions
+from .agent.events import redact
 from .config import Settings, load_settings
 from .news import fetch_research
 from .workspace import WorkspaceError
@@ -73,6 +76,24 @@ class JobUpdateRequest(BaseModel):
     status: str | None = None
     notes: str | None = None
     execution_id: str | None = None
+
+
+class JobStartRequest(BaseModel):
+    session_id: str | None = None
+
+
+def job_dispatch_message(title: str, notes: str = "") -> str:
+    """Build the operator message for a user-started job. Does not execute it."""
+    text = (title or "").strip()
+    extra = (notes or "").strip()
+    if extra and "not executed autonomously" not in extra.lower() and "recorded only" not in extra.lower():
+        text = f"{text}\n{extra}".strip()
+    lowered = text.lower()
+    for prefix in ("remind me to ", "remind me "):
+        if lowered.startswith(prefix):
+            text = text[len(prefix) :].strip()
+            break
+    return text or "continue recorded job"
 
 
 class SettingsUpdateRequest(BaseModel):
@@ -230,7 +251,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/operator")
     def operator() -> dict[str, Any]:
-        return ctx.memory.operator_presence()
+        presence = ctx.memory.operator_presence()
+        suggestions = build_suggestions(ctx)
+        presence["suggestions_count"] = len(suggestions.get("items") or [])
+        execution_id = presence.get("execution_id")
+        if execution_id:
+            execution = ctx.memory.get_execution(execution_id)
+            operator = (execution or {}).get("operator") or {}
+            presence["plan"] = operator.get("planned_steps") or (execution or {}).get("plan") or []
+            presence["subgoals"] = [
+                {
+                    "id": item.get("id"),
+                    "title": item.get("title"),
+                    "intent": item.get("intent"),
+                    "capability": item.get("capability"),
+                    "arguments": redact(
+                        {key: ("[omitted]" if key == "content" else value) for key, value in (item.get("arguments") or {}).items()}
+                    ),
+                    "risk": item.get("risk"),
+                    "status": item.get("status"),
+                    "depends_on": item.get("depends_on") or [],
+                    "requires_approval": item.get("requires_approval"),
+                    "rationale": item.get("rationale"),
+                    "expected_result": item.get("expected_result"),
+                }
+                for item in (operator.get("subgoals") or [])
+            ]
+            presence["verification"] = operator.get("verification")
+            presence["context_digest"] = operator.get("context_digest")
+            presence["capabilities"] = operator.get("capabilities") or [tool.name for tool in ctx.tools.list()]
+            presence["policy"] = operator.get("policy")
+        else:
+            presence["capabilities"] = [tool.name for tool in ctx.tools.list()]
+        return presence
+
+    @app.get("/api/suggestions")
+    def suggestions() -> dict[str, Any]:
+        return build_suggestions(ctx)
 
     @app.get("/api/approvals")
     def approval_queue() -> dict[str, Any]:
@@ -270,6 +327,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 existing["status"] = "linked"
         job = ctx.memory.save_job(existing)
         return {"job": job}
+
+    @app.post("/api/jobs/{job_id}/start")
+    def start_job(job_id: str, body: JobStartRequest | None = None) -> dict[str, Any]:
+        existing = ctx.memory.get_job(job_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Job not found")
+        if existing.get("status") == "cancelled":
+            raise HTTPException(status_code=409, detail="Job is cancelled")
+        linked_id = existing.get("execution_id")
+        if existing.get("status") == "linked" and linked_id:
+            current = ctx.memory.get_execution(linked_id)
+            if current and current.get("status") in ACTIVE_STATUSES:
+                raise HTTPException(status_code=409, detail="Job already has an active execution")
+        body = body or JobStartRequest()
+        session_id = body.session_id or existing.get("session_id")
+        message = job_dispatch_message(existing.get("title") or "", existing.get("notes") or "")
+        result = agent.run(session_id, message)
+        new_execution = result.get("execution") or {}
+        existing["execution_id"] = new_execution.get("id")
+        existing["status"] = "linked"
+        existing["session_id"] = (result.get("session") or {}).get("id") or existing.get("session_id")
+        job = ctx.memory.save_job(existing)
+        ctx.memory.log_activity("job", f"Started {job['kind']}", job["title"], ok=True)
+        return {"job": job, **{k: v for k, v in result.items() if k != "job"}}
 
     @app.post("/api/memory")
     def add_memory(body: RememberRequest) -> dict[str, Any]:

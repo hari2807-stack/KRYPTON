@@ -6,12 +6,14 @@ import time
 from typing import Any, Callable
 
 from .context_engine import build_operator_context, compact_context_for_llm, context_event_payload
+from .decompose import PlanError, make_subgoal, registered_capabilities, subgoals_from_steps, topological_order
 from .events import make_event, redact, summarize_tool
 from .llm import LLMClient, LLMError
-from .operator import build_task_model, classify_tool, operator_state_for
+from .operator import action_fingerprint, build_task_model, classify_tool, operator_state_for, server_requires_approval
 from .runtime import AgentContext
 from .runs import ACTIVE_STATUSES, run_state_for
 from .tools import ToolError
+from .verify import verify_subgoal
 
 
 SYSTEM_PROMPT = """You are KRYPTON, a precise local-first AI agent.
@@ -264,10 +266,12 @@ class KryptonAgent:
             except ToolError:
                 spec = None
             if spec and spec.requires_approval:
-                execution["pending"] = {"name": name, "arguments": arguments}
                 resume = execution.get("resume") or {}
                 resume["user_message"] = resume.get("user_message") or ""
                 execution["resume"] = resume
+                sg = self._attach_tool_subgoal(execution, name, arguments)
+                execution["pending"] = self._pending_payload(name, arguments, sg.get("id"))
+                sg["status"] = "waiting_approval"
                 execution["reply"] = f"Approval required to run `{name}` on {arguments.get('path', 'the workspace')}."
                 self._set_status(execution, "awaiting_approval", persist=True)
                 self._emit(
@@ -276,6 +280,7 @@ class KryptonAgent:
                     arguments=redact(arguments),
                     message=execution["reply"],
                     execution_id=execution.get("id"),
+                    fingerprint=execution["pending"]["fingerprint"],
                 )
                 session = self.ctx.memory.get_or_create_session(execution["session_id"])
                 stored = self.ctx.memory.add_message(session["id"], "assistant", execution["reply"], meta={"execution_id": execution["id"]})
@@ -377,9 +382,12 @@ class KryptonAgent:
                     "result": {"status": "rejected"},
                 }
             )
+            self._mark_subgoal(execution, pending.get("subgoal_id"), "failed")
+            self._skip_dependents(execution, pending.get("subgoal_id"))
             execution["pending"] = None
             self._set_status(execution, "complete")
             execution["reply"] = f"Declined `{pending['name']}` on {pending.get('arguments', {}).get('path', 'workspace')}."
+            self._remember_fact(f"last_decision_{execution.get('intent') or 'task'}", "denied")
             execution = self.ctx.memory.save_execution(execution)
             session = self.ctx.memory.get_or_create_session(execution["session_id"])
             stored = self.ctx.memory.add_message(session["id"], "assistant", execution["reply"], meta={"execution_id": execution["id"]})
@@ -395,18 +403,39 @@ class KryptonAgent:
                 "tool_calls": [item for item in execution["steps"] if item.get("name")],
                 "execution": execution,
             }
+        if not self._approval_matches(execution, pending):
+            execution["pending"] = None
+            self._mark_subgoal(execution, pending.get("subgoal_id"), "failed")
+            self._skip_dependents(execution, pending.get("subgoal_id"))
+            self._set_status(execution, "complete")
+            execution["reply"] = (
+                "Approval no longer matches the planned action. "
+                "The gated capability was not executed. Request a new approval."
+            )
+            self._remember_fact(f"last_decision_{execution.get('intent') or 'task'}", "mismatch")
+            execution = self.ctx.memory.save_execution(execution)
+            session = self.ctx.memory.get_or_create_session(execution["session_id"])
+            stored = self.ctx.memory.add_message(session["id"], "assistant", execution["reply"], meta={"execution_id": execution["id"]})
+            self._emit("error", message=execution["reply"], execution_id=execution.get("id"), reason="approval_mismatch")
+            self._emit("execution_completed", execution_id=execution["id"], status="complete")
+            self._emit("final_response", text=execution["reply"], execution_id=execution["id"])
+            self._on_event = None
+            return {
+                "session": session,
+                "message": stored,
+                "reply": execution["reply"],
+                "mode": resume.get("mode") or "local",
+                "tool_calls": [item for item in execution["steps"] if item.get("name")],
+                "execution": execution,
+            }
         executed = self._execute_tool(pending["name"], pending.get("arguments") or {})
         execution["steps"].append({"stage": "execute", **executed, "status": "done" if executed["ok"] else "failed"})
+        self._observe_and_verify(execution, pending.get("subgoal_id"), executed)
         execution["pending"] = None
         remaining = resume.get("remaining") or []
         messages = resume.get("messages")
         prior = [item for item in execution["steps"] if item.get("name") and "result" in item]
-        self._emit(
-            "observation",
-            tool=pending["name"],
-            ok=executed["ok"],
-            summary=summarize_tool(pending["name"], executed["result"], executed["ok"]),
-        )
+        self._remember_fact(f"last_decision_{execution.get('intent') or 'task'}", "approved")
         if messages is not None:
             messages.append(
                 {
@@ -534,17 +563,39 @@ class KryptonAgent:
                     spec = self.ctx.tools.get(name)
                 except ToolError:
                     spec = None
+                subgoal = self._attach_tool_subgoal(execution, name, arguments)
+                if subgoal.get("status") == "blocked" or name not in registered_capabilities(self.ctx.tools):
+                    executed = {
+                        "name": name,
+                        "arguments": arguments,
+                        "ok": False,
+                        "result": {"error": f"Unknown tool: {name}"},
+                    }
+                    tool_trace.append(executed)
+                    execution["steps"].append({"stage": "execute", **executed, "status": "failed"})
+                    self._observe_and_verify(execution, subgoal.get("id"), executed)
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call.get("id") or name,
+                            "content": json.dumps(executed["result"]),
+                        }
+                    )
+                    continue
                 if spec and spec.requires_approval:
                     self._set_status(execution, "awaiting_approval")
-                    execution["pending"] = {"name": name, "arguments": arguments, "call_id": call.get("id") or name}
+                    execution["pending"] = self._pending_payload(name, arguments, subgoal.get("id"), call_id=call.get("id") or name)
                     execution["resume"] = {"kind": "llm", "messages": messages, "user_message": user_message, "mode": "llm"}
                     execution["reply"] = f"Approval required to run `{name}` on {arguments.get('path', 'the workspace')}."
+                    subgoal["status"] = "waiting_approval"
                     self._emit(
                         "approval_required",
                         tool=name,
                         arguments=redact(arguments),
                         message=execution["reply"],
                         execution_id=execution.get("id"),
+                        subgoal_id=subgoal.get("id"),
+                        fingerprint=execution["pending"]["fingerprint"],
                     )
                     return {
                         "reply": execution["reply"],
@@ -557,12 +608,7 @@ class KryptonAgent:
                 executed = self._execute_tool(name, arguments)
                 tool_trace.append(executed)
                 execution["steps"].append({"stage": "execute", **executed, "status": "done" if executed["ok"] else "failed"})
-                self._emit(
-                    "observation",
-                    tool=name,
-                    ok=executed["ok"],
-                    summary=summarize_tool(name, executed["result"], executed["ok"]),
-                )
+                self._observe_and_verify(execution, subgoal.get("id"), executed)
                 messages.append(
                     {
                         "role": "tool",
@@ -581,6 +627,10 @@ class KryptonAgent:
     def _execute_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if self._cancel_requested({"id": getattr(self, "_execution_id", "")}):
             return {"name": name, "arguments": arguments, "ok": False, "result": {"error": "cancelled"}}
+        if name not in registered_capabilities(self.ctx.tools):
+            executed = {"name": name, "arguments": arguments, "ok": False, "result": {"error": f"Unknown tool: {name}"}}
+            self._emit("error", tool=name, status="failed", ok=False, reason=executed["result"]["error"])
+            return executed
         started = time.time()
         self._emit(
             "tool_selected",
@@ -624,6 +674,16 @@ class KryptonAgent:
         reasoner.context = context
         plan = reasoner.plan(user_message, context=context)
         steps = plan.get("steps") or []
+        try:
+            subgoals = subgoals_from_steps(steps, self.ctx.tools, intent=plan.get("intent") or "chat")
+            if subgoals:
+                topological_order(subgoals)
+        except PlanError as exc:
+            execution["intent"] = plan.get("intent") or "chat"
+            execution["reply"] = f"PLAN ERROR: {exc}"
+            self._set_status(execution, "error")
+            self._emit("error", message=str(exc), execution_id=execution.get("id"), reason="plan_error")
+            return {"reply": execution["reply"], "mode": "error", "tool_calls": [], "execution": execution, "error": str(exc)}
         task = build_task_model(
             intent=plan.get("intent") or "chat",
             goal=plan.get("goal") or user_message[:180],
@@ -631,13 +691,21 @@ class KryptonAgent:
             constraints=plan.get("constraints") or [],
             tools=self.ctx.tools,
             execution_state="PLANNING",
+            subgoals=subgoals,
+            context=context,
         )
         execution["intent"] = task["intent"]
         execution["plan"] = task["planned_steps"]
         execution["operator"] = task
         self._set_status(execution, "planning", operator_state="PLANNING")
         self._emit("intent_detected", intent=task["intent"], goal=task["goal"], execution_id=execution.get("id"))
-        self._emit("plan_created", plan=task["planned_steps"], goal=task["goal"], required_tools=task["required_tools"])
+        self._emit(
+            "plan_created",
+            plan=task["planned_steps"],
+            goal=task["goal"],
+            required_tools=task["required_tools"],
+            subgoals=task["subgoals"],
+        )
         self._emit(
             "risk_assessed",
             risk_level=task["risk_level"],
@@ -694,26 +762,65 @@ class KryptonAgent:
     ) -> dict[str, Any]:
         reasoner = LocalReasoner(self)
         reasoner.context = context or {}
-        remaining = list(steps)
-        while remaining:
+        operator = execution.setdefault("operator", {})
+        subgoals = operator.setdefault("subgoals", [])
+        if steps and not subgoals:
+            subgoals.extend(subgoals_from_steps(steps, self.ctx.tools, intent=execution.get("intent") or "tools"))
+            operator["subgoals"] = subgoals
+        try:
+            order = topological_order(subgoals) if subgoals else []
+        except PlanError as exc:
+            execution["reply"] = f"PLAN ERROR: {exc}"
+            self._set_status(execution, "error")
+            return {"reply": execution["reply"], "mode": "error", "tool_calls": tool_trace, "execution": execution, "error": str(exc)}
+
+        by_id = {item["id"]: item for item in subgoals}
+        while True:
             if self._cancel_requested(execution):
                 return self._stop_cancelled(execution, tool_trace)
-            step = remaining.pop(0)
-            name = step["name"]
-            arguments = step.get("arguments") or {}
-            spec = None
-            try:
-                spec = self.ctx.tools.get(name)
-            except ToolError:
-                spec = None
-            if spec and spec.requires_approval:
+            acted = False
+            skipped = False
+            current = None
+            for sg_id in order:
+                sg = by_id[sg_id]
+                if sg.get("status") != "pending":
+                    continue
+                dep_result = self._dependency_state(sg, by_id)
+                if dep_result == "skip":
+                    sg["status"] = "skipped"
+                    skipped = True
+                    continue
+                if dep_result == "wait":
+                    continue
+                current = sg
+                break
+            if current is None:
+                if skipped:
+                    continue
+                break
+            self._revalidate_subgoal(current)
+            if current.get("status") == "blocked":
+                skipped = True
+                self._skip_dependents(execution, current.get("id"))
+                continue
+            name = current.get("capability") or ""
+            arguments = current.get("arguments") or {}
+            requires = server_requires_approval(name, self.ctx.tools) or bool(current.get("requires_approval"))
+            if requires:
+                current["status"] = "waiting_approval"
+                remaining = [
+                    {"name": by_id[item]["capability"], "arguments": by_id[item].get("arguments") or {}, "subgoal_id": item}
+                    for item in order
+                    if by_id[item].get("status") == "pending"
+                ]
                 self._set_status(execution, "awaiting_approval")
-                execution["pending"] = {"name": name, "arguments": arguments}
+                execution["pending"] = self._pending_payload(name, arguments, current["id"])
                 execution["resume"] = {
                     "kind": "local",
                     "remaining": remaining,
                     "user_message": user_message,
                     "mode": "local",
+                    "current_subgoal_id": current["id"],
                 }
                 execution["reply"] = f"Approval required to run `{name}` on {arguments.get('path', 'the workspace')}."
                 self._emit(
@@ -723,6 +830,8 @@ class KryptonAgent:
                     message=execution["reply"],
                     execution_id=execution.get("id"),
                     risk_level=classify_tool(name),
+                    subgoal_id=current["id"],
+                    fingerprint=execution["pending"]["fingerprint"],
                 )
                 return {
                     "reply": execution["reply"],
@@ -731,25 +840,47 @@ class KryptonAgent:
                     "execution": execution,
                 }
             self._set_status(execution, "executing", operator_state="EXECUTING")
+            current["status"] = "running"
             executed = self._execute_tool(name, arguments)
             tool_trace.append(executed)
             execution["steps"].append({"stage": "observe", **executed, "status": "done" if executed["ok"] else "failed"})
-            self._set_status(execution, "executing", operator_state="OBSERVING")
-            self._emit(
-                "observation",
-                tool=name,
-                ok=executed["ok"],
-                summary=summarize_tool(name, executed["result"], executed["ok"]),
-            )
+            self._observe_and_verify(execution, current["id"], executed)
+            acted = True
             extra = reasoner.follow_up(user_message, tool_trace)
+            start = len(subgoals) + 1
             for item in extra:
                 sig = (item["name"], json.dumps(item.get("arguments") or {}, sort_keys=True))
-                seen = {(s["name"], json.dumps(s.get("arguments") or {}, sort_keys=True)) for s in remaining}
-                seen |= {(t.get("name"), json.dumps(t.get("arguments") or {}, sort_keys=True)) for t in tool_trace}
-                if sig not in seen:
-                    remaining.append(item)
+                seen = {(t.get("name"), json.dumps(t.get("arguments") or {}, sort_keys=True)) for t in tool_trace}
+                seen |= {
+                    (sg.get("capability"), json.dumps(sg.get("arguments") or {}, sort_keys=True))
+                    for sg in subgoals
+                }
+                if sig in seen:
+                    continue
+                added = subgoals_from_steps(
+                    [item],
+                    self.ctx.tools,
+                    intent=execution.get("intent") or "tools",
+                    start=start,
+                    chain=False,
+                    depends_on=[current["id"]],
+                )
+                subgoals.extend(added)
+                start += len(added)
+            operator["subgoals"] = subgoals
+            by_id = {item["id"]: item for item in subgoals}
+            try:
+                order = topological_order(subgoals)
+            except PlanError as exc:
+                execution["reply"] = f"PLAN ERROR: {exc}"
+                self._set_status(execution, "error")
+                return {"reply": execution["reply"], "mode": "error", "tool_calls": tool_trace, "execution": execution, "error": str(exc)}
+            if current.get("status") == "failed":
+                self._skip_dependents(execution, current["id"])
+            if not acted and not skipped:
+                break
+
         self._set_status(execution, "verifying")
-        self._emit("verification", status="verifying", message="Checking tool results")
         reply = reasoner.compose(
             user_message,
             {
@@ -761,9 +892,159 @@ class KryptonAgent:
             tool_trace,
         )
         execution["reply"] = reply
+        self._remember_outcomes(execution, tool_trace)
         self._set_status(execution, "complete")
         execution["steps"].append({"stage": "verify", "status": "complete"})
         return {"reply": reply, "mode": "local", "tool_calls": tool_trace, "execution": execution}
+
+    def _pending_payload(self, name: str, arguments: dict[str, Any], subgoal_id: str | None, call_id: str | None = None) -> dict[str, Any]:
+        payload = {
+            "name": name,
+            "arguments": arguments or {},
+            "subgoal_id": subgoal_id,
+            "fingerprint": action_fingerprint(name, arguments or {}),
+        }
+        if call_id:
+            payload["call_id"] = call_id
+        return payload
+
+    def _approval_matches(self, execution: dict[str, Any], pending: dict[str, Any]) -> bool:
+        name = pending.get("name") or ""
+        arguments = pending.get("arguments") or {}
+        stored = pending.get("fingerprint")
+        live = action_fingerprint(name, arguments)
+        if stored and stored != live:
+            return False
+        sg_id = pending.get("subgoal_id")
+        if sg_id:
+            subgoals = (execution.get("operator") or {}).get("subgoals") or []
+            match = next((item for item in subgoals if item.get("id") == sg_id), None)
+            if match:
+                if match.get("capability") != name:
+                    return False
+                planned = action_fingerprint(match.get("capability") or "", match.get("arguments") or {})
+                if stored and planned != stored:
+                    return False
+                if planned != live:
+                    return False
+        return True
+
+    def _revalidate_subgoal(self, subgoal: dict[str, Any]) -> None:
+        name = subgoal.get("capability") or ""
+        if name and name not in registered_capabilities(self.ctx.tools):
+            subgoal["status"] = "blocked"
+            subgoal["rationale"] = f"capability `{name}` is not registered"
+            return
+        subgoal["requires_approval"] = server_requires_approval(name, self.ctx.tools)
+        subgoal["risk"] = classify_tool(name) if name else "READ_ONLY"
+
+    def _dependency_state(self, subgoal: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> str:
+        for dep in subgoal.get("depends_on") or []:
+            other = by_id.get(dep)
+            if not other:
+                return "skip"
+            status = other.get("status")
+            if status in {"failed", "blocked", "skipped"}:
+                return "skip"
+            if status != "done":
+                return "wait"
+        return "ready"
+
+    def _mark_subgoal(self, execution: dict[str, Any], subgoal_id: str | None, status: str) -> None:
+        if not subgoal_id:
+            return
+        for item in (execution.get("operator") or {}).get("subgoals") or []:
+            if item.get("id") == subgoal_id:
+                item["status"] = status
+                return
+
+    def _skip_dependents(self, execution: dict[str, Any], failed_id: str | None) -> None:
+        if not failed_id:
+            return
+        subgoals = (execution.get("operator") or {}).get("subgoals") or []
+        changed = True
+        while changed:
+            changed = False
+            by_id = {item["id"]: item for item in subgoals}
+            for item in subgoals:
+                if item.get("status") != "pending":
+                    continue
+                if self._dependency_state(item, by_id) == "skip":
+                    item["status"] = "skipped"
+                    changed = True
+
+    def _observe_and_verify(self, execution: dict[str, Any], subgoal_id: str | None, executed: dict[str, Any]) -> dict[str, Any]:
+        self._set_status(execution, "executing", operator_state="OBSERVING")
+        self._emit(
+            "observation",
+            tool=executed.get("name"),
+            ok=executed.get("ok"),
+            summary=summarize_tool(executed.get("name") or "", executed.get("result"), bool(executed.get("ok"))),
+            subgoal_id=subgoal_id,
+        )
+        subgoals = (execution.get("operator") or {}).get("subgoals") or []
+        subgoal = next((item for item in subgoals if item.get("id") == subgoal_id), None)
+        if subgoal is None:
+            subgoal = {
+                "id": subgoal_id,
+                "capability": executed.get("name"),
+                "arguments": executed.get("arguments") or {},
+                "expected_result": "observable tool output",
+            }
+        self._set_status(execution, "verifying")
+        record = verify_subgoal(subgoal, executed, workspace=self.ctx.workspace, memory=self.ctx.memory)
+        if subgoal_id:
+            subgoal["status"] = "done" if record["passed"] and executed.get("ok") else "failed"
+            if executed.get("ok") is False:
+                subgoal["status"] = "failed"
+            elif not record["passed"]:
+                subgoal["status"] = "failed"
+        operator = execution.setdefault("operator", {})
+        verification = operator.setdefault("verification", {"items": [], "last": None})
+        verification.setdefault("items", []).append(record)
+        verification["last"] = record
+        self._emit(
+            "verification",
+            status="verified" if record["passed"] else "failed",
+            expected=record["expected"],
+            observed=record["observed"],
+            passed=record["passed"],
+            subgoal_id=record.get("subgoal_id"),
+            capability=record.get("capability"),
+        )
+        return record
+
+    def _attach_tool_subgoal(self, execution: dict[str, Any], name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        operator = execution.setdefault("operator", {})
+        subgoals = operator.setdefault("subgoals", [])
+        for item in subgoals:
+            if item.get("capability") == name and item.get("arguments") == (arguments or {}) and item.get("status") in {"pending", "waiting_approval", "running"}:
+                return item
+        added = make_subgoal(
+            subgoal_id=f"sg_{len(subgoals) + 1}",
+            capability=name,
+            arguments=arguments or {},
+            intent=execution.get("intent") or "llm-reason",
+            tools=self.ctx.tools,
+        )
+        subgoals.append(added)
+        operator["subgoals"] = subgoals
+        return added
+
+    def _remember_fact(self, key: str, value: str) -> None:
+        try:
+            self.ctx.memory.remember(str(key)[:80], str(value)[:200], "runs")
+        except Exception:
+            pass
+
+    def _remember_outcomes(self, execution: dict[str, Any], tool_trace: list[dict[str, Any]]) -> None:
+        intent = str(execution.get("intent") or "task").replace(" ", "_")[:40]
+        failed = [item for item in tool_trace if item.get("name") and item.get("ok") is False]
+        if failed:
+            last = failed[-1]
+            self._remember_fact(f"last_failure_{last.get('name')}", json.dumps(last.get("result") or {})[:200])
+        elif tool_trace:
+            self._remember_fact(f"last_success_{intent}", (execution.get("reply") or "ok")[:200])
 
 
 class LocalReasoner:

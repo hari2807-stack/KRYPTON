@@ -1,12 +1,3 @@
-const SUGGESTIONS = [
-  "calculate 24 / 6",
-  "remember that project is KRYPTON",
-  "what is my project",
-  "plan a launch checklist",
-  "search for FastAPI",
-  "list workspace",
-];
-
 const state = {
   sessionId: localStorage.getItem("krypton.sessionId") || null,
   sending: false,
@@ -44,6 +35,8 @@ const els = {
   approvalQueue: document.getElementById("approval-queue"),
   memoryLayers: document.getElementById("memory-layers"),
   jobList: document.getElementById("job-list"),
+  verificationPanel: document.getElementById("verification-panel"),
+  contextDigest: document.getElementById("context-digest"),
 };
 
 const TITLES = {
@@ -141,12 +134,10 @@ function renderEmpty() {
   els.log.innerHTML = `
     <div class="empty">
       <h3>KRYPTON console</h3>
-      <p>Local-first agent channel. Tools, memory, and workspace stay on this machine.</p>
-      <div class="suggestions">${SUGGESTIONS.map((item) => `<button type="button" class="suggestion">${item}</button>`).join("")}</div>
+      <p>Local-first operator channel. Tools, memory, and workspace stay on this machine.</p>
+      <div id="chat-suggestions" class="suggestions"></div>
     </div>`;
-  els.log.querySelectorAll(".suggestion").forEach((button) => {
-    button.onclick = () => sendMessage(button.textContent);
-  });
+  loadSuggestionButtons(document.getElementById("chat-suggestions"));
 }
 
 function addMessage(role, content, toolCalls, extraClass) {
@@ -527,10 +518,13 @@ function renderOperatorPanel(patch = {}) {
     tool: "",
     risk_level: "",
     approval: "",
+    subgoals: [],
+    capabilities: [],
   };
   Object.assign(current, patch);
   renderOperatorPanel.current = current;
   const plan = (current.plan || []).map((step) => step.name || step).filter(Boolean).join(" → ");
+  const subgoals = current.subgoals || [];
   els.operatorPanel.classList.remove("muted");
   els.operatorPanel.innerHTML = `
     <div class="operator-state">${escapeHtml(current.operator_state || "IDLE")}</div>
@@ -541,7 +535,9 @@ function renderOperatorPanel(patch = {}) {
       <span>TOOL</span><span>${escapeHtml(current.tool || "—")}</span>
       <span>RISK</span><span>${escapeHtml(current.risk_level || "—")}</span>
       <span>APPROVAL</span><span>${escapeHtml(current.approval || "none")}</span>
-    </div>`;
+      <span>TOOLS</span><span>${escapeHtml((current.capabilities || []).slice(0, 8).join(" · ") || "—")}</span>
+    </div>
+    ${subgoals.length ? `<div class="subgoal-list">${subgoals.map((sg) => `<div class="subgoal-row"><b>${escapeHtml(sg.status || "pending")}</b> ${escapeHtml(sg.title || sg.capability || sg.id || "")} · ${escapeHtml(sg.risk || "")}</div>`).join("")}</div>` : ""}`;
 }
 
 async function loadRunHistory() {
@@ -743,6 +739,7 @@ async function loadHealth() {
   await loadOperatorPresence();
   await loadApprovalQueue();
   await loadJobs();
+  await loadSuggestions();
 }
 
 async function loadOperatorPresence() {
@@ -758,7 +755,12 @@ async function loadOperatorPresence() {
       goal: data.goal,
       risk_level: data.risk_level,
       approval: data.approval_required ? "required" : "none",
+      plan: data.plan || [],
+      subgoals: data.subgoals || [],
+      capabilities: data.capabilities || [],
     });
+    renderVerification(data.verification);
+    renderContextDigest(data.context_digest);
   } catch (_error) {
     els.operatorPresence.textContent = "IDLE";
   }
@@ -809,10 +811,100 @@ async function loadJobs() {
       return;
     }
     els.jobList.classList.remove("muted");
-    els.jobList.innerHTML = jobs.map((job) => `<div class="job-item"><b>${escapeHtml(job.kind)}</b> ${escapeHtml(job.status)} · ${escapeHtml(job.title)}</div>`).join("");
+    els.jobList.innerHTML = jobs.map((job) => `<div class="job-item"><b>${escapeHtml(job.kind)}</b> ${escapeHtml(job.status)} · ${escapeHtml(job.title)}${job.status === "cancelled" ? "" : ` <button class="tiny" data-start="${escapeHtml(job.id)}" type="button">Start</button>`}</div>`).join("");
+    els.jobList.querySelectorAll("[data-start]").forEach((btn) => {
+      btn.onclick = async () => {
+        await api(`/api/jobs/${btn.dataset.start}/start`, { method: "POST", body: JSON.stringify({ session_id: state.sessionId }) });
+        await loadJobs();
+        await loadOperatorPresence();
+        await loadRunHistory();
+        if (state.view === "command") renderCommand();
+      };
+    });
   } catch (error) {
     els.jobList.textContent = error.message;
   }
+}
+
+function renderVerification(verification) {
+  if (!els.verificationPanel) return;
+  const last = verification && (verification.last || (verification.items || [])[(verification.items || []).length - 1]);
+  if (!last) {
+    els.verificationPanel.classList.add("muted");
+    els.verificationPanel.textContent = "No verification yet.";
+    return;
+  }
+  els.verificationPanel.classList.remove("muted");
+  els.verificationPanel.innerHTML = `<div class="kv"><span>EXPECTED</span><span>${escapeHtml(last.expected || "—")}</span><span>OBSERVED</span><span>${escapeHtml(last.observed || "—")}</span><span>PASSED</span><span>${last.passed ? "yes" : "no"}</span></div>`;
+}
+
+function renderContextDigest(digest) {
+  if (!els.contextDigest) return;
+  if (!digest) {
+    els.contextDigest.classList.add("muted");
+    els.contextDigest.textContent = "No context digest.";
+    return;
+  }
+  els.contextDigest.classList.remove("muted");
+  const caps = (digest.capabilities || []).slice(0, 8).join(" · ");
+  els.contextDigest.innerHTML = `<div class="kv">
+    <span>SESSION</span><span>${escapeHtml(String(digest.session_messages ?? 0))}</span>
+    <span>FACTS</span><span>${escapeHtml(String(digest.memories ?? 0))}</span>
+    <span>RUNS</span><span>${escapeHtml(String(digest.recent_executions ?? 0))}</span>
+    <span>FAILED</span><span>${escapeHtml(String(digest.failed_runs ?? 0))}</span>
+    <span>APPROVALS</span><span>${escapeHtml(String(digest.pending_approvals ?? 0))}</span>
+    <span>JOBS</span><span>${escapeHtml(String(digest.jobs ?? 0))}</span>
+    <span>FILES</span><span>${escapeHtml(String(digest.workspace_files ?? 0))}</span>
+    <span>CAPABILITIES</span><span>${escapeHtml(caps || "—")}</span>
+  </div>`;
+}
+
+async function loadSuggestions() {
+  try {
+    return await api("/api/suggestions");
+  } catch (_error) {
+    return { items: [] };
+  }
+}
+
+function bindSuggestionButtons(root, items) {
+  if (!root) return;
+  root.querySelectorAll("[data-kind]").forEach((btn) => {
+    btn.onclick = async () => {
+      const kind = btn.dataset.kind;
+      if (kind === "start_job" && btn.dataset.job) {
+        await api(`/api/jobs/${btn.dataset.job}/start`, { method: "POST", body: JSON.stringify({ session_id: state.sessionId }) });
+        await loadJobs();
+        await loadOperatorPresence();
+        if (state.view === "command") renderCommand();
+        return;
+      }
+      if (kind === "resume_approval" && btn.dataset.exec) {
+        document.querySelector(".os").classList.add("show-inspector");
+        await loadApprovalQueue();
+        return;
+      }
+      if (kind === "retry_failed" && btn.dataset.exec) {
+        await api(`/api/executions/${btn.dataset.exec}/retry`, { method: "POST", body: "{}" });
+        await loadOperatorPresence();
+        await loadRunHistory();
+        return;
+      }
+      if (btn.dataset.href === "#workspace") setView("workspace");
+    };
+  });
+}
+
+async function loadSuggestionButtons(root) {
+  if (!root) return;
+  const data = await loadSuggestions();
+  const items = data.items || [];
+  if (!items.length) {
+    root.innerHTML = '<p class="muted">No backend suggestions.</p>';
+    return;
+  }
+  root.innerHTML = items.map((item) => `<button type="button" class="suggestion" data-kind="${escapeHtml(item.kind)}" data-job="${escapeHtml(item.job_id || "")}" data-exec="${escapeHtml(item.execution_id || "")}" data-href="${escapeHtml(item.href || "")}">${escapeHtml(item.title)} · ${escapeHtml((item.detail || "").slice(0, 80))}</button>`).join("");
+  bindSuggestionButtons(root, items);
 }
 
 async function loadMemoryLayers() {
@@ -1042,22 +1134,42 @@ async function loadActivity() {
 
 async function renderCommand() {
   const root = document.getElementById("view-command");
-  const status = await api("/api/status");
+  const [status, operator, suggestions] = await Promise.all([
+    api("/api/status"),
+    api("/api/operator"),
+    loadSuggestions(),
+  ]);
   const c = status.counts;
   const session = status.current_session;
   const task = status.active_task;
   const activity = status.recent_activity || [];
+  const jobs = status.jobs || [];
+  const subgoals = operator.subgoals || [];
+  const digest = operator.context_digest || {};
+  const verification = operator.verification && (operator.verification.last || (operator.verification.items || [])[0]);
   root.innerHTML = `
     <div class="panel-head">
       <h2>Command center</h2>
       <span class="muted">${escapeHtml(status.mode)} · ${escapeHtml(status.model)}</span>
     </div>
-    <p class="lede">Personal AI operating system. Local memory, sandboxed tools, and a live workspace on this machine.</p>
+    <p class="lede">Operator OS. Backend state only — plan, risk, tools, jobs, and approvals on this machine.</p>
+    <section class="operator-hud" id="operator-hud">
+      <div class="kv">
+        <span>STATE</span><span>${escapeHtml(operator.operator_state || "IDLE")}</span>
+        <span>INTENT</span><span>${escapeHtml(operator.intent || "—")}</span>
+        <span>PLAN</span><span>${escapeHtml((operator.plan || []).map((step) => step.name || step).filter(Boolean).join(" → ") || "—")}</span>
+        <span>RISK</span><span>${escapeHtml(operator.risk_level || "—")}</span>
+        <span>TOOLS</span><span>${escapeHtml((operator.capabilities || status.tools || []).slice(0, 8).join(" · ") || "—")}</span>
+        <span>CONTEXT</span><span>session ${escapeHtml(String(digest.session_messages ?? 0))} · files ${escapeHtml(String(digest.workspace_files ?? c.files))} · jobs ${escapeHtml(String(digest.jobs ?? jobs.length))} · wait ${escapeHtml(String((status.pending_approvals || []).length))}</span>
+        <span>VERIFY</span><span>${verification ? `${escapeHtml(verification.passed ? "passed" : "failed")} · ${escapeHtml((verification.observed || "").slice(0, 80))}` : "—"}</span>
+      </div>
+      <div class="subgoal-list">${subgoals.map((sg) => `<div class="subgoal-row"><b>${escapeHtml(sg.status || "")}</b> ${escapeHtml(sg.capability || sg.title || "")} ${escapeHtml(sg.risk || "")} ${(sg.depends_on || []).length ? "← " + escapeHtml((sg.depends_on || []).join(",")) : ""}</div>`).join("") || '<p class="muted">No subgoals on the current run.</p>'}</div>
+    </section>
     <div class="module-grid">
       <article class="card" data-go="chat">
         <h3>Operator</h3>
-        <div class="stat">${escapeHtml((status.operator && status.operator.operator_state) || "IDLE")}</div>
-        <p class="muted">${escapeHtml((status.operator && status.operator.goal) || "No live run")} · ${(status.pending_approvals || []).length} waiting</p>
+        <div class="stat">${escapeHtml(operator.operator_state || "IDLE")}</div>
+        <p class="muted">${escapeHtml(operator.goal || "No live run")} · ${(status.pending_approvals || []).length} waiting</p>
       </article>
       <article class="card" data-go="chat">
         <h3>AI status</h3>
@@ -1095,24 +1207,35 @@ async function renderCommand() {
         <button class="tiny" data-go="chat" type="button">Open console</button>
       </section>
       <section>
-        <h2>Recent activity</h2>
-        <div class="live-list">${activity.slice(0, 7).map((item) => `<div class="activity-item"><b>${escapeHtml(item.kind)}</b> ${escapeHtml(item.title)} ${item.ok === false ? "· fail" : ""}</div>`).join("") || '<p class="muted">Idle. Dispatch a command to start a trail.</p>'}</div>
+        <h2>Jobs</h2>
+        <div class="live-list">${jobs.slice(0, 6).map((job) => `<div class="activity-item"><b>${escapeHtml(job.kind)}</b> ${escapeHtml(job.status)} · ${escapeHtml(job.title)} ${job.status === "cancelled" ? "" : `<button class="tiny" data-start="${escapeHtml(job.id)}" type="button">Start</button>`}</div>`).join("") || '<p class="muted">No recorded jobs.</p>'}</div>
       </section>
       <section>
-        <h2>Quick actions</h2>
-        <div class="suggestions">
+        <h2>Suggestions</h2>
+        <div id="command-suggestions" class="suggestions"></div>
+        <div class="suggestions" style="margin-top:8px">
           <button class="suggestion" data-go="chat" type="button">Open console</button>
           <button class="suggestion" data-go="workspace" type="button">Workspace</button>
-          <button class="suggestion" data-go="code" type="button">Code</button>
-          <button class="suggestion" data-go="signal" type="button">Signal</button>
-          <button class="suggestion" data-go="pulse" type="button">Pulse</button>
-          <button class="suggestion" data-chat="calculate 24 / 6" type="button">Run a calculation</button>
-          <button class="suggestion" data-chat="list workspace" type="button">List files</button>
         </div>
       </section>
     </div>`;
   root.querySelectorAll("[data-go]").forEach((el) => { el.onclick = () => setView(el.dataset.go); });
-  root.querySelectorAll("[data-chat]").forEach((el) => { el.onclick = () => sendMessage(el.dataset.chat); });
+  root.querySelectorAll("[data-start]").forEach((btn) => {
+    btn.onclick = async () => {
+      await api(`/api/jobs/${btn.dataset.start}/start`, { method: "POST", body: JSON.stringify({ session_id: state.sessionId }) });
+      await renderCommand();
+      await loadJobs();
+      await loadOperatorPresence();
+    };
+  });
+  const suggestionBox = document.getElementById("command-suggestions");
+  if (suggestionBox) {
+    const items = suggestions.items || [];
+    suggestionBox.innerHTML = items.length
+      ? items.map((item) => `<button type="button" class="suggestion" data-kind="${escapeHtml(item.kind)}" data-job="${escapeHtml(item.job_id || "")}" data-exec="${escapeHtml(item.execution_id || "")}" data-href="${escapeHtml(item.href || "")}">${escapeHtml(item.title)}</button>`).join("")
+      : '<p class="muted">No backend suggestions.</p>';
+    bindSuggestionButtons(suggestionBox, items);
+  }
   try {
     const runs = (await api("/api/executions?limit=6")).executions || [];
     const box = document.getElementById("command-runs");

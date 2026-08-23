@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 from .events import SECRET_KEYS, redact
+from .operator import classify_tool, server_requires_approval
 
 MAX_MESSAGES = 6
 MAX_MESSAGE_CHARS = 240
@@ -11,6 +12,9 @@ MAX_MEMORIES = 5
 MAX_EXECUTIONS = 5
 MAX_WORKSPACE_FILES = 16
 MAX_CONTEXT_CHARS = 4000
+MAX_JOBS = 8
+MAX_APPROVALS = 8
+MAX_FAILED_RUNS = 5
 
 
 def _clip(text: str, limit: int) -> str:
@@ -124,15 +128,70 @@ def build_operator_context(
         workspace_items.append({"path": item.get("path"), "size": item.get("size") or 0})
 
     tools = [spec.name for spec in ctx.tools.list()]
+    capabilities = [
+        {
+            "name": spec.name,
+            "risk": classify_tool(spec.name),
+            "requires_approval": bool(getattr(spec, "requires_approval", False) or server_requires_approval(spec.name, ctx.tools)),
+        }
+        for spec in ctx.tools.list()
+    ]
     continuation = _continuation_target(user_message, recent_executions)
+
+    failed_runs = []
+    for item in recent_executions:
+        if item.get("failed_tool") or item.get("status") in {"error", "failed"}:
+            failed_runs.append(
+                {
+                    "id": item.get("id"),
+                    "status": item.get("status"),
+                    "intent": item.get("intent"),
+                    "failed_tool": item.get("failed_tool"),
+                }
+            )
+            if len(failed_runs) >= MAX_FAILED_RUNS:
+                break
+
+    pending_approvals = []
+    try:
+        for item in ctx.memory.list_pending_approvals(limit=MAX_APPROVALS):
+            pending_approvals.append(
+                {
+                    "id": item.get("id"),
+                    "tool": item.get("tool"),
+                    "path": (item.get("pending") or {}).get("path"),
+                    "run_seq": item.get("run_seq"),
+                }
+            )
+    except Exception:
+        pending_approvals = []
+
+    jobs = []
+    try:
+        for item in ctx.memory.list_jobs(limit=MAX_JOBS):
+            jobs.append(
+                {
+                    "id": item.get("id"),
+                    "kind": item.get("kind"),
+                    "title": _clip(str(item.get("title") or ""), 80),
+                    "status": item.get("status"),
+                }
+            )
+    except Exception:
+        jobs = []
 
     context = {
         "request": _clip(user_message, 500),
         "session": session_messages,
         "memories": memories,
         "recent_executions": recent_executions,
+        "failed_runs": failed_runs,
+        "pending_approvals": pending_approvals,
+        "jobs": jobs,
         "workspace": {"file_count": len(files), "files": workspace_items},
         "tools": tools,
+        "capabilities": [item["name"] for item in capabilities],
+        "capability_details": capabilities,
         "run_state": run_state,
         "operator_state": operator_state,
         "continuation": continuation,
@@ -153,7 +212,7 @@ def compact_context_for_llm(context: dict[str, Any]) -> str:
     lines = [
         "Operator context (bounded, not a full dump):",
         f"Request: {context.get('request')}",
-        f"Tools: {', '.join(context.get('tools') or [])}",
+        f"Capabilities: {', '.join(context.get('capabilities') or context.get('tools') or [])}",
         f"Workspace files ({(context.get('workspace') or {}).get('file_count') or 0}): "
         + ", ".join(item.get("path") or "" for item in ((context.get("workspace") or {}).get("files") or [])[:8]),
     ]
@@ -169,6 +228,12 @@ def compact_context_for_llm(context: dict[str, Any]) -> str:
                 for item in recent[:4]
             )
         )
+    if context.get("failed_runs"):
+        lines.append("Failed runs: " + ", ".join(str(item.get("id")) for item in (context.get("failed_runs") or [])[:3]))
+    if context.get("pending_approvals"):
+        lines.append(f"Pending approvals: {len(context.get('pending_approvals') or [])}")
+    if context.get("jobs"):
+        lines.append("Jobs: " + "; ".join(f"{item.get('kind')}:{item.get('status')}" for item in (context.get("jobs") or [])[:4]))
     if context.get("continuation"):
         cont = context["continuation"]
         lines.append(
@@ -185,6 +250,10 @@ def context_event_payload(context: dict[str, Any]) -> dict[str, Any]:
         "recent_executions": len(context.get("recent_executions") or []),
         "workspace_files": (context.get("workspace") or {}).get("file_count") or 0,
         "tools": len(context.get("tools") or []),
+        "capabilities": len(context.get("capabilities") or []),
+        "failed_runs": len(context.get("failed_runs") or []),
+        "pending_approvals": len(context.get("pending_approvals") or []),
+        "jobs": len(context.get("jobs") or []),
         "run_state": context.get("run_state"),
         "continuation": bool(context.get("continuation")),
         "bounded": True,
