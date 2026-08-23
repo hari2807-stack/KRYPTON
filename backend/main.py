@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,21 @@ class PolicyUpdateRequest(BaseModel):
     approval_mode: str | None = None
     permissions: dict[str, Any] | None = None
     budget: dict[str, Any] | None = None
+
+
+class CheckpointExportRequest(BaseModel):
+    include_workspace: bool = True
+    include_memory: bool = True
+    include_sessions: bool = True
+    include_policy: bool = True
+
+
+class CheckpointImportRequest(BaseModel):
+    checkpoint: dict[str, Any] = Field(...)
+    restore_workspace: bool = True
+    restore_memory: bool = True
+    restore_sessions: bool = True
+    restore_policy: bool = True
 
 
 class ApprovalRequest(BaseModel):
@@ -163,6 +179,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "jobs": True,
             "policy": True,
             "policy_audit": True,
+            "rate_limiting": True,
+            "checkpoints": True,
             "modules": [
                 "command",
                 "chat",
@@ -543,6 +561,93 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not message:
             raise HTTPException(status_code=400, detail="Message is required")
         return sse_response(lambda emit: agent.run(body.session_id, message, on_event=emit, policy=body.policy))
+
+    @app.post("/api/system/checkpoint/export")
+    def export_checkpoint(body: CheckpointExportRequest | None = None) -> dict[str, Any]:
+        body = body or CheckpointExportRequest()
+        checkpoint: dict[str, Any] = {
+            "version": __version__,
+            "exported_at": time.time(),
+        }
+        if body.include_policy:
+            checkpoint["policy"] = getattr(ctx, "policy", DEFAULT_POLICY)
+            checkpoint["policy_audit"] = getattr(ctx, "policy_audit", [])
+        if body.include_memory:
+            checkpoint["facts"] = ctx.memory.search_facts("", limit=1000)
+            checkpoint["tasks"] = ctx.memory.list_tasks()
+        if body.include_sessions:
+            sessions = ctx.memory.list_sessions()
+            sess_list = []
+            for s in sessions:
+                msgs = ctx.memory.get_messages(s["id"], limit=200)
+                sess_list.append({"session": s, "messages": msgs})
+            checkpoint["sessions"] = sess_list
+        if body.include_workspace:
+            files_tree = ctx.workspace.list_tree()
+            file_data = []
+            for f in files_tree:
+                if f["kind"] == "file":
+                    try:
+                        read_res = ctx.workspace.read_file(f["path"])
+                        file_data.append({"path": f["path"], "content": read_res.get("content", "")})
+                    except Exception:
+                        pass
+                elif f["kind"] == "dir":
+                    file_data.append({"path": f["path"], "kind": "dir"})
+            checkpoint["workspace"] = file_data
+        ctx.memory.log_activity("checkpoint", "Exported system checkpoint", ok=True)
+        return {"checkpoint": checkpoint}
+
+    @app.post("/api/system/checkpoint/import")
+    def import_checkpoint(body: CheckpointImportRequest) -> dict[str, Any]:
+        cp = body.checkpoint or {}
+        if not isinstance(cp, dict):
+            raise HTTPException(status_code=400, detail="Invalid checkpoint format")
+        restored: dict[str, Any] = {}
+        if body.restore_policy and "policy" in cp and isinstance(cp["policy"], dict):
+            ctx.policy = merge_policy(DEFAULT_POLICY, cp["policy"])
+            if "policy_audit" in cp and isinstance(cp["policy_audit"], list):
+                ctx.policy_audit = list(cp["policy_audit"][-200:])
+            restored["policy"] = True
+        if body.restore_memory and "facts" in cp and isinstance(cp["facts"], list):
+            for fact in cp["facts"]:
+                if isinstance(fact, dict) and fact.get("key") and fact.get("value"):
+                    ctx.memory.remember(fact["key"], fact["value"], fact.get("category", "general"))
+            restored["facts"] = len(cp["facts"])
+        if body.restore_memory and "tasks" in cp and isinstance(cp["tasks"], list):
+            for task in cp["tasks"]:
+                if isinstance(task, dict) and task.get("title"):
+                    ctx.memory.add_task(task["title"], task.get("notes", ""), task.get("status", "open"), task.get("priority", "normal"))
+            restored["tasks"] = len(cp["tasks"])
+        if body.restore_sessions and "sessions" in cp and isinstance(cp["sessions"], list):
+            sess_count = 0
+            for item in cp["sessions"]:
+                if isinstance(item, dict) and "session" in item:
+                    s_info = item["session"]
+                    s = ctx.memory.get_or_create_session(s_info.get("id"))
+                    for msg in item.get("messages") or []:
+                        if isinstance(msg, dict) and msg.get("role") and msg.get("content"):
+                            ctx.memory.add_message(s["id"], msg["role"], msg["content"], msg.get("meta"))
+                    sess_count += 1
+            restored["sessions"] = sess_count
+        if body.restore_workspace and "workspace" in cp and isinstance(cp["workspace"], list):
+            ws_count = 0
+            for file_entry in cp["workspace"]:
+                if isinstance(file_entry, dict) and file_entry.get("path"):
+                    if file_entry.get("kind") == "dir":
+                        try:
+                            ctx.workspace.mkdir(file_entry["path"])
+                        except Exception:
+                            pass
+                    elif "content" in file_entry:
+                        try:
+                            ctx.workspace.write_file(file_entry["path"], file_entry["content"])
+                            ws_count += 1
+                        except Exception:
+                            pass
+            restored["workspace_files"] = ws_count
+        ctx.memory.log_activity("checkpoint", "Imported system checkpoint", ok=True)
+        return {"status": "ok", "restored": restored}
 
     @app.get("/api/executions")
     def list_executions(limit: int = Query(default=40, ge=1, le=200)) -> dict[str, Any]:

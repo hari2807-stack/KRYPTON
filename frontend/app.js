@@ -548,11 +548,13 @@ function renderOperatorPanel(patch = {}) {
   const deniedTools = (current.policy && current.policy.permissions && current.policy.permissions.denied_tools) || [];
   const protectedPaths = (current.policy && current.policy.permissions && current.policy.permissions.protected_paths) || [];
   const durationBudget = (current.policy && current.policy.budget && current.policy.budget.max_duration_seconds) || null;
+  const rateBudget = (current.policy && current.policy.budget && current.policy.budget.max_tool_calls_per_minute) || null;
   const policyTags = [
     policyMode,
     deniedTools.length ? `denied:${deniedTools.join(",")}` : "",
     protectedPaths.length ? `protected:${protectedPaths.join(",")}` : "",
     durationBudget ? `timeout:${durationBudget}s` : "",
+    rateBudget ? `rate:${rateBudget}/min` : "",
   ].filter(Boolean).join(" · ");
   els.operatorPanel.classList.remove("muted");
   els.operatorPanel.innerHTML = `
