@@ -123,22 +123,87 @@ def approval_required_for(steps: list[dict[str, Any]], tools: Any | None = None)
 
 DEFAULT_POLICY = {
     "approval_mode": "server_gates",
-    "permissions": {"auto_read_only": False},
-    "budget": {"max_steps": None, "max_writes": None},
+    "permissions": {
+        "auto_read_only": False,
+        "allowed_tools": None,
+        "denied_tools": [],
+        "protected_paths": [],
+    },
+    "budget": {
+        "max_steps": None,
+        "max_writes": None,
+        "max_duration_seconds": None,
+    },
 }
+
+
+def is_tool_allowed(name: str, policy: dict[str, Any] | None) -> tuple[bool, str]:
+    """Check if tool execution is allowed under policy permissions."""
+    if not name:
+        return True, ""
+    policy = policy or DEFAULT_POLICY
+    permissions = (policy.get("permissions") or {}) if isinstance(policy, dict) else {}
+    denied = permissions.get("denied_tools") or []
+    if isinstance(denied, (list, set, tuple)) and name in denied:
+        return False, f"Tool `{name}` is denied by operator policy"
+    allowed = permissions.get("allowed_tools")
+    if allowed is not None and isinstance(allowed, (list, set, tuple)) and name not in allowed:
+        return False, f"Tool `{name}` is not in allowed_tools policy"
+    return True, ""
+
+
+def is_path_protected(path: str | None, policy: dict[str, Any] | None) -> tuple[bool, str]:
+    """Check if file modification path is protected under policy permissions."""
+    if not path:
+        return False, ""
+    policy = policy or DEFAULT_POLICY
+    permissions = (policy.get("permissions") or {}) if isinstance(policy, dict) else {}
+    protected = permissions.get("protected_paths") or []
+    if not isinstance(protected, (list, set, tuple)):
+        return False, ""
+    norm_path = str(path).strip().lstrip("./").lstrip("/")
+    for pattern in protected:
+        pattern_str = str(pattern).strip().lstrip("./").lstrip("/")
+        if not pattern_str:
+            continue
+        if pattern_str.endswith("/"):
+            if norm_path == pattern_str.rstrip("/") or norm_path.startswith(pattern_str):
+                return True, f"Path `{path}` is protected by operator policy ({pattern})"
+        else:
+            if norm_path == pattern_str or norm_path.startswith(pattern_str + "/"):
+                return True, f"Path `{path}` is protected by operator policy ({pattern})"
+    return False, ""
 
 
 def merge_policy(base: dict[str, Any] | None, patch: dict[str, Any] | None) -> dict[str, Any]:
     merged: dict[str, Any] = {
         "approval_mode": "server_gates",
-        "permissions": {"auto_read_only": False},
-        "budget": {"max_steps": None, "max_writes": None},
+        "permissions": {
+            "auto_read_only": False,
+            "allowed_tools": None,
+            "denied_tools": [],
+            "protected_paths": [],
+        },
+        "budget": {
+            "max_steps": None,
+            "max_writes": None,
+            "max_duration_seconds": None,
+        },
     }
     if base:
         if "approval_mode" in base and base["approval_mode"]:
             merged["approval_mode"] = str(base["approval_mode"])
         if "permissions" in base and isinstance(base["permissions"], dict):
             merged["permissions"].update(base["permissions"])
+            if "allowed_tools" in base["permissions"]:
+                val = base["permissions"]["allowed_tools"]
+                merged["permissions"]["allowed_tools"] = list(val) if val is not None else None
+            if "denied_tools" in base["permissions"]:
+                val = base["permissions"]["denied_tools"]
+                merged["permissions"]["denied_tools"] = list(val) if val is not None else []
+            if "protected_paths" in base["permissions"]:
+                val = base["permissions"]["protected_paths"]
+                merged["permissions"]["protected_paths"] = list(val) if val is not None else []
         if "budget" in base and isinstance(base["budget"], dict):
             merged["budget"].update(base["budget"])
     if patch:
@@ -146,8 +211,29 @@ def merge_policy(base: dict[str, Any] | None, patch: dict[str, Any] | None) -> d
             merged["approval_mode"] = str(patch["approval_mode"])
         if "permissions" in patch and isinstance(patch["permissions"], dict):
             merged["permissions"].update(patch["permissions"])
+            if "allowed_tools" in patch["permissions"]:
+                val = patch["permissions"]["allowed_tools"]
+                base_allowed = base.get("permissions", {}).get("allowed_tools") if base else None
+                if val is not None and base_allowed is not None:
+                    merged["permissions"]["allowed_tools"] = [tool for tool in val if tool in base_allowed]
+                elif val is not None:
+                    merged["permissions"]["allowed_tools"] = list(val)
+                else:
+                    merged["permissions"]["allowed_tools"] = base_allowed
+            if "denied_tools" in patch["permissions"]:
+                val = patch["permissions"]["denied_tools"]
+                base_denied = base.get("permissions", {}).get("denied_tools", []) if base else []
+                merged["permissions"]["denied_tools"] = list(dict.fromkeys(list(base_denied) + list(val or [])))
+            if "protected_paths" in patch["permissions"]:
+                val = patch["permissions"]["protected_paths"]
+                base_protected = base.get("permissions", {}).get("protected_paths", []) if base else []
+                merged["permissions"]["protected_paths"] = list(dict.fromkeys(list(base_protected) + list(val or [])))
         if "budget" in patch and isinstance(patch["budget"], dict):
-            merged["budget"].update(patch["budget"])
+            for k, v in patch["budget"].items():
+                if v is not None:
+                    merged["budget"][k] = v
+                elif k not in merged["budget"] or merged["budget"][k] is None:
+                    merged["budget"][k] = None
     return merged
 
 
@@ -180,8 +266,9 @@ def build_task_model(
 ) -> dict[str, Any]:
     from .decompose import subgoals_from_steps
 
+    stored_policy = merge_policy(DEFAULT_POLICY, policy)
     if subgoals is None:
-        subgoals = subgoals_from_steps(steps, tools, intent=intent)
+        subgoals = subgoals_from_steps(steps, tools, intent=intent, policy=stored_policy)
     required = []
     seen = set()
     for item in subgoals or []:
@@ -218,7 +305,6 @@ def build_task_model(
         capabilities = [spec.name for spec in tools.list()]
     elif context:
         capabilities = list(context.get("capabilities") or context.get("tools") or [])
-    stored_policy = merge_policy(DEFAULT_POLICY, policy)
     return {
         "intent": intent,
         "goal": goal,

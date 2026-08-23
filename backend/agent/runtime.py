@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import time
+from typing import Any
+
 from ..config import Settings, load_settings
 from ..workspace import SettingsFile, Workspace
 from .memory import MemoryStore
@@ -17,10 +20,31 @@ class AgentContext:
         self.workspace = Workspace(self.settings.data_dir / "workspace")
         self.settings_file = SettingsFile(self.settings.data_dir / "settings.json")
         self.policy: dict[str, Any] = merge_policy(DEFAULT_POLICY, {})
+        self.policy_audit: list[dict[str, Any]] = []
         self._apply_saved_settings()
         self.tools = ToolRegistry()
         default_tools(self.tools, self)
         self.runs = RunRegistry()
+
+    def record_policy_audit(
+        self,
+        action: str,
+        details: dict[str, Any] | None = None,
+        execution_id: str | None = None,
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        entry = {
+            "timestamp": time.time(),
+            "action": action,
+            "details": details or {},
+            "execution_id": execution_id,
+            "session_id": session_id,
+            "policy": dict(self.policy),
+        }
+        self.policy_audit.append(entry)
+        if len(self.policy_audit) > 200:
+            self.policy_audit = self.policy_audit[-200:]
+        return entry
 
     def _apply_saved_settings(self) -> None:
         saved = self.settings_file.load()
