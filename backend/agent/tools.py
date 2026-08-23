@@ -12,6 +12,8 @@ from urllib.parse import unquote
 
 import httpx
 
+from ..news import fetch_research
+
 if TYPE_CHECKING:
     from .runtime import AgentContext
 
@@ -197,6 +199,61 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             )
         return {"status": "ok", "query": query, "results": results}
 
+    def get_news(query: str = "artificial intelligence", limit: int = 5) -> dict[str, Any]:
+        data = fetch_research(query, timeout=ctx.settings.request_timeout_seconds)
+        items = data.get("items") or []
+        limit = max(1, min(int(limit or 5), 10))
+        return {
+            "query": query,
+            "status": data.get("status", "ok"),
+            "items": items[:limit],
+            "count": len(items[:limit]),
+            "errors": data.get("errors", []),
+        }
+
+    def display_3d_object(name: str, category: str = "model", scale: float = 1.0, color: str = "#5fe0a5") -> dict[str, Any]:
+        clean_name = (name or "object").strip().lower()
+        return {
+            "status": "displayed",
+            "name": clean_name,
+            "category": category or "model",
+            "scale": scale,
+            "color": color,
+            "rendered_in": "3D Workspace / Signal",
+        }
+
+    registry.register(
+        ToolSpec(
+            name="get_news",
+            description="Fetch latest news headlines, sources, dates, and summaries for a topic or query.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "News topic or search term"},
+                    "limit": {"type": "integer", "description": "Maximum number of news items (1-10)"},
+                },
+                "required": ["query"],
+            },
+            handler=get_news,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="display_3d_object",
+            description="Request or display a 3D object/model or procedural shape in the 3D workspace.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Name or type of 3D object (e.g. train, robot, cube, sphere, car, tree, building)"},
+                    "category": {"type": "string", "description": "Category or kind of model"},
+                    "scale": {"type": "number", "description": "Scale of the object"},
+                    "color": {"type": "string", "description": "Hex color code"},
+                },
+                "required": ["name"],
+            },
+            handler=display_3d_object,
+        )
+    )
     registry.register(
         ToolSpec(
             name="calculate",

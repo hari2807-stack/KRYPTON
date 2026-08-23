@@ -177,5 +177,5 @@ def test_streaming_still_works_and_persists(tmp_path: Path) -> None:
 def test_health_version_phase7(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "14.0.0"
+    assert health["version"] == "17.0.0"
     assert health["streaming"] == "sse"

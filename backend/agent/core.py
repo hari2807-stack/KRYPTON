@@ -1640,6 +1640,72 @@ class LocalReasoner:
         if read_match:
             steps.append({"name": "read_file", "arguments": {"path": read_match.group(1).strip()}})
 
+        # Phase 17: 3D model & workspace integration
+        model_3d_match = re.search(r"(?:show|display|render|spawn|create|view|load|place)(?:\s+me)?\s+(?:a\s+|an\s+)?(?:3d\s+)?(train|car|cube|sphere|pyramid|cylinder|torus|robot|building|tree|airplane|boat|model|mesh|object)\b", lower)
+        if "3d" in lower or model_3d_match:
+            obj_name = ""
+            if model_3d_match:
+                obj_name = model_3d_match.group(1).strip()
+            elif "3d" in lower:
+                # extract noun after 3d
+                after_3d = re.search(r"3d\s+([a-zA-Z0-9_\-]+)", lower)
+                if after_3d:
+                    obj_name = after_3d.group(1).strip()
+            if obj_name and obj_name not in {"workspace", "signal", "space", "model", "view"}:
+                steps.append({"name": "display_3d_object", "arguments": {"name": obj_name}})
+            elif "show 3d" in lower or "display 3d" in lower or "render 3d" in lower or (model_3d_match and obj_name):
+                steps.append({"name": "display_3d_object", "arguments": {"name": obj_name or "model"}})
+
+        # Phase 17: News Reader
+        if has_word("news", "headlines") or "latest news" in lower or "news summary" in lower:
+            news_topic = re.sub(
+                r"^(please\s+)?(get|read|show|tell me|fetch|what is the|what's the|find)?\s*(latest|recent)?\s*(news|headlines)\s*(about|on|for)?\s*",
+                "",
+                text,
+                flags=re.I,
+            ).strip(" ?.")
+            steps.append({"name": "get_news", "arguments": {"query": news_topic or "artificial intelligence"}})
+
+        # Phase 17: Coding Agent commands
+        # "create a python file", "create a file", "make a python file"
+        create_file_match = re.search(
+            r"(?:create|make|generate|build|write)(?:\s+a|\s+an)?\s+(?:python|javascript|markdown|text|html|css|json)?\s*file(?:\s+called|\s+named|\s+at)?\s*(\S+\.\w{1,8})?(?:\s+(?:with|containing)\s+(.+))?",
+            text,
+            flags=re.I | re.S,
+        )
+        if not write_match and (lower.startswith("create a python file") or lower.startswith("create python file") or lower.startswith("create a file") or (has_word("create", "make") and "file" in lower and not model_3d_match)):
+            filename = "main.py"
+            file_content = 'def main():\n    print("Hello from KRYPTON")\n\nif __name__ == "__main__":\n    main()\n'
+            if create_file_match and create_file_match.group(1):
+                filename = create_file_match.group(1).strip()
+            elif "python" in lower:
+                filename = "script.py" if "script" in lower else "app.py" if "app" in lower else "main.py"
+            if create_file_match and create_file_match.group(2):
+                file_content = create_file_match.group(2).strip()
+            steps.append({"name": "write_file", "arguments": {"path": filename, "content": file_content}})
+
+        # "modify this file", "modify file", "update file", "edit file"
+        modify_match = re.search(
+            r"(?:modify|update|edit|change)\s+(?:this\s+file|file)\s*(\S+\.\w{1,8})?(?:\s+(?:with|to|as)\s+(.+))?",
+            text,
+            flags=re.I | re.S,
+        )
+        if modify_match and not write_match:
+            filepath = modify_match.group(1).strip() if modify_match.group(1) else "main.py"
+            new_content = modify_match.group(2).strip() if modify_match.group(2) else '# Updated by KRYPTON coding agent\ndef hello():\n    return "KRYPTON updated"\n'
+            steps.append({"name": "write_file", "arguments": {"path": filepath, "content": new_content}})
+
+        # "fix this error", "fix error", "fix the bug"
+        if "fix this error" in lower or "fix error" in lower or "fix the bug" in lower or "fix bug" in lower:
+            # First list or read the current workspace file to diagnose
+            steps.append({"name": "list_workspace", "arguments": {}})
+            steps.append({"name": "read_file", "arguments": {"path": "main.py"}})
+
+        # "explain this code", "explain code", "explain the code"
+        if "explain this code" in lower or "explain code" in lower or "explain the code" in lower:
+            # Read the workspace code file to provide explanation
+            steps.append({"name": "read_file", "arguments": {"path": "main.py"}})
+
         if has_word("search") or "look up" in lower or "find online" in lower or "web search" in lower:
             query = re.sub(
                 r"^(please\s+)?(search|look up|find online|web search)\s+(for\s+)?",
@@ -1786,6 +1852,18 @@ class LocalReasoner:
                     result_lines.append("- Web results:")
                     for item in result["results"][:5]:
                         result_lines.append(f"  • {item['title']} — {item['url']}")
+            elif name == "get_news":
+                items = result.get("items") or []
+                if not items:
+                    result_lines.append(f"- No news articles found for `{result.get('query')}`.")
+                else:
+                    result_lines.append(f"- News for {result.get('query')}:")
+                    for item in items[:5]:
+                        pub = (item.get("published_at") or "").replace("T", " ")[:16]
+                        src = item.get("source") or "News"
+                        result_lines.append(f"  • [{src} | {pub}] {item.get('title')} — {item.get('url')}")
+            elif name == "display_3d_object":
+                result_lines.append(f"- Displayed 3D {result.get('name')} in workspace.")
             else:
                 result_lines.append(f"- {name}: {json.dumps(result)}")
 

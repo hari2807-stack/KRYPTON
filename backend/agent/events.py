@@ -52,6 +52,10 @@ def summarize_tool(name: str, result: Any, ok: bool) -> str:
         return f"planned {len(result.get('steps') or [])} steps"
     if name == "list_memory":
         return f"{len(result.get('facts') or [])} facts"
+    if name == "get_news":
+        return f"found {result.get('count', len(result.get('items') or []))} news items"
+    if name == "display_3d_object":
+        return f"displayed {result.get('name')} in 3D workspace"
     return "ok"
 
 

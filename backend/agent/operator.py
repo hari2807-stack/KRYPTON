@@ -43,6 +43,8 @@ READ_ONLY_TOOLS = {
     "web_search",
     "list_workspace",
     "read_file",
+    "get_news",
+    "display_3d_object",
 }
 LOW_RISK_TOOLS = {"remember"}
 MODIFY_TOOLS = {"forget", "write_file"}

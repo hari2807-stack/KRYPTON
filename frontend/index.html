@@ -10,7 +10,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="/assets/styles.css?v=14.0.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=17.0.0" />
   </head>
   <body>
     <div class="os">
@@ -49,6 +49,14 @@
         <header class="topbar">
           <div class="title-block">
             <button id="menu-toggle" class="icon-btn" type="button" aria-label="Open sessions" aria-expanded="false" aria-controls="rail">☰</button>
+            <div id="jarvis-avatar-container" class="avatar-wrap" title="JARVIS Assistant Avatar">
+              <div id="jarvis-avatar" class="avatar avatar-idle">
+                <div class="avatar-ring avatar-ring-1"></div>
+                <div class="avatar-ring avatar-ring-2"></div>
+                <div class="avatar-core"></div>
+              </div>
+              <span id="jarvis-avatar-state" class="avatar-state-text">idle</span>
+            </div>
             <div>
               <strong id="session-title">Command Center</strong>
               <span id="health-dot" class="dot">connecting</span>
@@ -56,7 +64,9 @@
             </div>
           </div>
           <form id="omni" class="omni">
-            <input id="omni-input" type="text" placeholder="Command KRYPTON…" autocomplete="off" />
+            <input id="omni-input" type="text" placeholder="Command KRYPTON or speak…" autocomplete="off" />
+            <button id="voice-input-btn" class="icon-action-btn" type="button" title="Toggle Voice Input (Mic)" aria-label="Voice Input">🎤</button>
+            <button id="voice-output-btn" class="icon-action-btn" type="button" title="Voice Output (TTS) Settings / Toggle" aria-label="Voice Output">🔊</button>
             <button type="submit">Dispatch</button>
           </form>
           <button id="inspector-toggle" class="tiny ghost" type="button">Activity</button>
@@ -75,6 +85,7 @@
               <form id="composer" class="composer" aria-busy="false">
                 <label class="sr-only" for="prompt">Message</label>
                 <textarea id="prompt" rows="2" placeholder="Message the KRYPTON console…"></textarea>
+                <button id="chat-voice-btn" class="icon-action-btn tiny" type="button" title="Voice Input" aria-label="Voice Input">🎤</button>
                 <button id="send" type="submit">Send</button>
               </form>
             </section>
@@ -140,7 +151,7 @@
       <button data-view="code" type="button">Code</button>
       <button id="dock-more" type="button">More</button>
     </nav>
-    <script src="/assets/js/signal.js?v=14.0.0"></script>
-    <script src="/assets/app.js?v=14.0.0"></script>
+    <script src="/assets/js/signal.js?v=17.0.0"></script>
+    <script src="/assets/app.js?v=17.0.0"></script>
   </body>
 </html>
