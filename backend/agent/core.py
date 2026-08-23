@@ -607,6 +607,35 @@ class KryptonAgent:
                     arguments = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
                 except json.JSONDecodeError:
                     arguments = {}
+                policy = (execution.get("operator") or {}).get("policy") or getattr(self.ctx, "policy", DEFAULT_POLICY)
+                budget = (policy.get("budget") or {}) if isinstance(policy, dict) else {}
+                max_steps = budget.get("max_steps")
+                max_writes = budget.get("max_writes")
+                if max_steps is not None and len(tool_trace) >= int(max_steps):
+                    self._emit(
+                        "budget_exceeded",
+                        budget="max_steps",
+                        limit=int(max_steps),
+                        current=len(tool_trace),
+                        execution_id=execution.get("id"),
+                    )
+                    break
+                is_write = classify_tool(name) in {"MODIFY", "DESTRUCTIVE"} or name in {"write_file", "delete_file"}
+                if is_write and max_writes is not None:
+                    executed_writes = sum(
+                        1 for item in tool_trace
+                        if classify_tool(item.get("name") or "") in {"MODIFY", "DESTRUCTIVE"} or item.get("name") in {"write_file", "delete_file"}
+                    )
+                    if executed_writes >= int(max_writes):
+                        self._emit(
+                            "budget_exceeded",
+                            budget="max_writes",
+                            limit=int(max_writes),
+                            current=executed_writes,
+                            capability=name,
+                            execution_id=execution.get("id"),
+                        )
+                        break
                 spec = None
                 try:
                     spec = self.ctx.tools.get(name)
