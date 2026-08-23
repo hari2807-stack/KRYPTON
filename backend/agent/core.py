@@ -925,7 +925,8 @@ class KryptonAgent:
             result = self.ctx.tools.run(name, arguments or {})
             executed = {"name": name, "arguments": arguments, "ok": True, "result": result}
         except ToolError as exc:
-            executed = {"name": name, "arguments": arguments, "ok": False, "result": {"error": str(exc)}}
+            sanitized_err = redact(str(exc))
+            executed = {"name": name, "arguments": arguments, "ok": False, "result": {"error": sanitized_err}}
         duration_ms = int((time.time() - started) * 1000)
         executed["duration_ms"] = duration_ms
         summary = summarize_tool(name, executed["result"], executed["ok"])
@@ -935,6 +936,8 @@ class KryptonAgent:
             reason = str((executed["result"] or {}).get("error") or "Tool failed")
             self._emit("error", tool=name, status="failed", ok=False, reason=reason, summary=summary, duration_ms=duration_ms)
             self._emit("tool_completed", tool=name, status="failed", ok=False, reason=reason, summary=summary, duration_ms=duration_ms)
+            if "circuit breaker" in reason.lower():
+                self._emit("circuit_breaker_tripped", tool=name, reason=reason, execution_id=getattr(self, "_execution_id", None))
         try:
             self.ctx.memory.log_activity(
                 "tool",
