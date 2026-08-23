@@ -53,6 +53,19 @@ class RememberRequest(BaseModel):
     key: str = Field(min_length=1)
     value: str = Field(min_length=1)
     category: str = "general"
+    source: str = "user"
+    importance: float = 0.5
+    confidence: float = 1.0
+    scope: str = "user"
+
+
+class MemoryUpdateRequest(BaseModel):
+    value: str | None = None
+    category: str | None = None
+    source: str | None = None
+    importance: float | None = None
+    confidence: float | None = None
+    scope: str | None = None
 
 
 class MkdirRequest(BaseModel):
@@ -275,9 +288,88 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"deleted": session_id}
 
     @app.get("/api/memory")
-    def list_memory(q: str = "", session_id: str | None = None) -> dict[str, Any]:
+    def list_memory(
+        q: str = "",
+        session_id: str | None = None,
+        scope: str | None = None,
+        category: str | None = None,
+    ) -> dict[str, Any]:
         layers = ctx.memory.memory_layers(session_id=session_id, workspace_files=ctx.workspace.list_tree())
-        return {"facts": ctx.memory.search_facts(q, limit=100), "layers": layers}
+        facts = ctx.memory.search_facts(q, scope=scope, category=category, limit=100)
+        if hasattr(ctx, "record_memory_audit"):
+            ctx.record_memory_audit("memory_retrieved", {"query": q, "scope": scope, "category": category, "count": len(facts)}, session_id=session_id)
+        return {"facts": facts, "layers": layers}
+
+    @app.get("/api/memory/audit")
+    def get_memory_audit(limit: int = Query(default=50, ge=1, le=200)) -> dict[str, Any]:
+        audit = getattr(ctx, "memory_audit", [])
+        return {"audit": list(reversed(audit[-limit:]))}
+
+    @app.get("/api/memory/{key}")
+    def get_memory(key: str) -> dict[str, Any]:
+        fact = ctx.memory.recall(key)
+        if not fact:
+            raise HTTPException(status_code=404, detail="Fact not found")
+        if hasattr(ctx, "record_memory_audit"):
+            ctx.record_memory_audit("memory_retrieved", {"key": key, "found": True})
+        return {"fact": fact}
+
+    @app.post("/api/memory")
+    def add_memory(body: RememberRequest) -> dict[str, Any]:
+        try:
+            fact = ctx.memory.remember(
+                key=body.key,
+                value=body.value,
+                category=body.category,
+                source=body.source,
+                importance=body.importance,
+                confidence=body.confidence,
+                scope=body.scope,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if hasattr(ctx, "record_memory_audit"):
+            ctx.record_memory_audit("memory_created", {"key": fact["key"], "category": fact.get("category"), "scope": fact.get("scope")})
+        ctx.memory.log_activity("memory", f"Stored {fact['key']}", f"scope={fact.get('scope', 'user')}", ok=True)
+        return {"fact": fact}
+
+    @app.patch("/api/memory/{key}")
+    def update_memory(key: str, body: MemoryUpdateRequest) -> dict[str, Any]:
+        existing = ctx.memory.recall(key)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Fact not found")
+        val = body.value if body.value is not None else existing.get("value", "")
+        cat = body.category if body.category is not None else existing.get("category", "general")
+        src = body.source if body.source is not None else existing.get("source", "user")
+        imp = body.importance if body.importance is not None else existing.get("importance", 0.5)
+        conf = body.confidence if body.confidence is not None else existing.get("confidence", 1.0)
+        sc = body.scope if body.scope is not None else existing.get("scope", "user")
+        try:
+            updated = ctx.memory.remember(
+                key=key,
+                value=val,
+                category=cat,
+                source=src,
+                importance=imp,
+                confidence=conf,
+                scope=sc,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if hasattr(ctx, "record_memory_audit"):
+            ctx.record_memory_audit("memory_updated", {"key": key, "category": cat, "scope": sc})
+        ctx.memory.log_activity("memory", f"Updated {key}", f"scope={sc}", ok=True)
+        return {"fact": updated}
+
+    @app.delete("/api/memory/{key}")
+    def delete_memory(key: str) -> dict[str, Any]:
+        deleted = ctx.memory.delete_fact(key)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Fact not found")
+        if hasattr(ctx, "record_memory_audit"):
+            ctx.record_memory_audit("memory_deleted", {"key": key, "deleted": True})
+        ctx.memory.log_activity("memory", f"Deleted {key}", ok=True)
+        return {"deleted": key}
 
     @app.get("/api/operator")
     def operator() -> dict[str, Any]:

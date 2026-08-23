@@ -1428,9 +1428,15 @@ class KryptonAgent:
         operator["subgoals"] = subgoals
         return added
 
-    def _remember_fact(self, key: str, value: str) -> None:
+    def _remember_fact(self, key: str, value: str, category: str = "runs", scope: str = "session") -> None:
         try:
-            self.ctx.memory.remember(str(key)[:80], str(value)[:200], "runs")
+            self.ctx.memory.remember(
+                key=str(key)[:80],
+                value=str(value)[:200],
+                category=category,
+                source="agent",
+                scope=scope,
+            )
         except Exception:
             pass
 
@@ -1439,9 +1445,9 @@ class KryptonAgent:
         failed = [item for item in tool_trace if item.get("name") and item.get("ok") is False]
         if failed:
             last = failed[-1]
-            self._remember_fact(f"last_failure_{last.get('name')}", json.dumps(last.get("result") or {})[:200])
+            self._remember_fact(f"last_failure_{last.get('name')}", json.dumps(last.get("result") or {})[:200], category="runs", scope="session")
         elif tool_trace:
-            self._remember_fact(f"last_success_{intent}", (execution.get("reply") or "ok")[:200])
+            self._remember_fact(f"last_success_{intent}", (execution.get("reply") or "ok")[:200], category="runs", scope="session")
 
 
 class LocalReasoner:
@@ -1513,12 +1519,17 @@ class LocalReasoner:
         )
         stored = False
         if remember_match and not re.search(r"\b(what|recall|did i)\b", lower):
+            scope = "user"
+            if re.search(r"\b(project|workspace|repo|codebase)\b", lower):
+                scope = "project"
             steps.append(
                 {
                     "name": "remember",
                     "arguments": {
                         "key": remember_match.group(1).strip(" '\"."),
                         "value": remember_match.group(2).strip(" '\"."),
+                        "category": "project" if scope == "project" else "general",
+                        "scope": scope,
                     },
                 }
             )
@@ -1547,7 +1558,14 @@ class LocalReasoner:
                 steps.append({"name": "forget", "arguments": {"key": key}})
 
         if "list memory" in lower or "show memory" in lower or "what do you know" in lower:
-            steps.append({"name": "list_memory", "arguments": {}})
+            scope = ""
+            if "project" in lower:
+                scope = "project"
+            elif "user" in lower:
+                scope = "user"
+            elif "session" in lower:
+                scope = "session"
+            steps.append({"name": "list_memory", "arguments": {"scope": scope} if scope else {}})
 
         math_match = re.search(r"(?:calculate|compute|what is|what's)\s+(.+)$", lower)
         bare_math = re.fullmatch(r"[\d\.\s\+\-\*\/\%\^\(\)]+", text)

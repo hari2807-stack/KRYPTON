@@ -97,5 +97,5 @@ def test_memory_layers_exposed(tmp_path: Path) -> None:
 def test_health_version_phase9(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "13.0.0"
+    assert health["version"] == "15.0.0"
     assert health["jobs"] is True

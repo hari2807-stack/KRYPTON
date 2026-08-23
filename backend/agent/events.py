@@ -1,8 +1,67 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
-SECRET_KEYS = {"api_key", "authorization", "token", "password", "secret", "llm_api_key", "access_token"}
+SECRET_KEYS = {
+    "api_key",
+    "authorization",
+    "token",
+    "password",
+    "secret",
+    "llm_api_key",
+    "access_token",
+    "private_key",
+    "secret_key",
+    "auth_token",
+    "client_secret",
+    "session_token",
+    "bearer",
+}
+
+# Regex patterns for high-entropy / API key signatures
+_SECRET_PATTERNS = [
+    re.compile(r"\b(sk-[a-zA-Z0-9_\-]{16,})\b"),
+    re.compile(r"\b(ghp_[a-zA-Z0-9]{20,})\b"),
+    re.compile(r"\b(gho_[a-zA-Z0-9]{20,})\b"),
+    re.compile(r"\b(glpat-[a-zA-Z0-9_\-]{20,})\b"),
+    re.compile(r"\b(xox[baprs]-[a-zA-Z0-9\-]{10,})\b"),
+    re.compile(r"\b(AKIA[0-9A-Z]{16})\b"),
+    re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"),
+    re.compile(r"\bBearer\s+[a-zA-Z0-9_\-\.]{16,}\b", re.IGNORECASE),
+]
+
+
+def contains_secret(text: str) -> bool:
+    """Check whether a text string contains likely secret/credential material."""
+    if not text:
+        return False
+    lowered = text.lower()
+    for key in SECRET_KEYS:
+        # Check key-value assignment patterns like "api_key=...", "api_key: ..."
+        if re.search(rf"\b{re.escape(key)}\b\s*[:=]\s*\S+", lowered):
+            return True
+    for pattern in _SECRET_PATTERNS:
+        if pattern.search(text):
+            return True
+    return False
+
+
+def sanitize_secret_content(text: str) -> str:
+    """Redact secret patterns within a text string."""
+    if not text:
+        return text
+    cleaned = text
+    for pattern in _SECRET_PATTERNS:
+        cleaned = pattern.sub("[redacted]", cleaned)
+    for key in SECRET_KEYS:
+        cleaned = re.sub(
+            rf"(\b{re.escape(key)}\b\s*[:=]\s*)(\S+)",
+            r"\1[redacted]",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+    return cleaned
 
 
 def redact(value: Any) -> Any:

@@ -996,13 +996,16 @@ async function loadSessions() {
   }
 }
 
-async function loadMemory(query = "") {
-  const data = await api(`/api/memory?q=${encodeURIComponent(query)}&session_id=${encodeURIComponent(state.sessionId || "")}`);
+async function loadMemory(query = "", scope = "") {
+  let url = `/api/memory?session_id=${encodeURIComponent(state.sessionId || "")}`;
+  if (query) url += `&q=${encodeURIComponent(query)}`;
+  if (scope) url += `&scope=${encodeURIComponent(scope)}`;
+  const data = await api(url);
   await loadMemoryLayers();
   els.facts.innerHTML = "";
   const layerNote = document.createElement("div");
   layerNote.className = "muted";
-  layerNote.textContent = "Layers: SESSION · PERSISTENT · RUNS · WORKSPACE. Facts below are PERSISTENT only.";
+  layerNote.textContent = "Layers: SESSION (ephemeral) · PERSISTENT (user/project/session scopes) · RUNS · WORKSPACE.";
   els.facts.appendChild(layerNote);
   const layers = data.layers || {};
   ["session", "persistent", "runs", "workspace"].forEach((key) => {
@@ -1017,18 +1020,20 @@ async function loadMemory(query = "") {
       empty.textContent = "empty";
       els.facts.appendChild(empty);
     }
-    (layer.items || []).slice(0, 8).forEach((item) => {
+    (layer.items || []).slice(0, 12).forEach((item) => {
       const row = document.createElement("div");
       row.className = "fact";
       if (item.key) {
-        row.innerHTML = `<span><strong>${escapeHtml(item.key)}</strong>: ${escapeHtml(item.value || "")}</span>`;
+        const scopeBadge = item.scope ? `<span class="chip" style="margin-right:6px">${escapeHtml(item.scope)}</span>` : "";
+        const catBadge = item.category ? `<span class="muted" style="margin-right:6px">(${escapeHtml(item.category)})</span>` : "";
+        row.innerHTML = `<span>${scopeBadge}${catBadge}<strong>${escapeHtml(item.key)}</strong>: ${escapeHtml(item.value || "")}</span>`;
         const remove = document.createElement("button");
         remove.className = "danger tiny";
         remove.type = "button";
         remove.textContent = "✕";
         remove.onclick = async () => {
           await api(`/api/memory/${encodeURIComponent(item.key)}`, { method: "DELETE" });
-          await loadMemory(query);
+          await loadMemory(query, scope);
         };
         row.appendChild(remove);
       } else if (item.path) row.textContent = item.path;
@@ -1037,9 +1042,6 @@ async function loadMemory(query = "") {
       els.facts.appendChild(row);
     });
   });
-  if (!data.facts.length && !(layers.persistent && layers.persistent.count)) {
-    return;
-  }
 }
 
 function paintMessages(messages) {
@@ -1635,15 +1637,18 @@ document.getElementById("memory-form").onsubmit = async (event) => {
   const key = document.getElementById("memory-key").value.trim();
   const value = document.getElementById("memory-value").value.trim();
   const category = document.getElementById("memory-category").value.trim() || "general";
+  const scope = (document.getElementById("memory-scope") && document.getElementById("memory-scope").value) || "user";
   if (!key || !value) return;
-  await api("/api/memory", { method: "POST", body: JSON.stringify({ key, value, category }) });
+  await api("/api/memory", { method: "POST", body: JSON.stringify({ key, value, category, scope }) });
   document.getElementById("memory-key").value = "";
   document.getElementById("memory-value").value = "";
   await loadMemory();
 };
 document.getElementById("memory-search").onsubmit = async (event) => {
   event.preventDefault();
-  await loadMemory(document.getElementById("memory-query").value.trim());
+  const query = document.getElementById("memory-query").value.trim();
+  const scope = (document.getElementById("memory-scope-filter") && document.getElementById("memory-scope-filter").value) || "";
+  await loadMemory(query, scope);
 };
 els.composer.onsubmit = async (event) => {
   event.preventDefault();
