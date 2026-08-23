@@ -133,6 +133,7 @@ DEFAULT_POLICY = {
         "max_steps": None,
         "max_writes": None,
         "max_duration_seconds": None,
+        "max_tool_calls_per_minute": None,
     },
 }
 
@@ -188,6 +189,7 @@ def merge_policy(base: dict[str, Any] | None, patch: dict[str, Any] | None) -> d
             "max_steps": None,
             "max_writes": None,
             "max_duration_seconds": None,
+            "max_tool_calls_per_minute": None,
         },
     }
     if base:
