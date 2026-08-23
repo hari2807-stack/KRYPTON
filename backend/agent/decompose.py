@@ -74,6 +74,7 @@ def make_subgoal(
     expected_result: str | None = None,
     status: str | None = None,
     requires_approval: bool | None = None,
+    policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     names = registered_capabilities(tools)
     capability_name = capability or ""
@@ -89,6 +90,23 @@ def make_subgoal(
     if capability_name and not registered:
         status = "blocked"
         rationale = rationale or f"capability `{capability_name}` is not registered"
+    elif capability_name and policy:
+        from .operator import is_path_protected, is_tool_allowed
+        allowed, reason = is_tool_allowed(capability_name, policy)
+        if not allowed:
+            status = "blocked"
+            rationale = reason
+        elif capability_name in {"write_file", "delete_file"} and arguments:
+            protected, p_reason = is_path_protected(arguments.get("path"), policy)
+            if protected:
+                status = "blocked"
+                rationale = p_reason
+            else:
+                status = status or "pending"
+                rationale = rationale or f"Selected registered capability `{capability_name}` for this intent."
+        else:
+            status = status or "pending"
+            rationale = rationale or f"Selected registered capability `{capability_name}` for this intent."
     else:
         status = status or "pending"
         rationale = rationale or (
@@ -119,6 +137,7 @@ def subgoals_from_steps(
     start: int = 1,
     chain: bool = True,
     depends_on: list[str] | None = None,
+    policy: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     subgoals: list[dict[str, Any]] = []
     previous_id: str | None = None
@@ -143,6 +162,7 @@ def subgoals_from_steps(
                 rationale=step.get("rationale"),
                 expected_result=step.get("expected_result"),
                 requires_approval=step.get("requires_approval"),
+                policy=policy,
             )
         )
         previous_id = subgoal_id

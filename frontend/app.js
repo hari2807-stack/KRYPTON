@@ -431,6 +431,15 @@ function createLiveTimeline() {
         live.showApproval(execution);
       }
       if (type === "verification") live.upsert({ key: "verify", label: "Verifying result", state: "active" });
+      if (type === "policy_violation") {
+        live.upsert({
+          key: `policy-violation-${items.size}`,
+          label: `Policy violation (${event.violation_type || "restricted"})`,
+          state: "failed",
+          detail: event.reason || event.tool || "action blocked by policy",
+          event,
+        });
+      }
       if (type === "budget_exceeded") {
         live.upsert({
           key: "budget",
@@ -536,6 +545,15 @@ function renderOperatorPanel(patch = {}) {
   const plan = (current.plan || []).map((step) => step.name || step).filter(Boolean).join(" → ");
   const subgoals = current.subgoals || [];
   const policyMode = (current.policy && current.policy.approval_mode) || "";
+  const deniedTools = (current.policy && current.policy.permissions && current.policy.permissions.denied_tools) || [];
+  const protectedPaths = (current.policy && current.policy.permissions && current.policy.permissions.protected_paths) || [];
+  const durationBudget = (current.policy && current.policy.budget && current.policy.budget.max_duration_seconds) || null;
+  const policyTags = [
+    policyMode,
+    deniedTools.length ? `denied:${deniedTools.join(",")}` : "",
+    protectedPaths.length ? `protected:${protectedPaths.join(",")}` : "",
+    durationBudget ? `timeout:${durationBudget}s` : "",
+  ].filter(Boolean).join(" · ");
   els.operatorPanel.classList.remove("muted");
   els.operatorPanel.innerHTML = `
     <div class="operator-state">${escapeHtml(current.operator_state || "IDLE")}</div>
@@ -546,7 +564,7 @@ function renderOperatorPanel(patch = {}) {
       <span>TOOL</span><span>${escapeHtml(current.tool || "—")}</span>
       <span>RISK</span><span>${escapeHtml(current.risk_level || "—")}</span>
       <span>APPROVAL</span><span>${escapeHtml(current.approval || "none")}</span>
-      <span>POLICY</span><span>${escapeHtml(policyMode || "server_gates")}</span>
+      <span>POLICY</span><span>${escapeHtml(policyTags || policyMode || "server_gates")}</span>
       <span>TOOLS</span><span>${escapeHtml((current.capabilities || []).slice(0, 8).join(" · ") || "—")}</span>
     </div>
     ${subgoals.length ? `<div class="subgoal-list">${subgoals.map((sg) => `<div class="subgoal-row"><b>${escapeHtml(sg.status || "pending")}</b> ${escapeHtml(sg.title || sg.capability || sg.id || "")} · ${escapeHtml(sg.risk || "")}</div>`).join("")}</div>` : ""}`;

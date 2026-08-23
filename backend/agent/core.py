@@ -9,7 +9,17 @@ from .context_engine import build_operator_context, compact_context_for_llm, con
 from .decompose import PlanError, make_subgoal, registered_capabilities, subgoals_from_steps, topological_order
 from .events import make_event, redact, summarize_tool
 from .llm import LLMClient, LLMError
-from .operator import DEFAULT_POLICY, action_fingerprint, build_task_model, classify_tool, merge_policy, operator_state_for, server_requires_approval
+from .operator import (
+    DEFAULT_POLICY,
+    action_fingerprint,
+    build_task_model,
+    classify_tool,
+    is_path_protected,
+    is_tool_allowed,
+    merge_policy,
+    operator_state_for,
+    server_requires_approval,
+)
 from .runtime import AgentContext
 from .runs import ACTIVE_STATUSES, run_state_for
 from .tools import ToolError
@@ -109,6 +119,7 @@ class KryptonAgent:
                 "reply": "",
             }
         )
+        execution["_start_time"] = time.time()
         self.ctx.runs.attach(execution["id"], on_event)
         self._execution_id = execution["id"]
         self._emit("execution_started", execution_id=execution["id"], session_id=session["id"], run_state="running")
@@ -395,6 +406,8 @@ class KryptonAgent:
             self._set_status(execution, "complete")
             execution["reply"] = f"Declined `{pending['name']}` on {pending.get('arguments', {}).get('path', 'workspace')}."
             self._remember_fact(f"last_decision_{execution.get('intent') or 'task'}", "denied")
+            if hasattr(self.ctx, "record_policy_audit"):
+                self.ctx.record_policy_audit("approval_declined", {"tool": pending["name"], "arguments": redact(pending.get("arguments"))}, execution_id=execution.get("id"), session_id=execution.get("session_id"))
             execution = self.ctx.memory.save_execution(execution)
             session = self.ctx.memory.get_or_create_session(execution["session_id"])
             stored = self.ctx.memory.add_message(session["id"], "assistant", execution["reply"], meta={"execution_id": execution["id"]})
@@ -420,6 +433,8 @@ class KryptonAgent:
                 "The gated capability was not executed. Request a new approval."
             )
             self._remember_fact(f"last_decision_{execution.get('intent') or 'task'}", "mismatch")
+            if hasattr(self.ctx, "record_policy_audit"):
+                self.ctx.record_policy_audit("approval_mismatch", {"tool": pending.get("name")}, execution_id=execution.get("id"), session_id=execution.get("session_id"))
             execution = self.ctx.memory.save_execution(execution)
             session = self.ctx.memory.get_or_create_session(execution["session_id"])
             stored = self.ctx.memory.add_message(session["id"], "assistant", execution["reply"], meta={"execution_id": execution["id"]})
@@ -437,7 +452,61 @@ class KryptonAgent:
             }
         name = pending.get("name") or ""
         operator = execution.get("operator") or {}
-        policy = operator.get("policy") or getattr(self.ctx, "policy", DEFAULT_POLICY)
+        policy = merge_policy(getattr(self.ctx, "policy", DEFAULT_POLICY), operator.get("policy"))
+        allowed, reason = is_tool_allowed(name, policy)
+        if not allowed:
+            execution["pending"] = None
+            self._mark_subgoal(execution, pending.get("subgoal_id"), "blocked")
+            self._skip_dependents(execution, pending.get("subgoal_id"))
+            self._set_status(execution, "complete")
+            execution["reply"] = f"Action `{name}` is denied by operator policy."
+            self._remember_fact(f"last_decision_{execution.get('intent') or 'task'}", "denied_by_policy")
+            if hasattr(self.ctx, "record_policy_audit"):
+                self.ctx.record_policy_audit("tool_denied", {"tool": name, "reason": reason}, execution_id=execution.get("id"), session_id=execution.get("session_id"))
+            execution = self.ctx.memory.save_execution(execution)
+            session = self.ctx.memory.get_or_create_session(execution["session_id"])
+            stored = self.ctx.memory.add_message(session["id"], "assistant", execution["reply"], meta={"execution_id": execution["id"]})
+            self._emit("policy_violation", violation_type="denied_tool", tool=name, reason=reason, execution_id=execution.get("id"))
+            self._emit("execution_completed", execution_id=execution["id"], status="complete")
+            self._emit("final_response", text=execution["reply"], execution_id=execution["id"])
+            self._on_event = None
+            return {
+                "session": session,
+                "message": stored,
+                "reply": execution["reply"],
+                "mode": resume.get("mode") or "local",
+                "tool_calls": [item for item in execution["steps"] if item.get("name")],
+                "execution": execution,
+            }
+
+        if name in {"write_file", "delete_file"}:
+            path = pending.get("arguments", {}).get("path")
+            protected, reason = is_path_protected(path, policy)
+            if protected:
+                execution["pending"] = None
+                self._mark_subgoal(execution, pending.get("subgoal_id"), "blocked")
+                self._skip_dependents(execution, pending.get("subgoal_id"))
+                self._set_status(execution, "complete")
+                execution["reply"] = f"Path `{path}` is protected by operator policy."
+                self._remember_fact(f"last_decision_{execution.get('intent') or 'task'}", "protected_path_blocked")
+                if hasattr(self.ctx, "record_policy_audit"):
+                    self.ctx.record_policy_audit("protected_path_blocked", {"tool": name, "path": path, "reason": reason}, execution_id=execution.get("id"), session_id=execution.get("session_id"))
+                execution = self.ctx.memory.save_execution(execution)
+                session = self.ctx.memory.get_or_create_session(execution["session_id"])
+                stored = self.ctx.memory.add_message(session["id"], "assistant", execution["reply"], meta={"execution_id": execution["id"]})
+                self._emit("policy_violation", violation_type="protected_path", tool=name, path=path, reason=reason, execution_id=execution.get("id"))
+                self._emit("execution_completed", execution_id=execution["id"], status="complete")
+                self._emit("final_response", text=execution["reply"], execution_id=execution["id"])
+                self._on_event = None
+                return {
+                    "session": session,
+                    "message": stored,
+                    "reply": execution["reply"],
+                    "mode": resume.get("mode") or "local",
+                    "tool_calls": [item for item in execution["steps"] if item.get("name")],
+                    "execution": execution,
+                }
+
         budget = (policy.get("budget") or {}) if isinstance(policy, dict) else {}
         max_writes = budget.get("max_writes")
         is_write = classify_tool(name) in {"MODIFY", "DESTRUCTIVE"} or name in {"write_file", "delete_file"}
@@ -453,6 +522,8 @@ class KryptonAgent:
                 self._set_status(execution, "complete")
                 execution["reply"] = f"Write budget limit ({max_writes}) exceeded. The action `{name}` was not executed."
                 self._remember_fact(f"last_decision_{execution.get('intent') or 'task'}", "budget_exceeded")
+                if hasattr(self.ctx, "record_policy_audit"):
+                    self.ctx.record_policy_audit("budget_exceeded", {"budget": "max_writes", "limit": int(max_writes), "current": executed_writes}, execution_id=execution.get("id"), session_id=execution.get("session_id"))
                 execution = self.ctx.memory.save_execution(execution)
                 session = self.ctx.memory.get_or_create_session(execution["session_id"])
                 stored = self.ctx.memory.add_message(session["id"], "assistant", execution["reply"], meta={"execution_id": execution["id"]})
@@ -468,6 +539,8 @@ class KryptonAgent:
                     "tool_calls": [item for item in execution["steps"] if item.get("name")],
                     "execution": execution,
                 }
+        if hasattr(self.ctx, "record_policy_audit"):
+            self.ctx.record_policy_audit("approval_granted", {"tool": pending["name"], "arguments": redact(pending.get("arguments"))}, execution_id=execution.get("id"), session_id=execution.get("session_id"))
         executed = self._execute_tool(pending["name"], pending.get("arguments") or {})
         execution["steps"].append({"stage": "execute", **executed, "status": "done" if executed["ok"] else "failed"})
         self._observe_and_verify(execution, pending.get("subgoal_id"), executed)
@@ -611,6 +684,26 @@ class KryptonAgent:
                 budget = (policy.get("budget") or {}) if isinstance(policy, dict) else {}
                 max_steps = budget.get("max_steps")
                 max_writes = budget.get("max_writes")
+                max_duration = budget.get("max_duration_seconds")
+                start_time = execution.get("_start_time")
+                if max_duration is not None and start_time is not None:
+                    elapsed = time.time() - start_time
+                    if elapsed >= float(max_duration):
+                        self._emit(
+                            "budget_exceeded",
+                            budget="max_duration_seconds",
+                            limit=float(max_duration),
+                            current=round(elapsed, 2),
+                            execution_id=execution.get("id"),
+                        )
+                        if hasattr(self.ctx, "record_policy_audit"):
+                            self.ctx.record_policy_audit(
+                                "budget_exceeded",
+                                {"budget": "max_duration_seconds", "limit": float(max_duration), "current": round(elapsed, 2)},
+                                execution_id=execution.get("id"),
+                                session_id=execution.get("session_id"),
+                            )
+                        break
                 if max_steps is not None and len(tool_trace) >= int(max_steps):
                     self._emit(
                         "budget_exceeded",
@@ -619,6 +712,13 @@ class KryptonAgent:
                         current=len(tool_trace),
                         execution_id=execution.get("id"),
                     )
+                    if hasattr(self.ctx, "record_policy_audit"):
+                        self.ctx.record_policy_audit(
+                            "budget_exceeded",
+                            {"budget": "max_steps", "limit": int(max_steps), "current": len(tool_trace)},
+                            execution_id=execution.get("id"),
+                            session_id=execution.get("session_id"),
+                        )
                     break
                 is_write = classify_tool(name) in {"MODIFY", "DESTRUCTIVE"} or name in {"write_file", "delete_file"}
                 if is_write and max_writes is not None:
@@ -635,7 +735,89 @@ class KryptonAgent:
                             capability=name,
                             execution_id=execution.get("id"),
                         )
+                        if hasattr(self.ctx, "record_policy_audit"):
+                            self.ctx.record_policy_audit(
+                                "budget_exceeded",
+                                {"budget": "max_writes", "limit": int(max_writes), "current": executed_writes, "capability": name},
+                                execution_id=execution.get("id"),
+                                session_id=execution.get("session_id"),
+                            )
                         break
+                allowed, reason = is_tool_allowed(name, policy)
+                if not allowed:
+                    subgoal = self._attach_tool_subgoal(execution, name, arguments)
+                    subgoal["status"] = "blocked"
+                    subgoal["rationale"] = reason
+                    executed = {
+                        "name": name,
+                        "arguments": arguments,
+                        "ok": False,
+                        "result": {"error": f"Policy violation: {reason}"},
+                    }
+                    tool_trace.append(executed)
+                    execution["steps"].append({"stage": "execute", **executed, "status": "failed"})
+                    self._observe_and_verify(execution, subgoal.get("id"), executed)
+                    self._emit(
+                        "policy_violation",
+                        violation_type="denied_tool",
+                        tool=name,
+                        reason=reason,
+                        execution_id=execution.get("id"),
+                    )
+                    if hasattr(self.ctx, "record_policy_audit"):
+                        self.ctx.record_policy_audit(
+                            "tool_denied",
+                            {"tool": name, "reason": reason},
+                            execution_id=execution.get("id"),
+                            session_id=execution.get("session_id"),
+                        )
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call.get("id") or name,
+                            "content": json.dumps(executed["result"]),
+                        }
+                    )
+                    continue
+                if name in {"write_file", "delete_file"}:
+                    path = arguments.get("path")
+                    protected, reason = is_path_protected(path, policy)
+                    if protected:
+                        subgoal = self._attach_tool_subgoal(execution, name, arguments)
+                        subgoal["status"] = "blocked"
+                        subgoal["rationale"] = reason
+                        executed = {
+                            "name": name,
+                            "arguments": arguments,
+                            "ok": False,
+                            "result": {"error": f"Policy violation: {reason}"},
+                        }
+                        tool_trace.append(executed)
+                        execution["steps"].append({"stage": "execute", **executed, "status": "failed"})
+                        self._observe_and_verify(execution, subgoal.get("id"), executed)
+                        self._emit(
+                            "policy_violation",
+                            violation_type="protected_path",
+                            tool=name,
+                            path=path,
+                            reason=reason,
+                            execution_id=execution.get("id"),
+                        )
+                        if hasattr(self.ctx, "record_policy_audit"):
+                            self.ctx.record_policy_audit(
+                                "protected_path_blocked",
+                                {"tool": name, "path": path, "reason": reason},
+                                execution_id=execution.get("id"),
+                                session_id=execution.get("session_id"),
+                            )
+                        messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": call.get("id") or name,
+                                "content": json.dumps(executed["result"]),
+                            }
+                        )
+                        continue
                 spec = None
                 try:
                     spec = self.ctx.tools.get(name)
@@ -865,12 +1047,38 @@ class KryptonAgent:
         budget = (policy.get("budget") or {}) if isinstance(policy, dict) else {}
         max_steps = budget.get("max_steps")
         max_writes = budget.get("max_writes")
+        max_duration = budget.get("max_duration_seconds")
         while True:
             if self._cancel_requested(execution):
                 return self._stop_cancelled(execution, tool_trace)
             acted = False
             skipped = False
             current = None
+
+            start_time = execution.get("_start_time")
+            if max_duration is not None and start_time is not None:
+                elapsed = time.time() - start_time
+                if elapsed >= float(max_duration):
+                    for sg_id in order:
+                        sg = by_id[sg_id]
+                        if sg.get("status") == "pending":
+                            sg["status"] = "skipped"
+                            sg["rationale"] = f"Duration budget limit ({max_duration}s) reached"
+                    self._emit(
+                        "budget_exceeded",
+                        budget="max_duration_seconds",
+                        limit=float(max_duration),
+                        current=round(elapsed, 2),
+                        execution_id=execution.get("id"),
+                    )
+                    if hasattr(self.ctx, "record_policy_audit"):
+                        self.ctx.record_policy_audit(
+                            "budget_exceeded",
+                            {"budget": "max_duration_seconds", "limit": float(max_duration), "current": round(elapsed, 2)},
+                            execution_id=execution.get("id"),
+                            session_id=execution.get("session_id"),
+                        )
+                    break
 
             if max_steps is not None and len(tool_trace) >= int(max_steps):
                 for sg_id in order:
@@ -885,6 +1093,13 @@ class KryptonAgent:
                     current=len(tool_trace),
                     execution_id=execution.get("id"),
                 )
+                if hasattr(self.ctx, "record_policy_audit"):
+                    self.ctx.record_policy_audit(
+                        "budget_exceeded",
+                        {"budget": "max_steps", "limit": int(max_steps), "current": len(tool_trace)},
+                        execution_id=execution.get("id"),
+                        session_id=execution.get("session_id"),
+                    )
                 break
 
             for sg_id in order:
@@ -929,6 +1144,60 @@ class KryptonAgent:
                         capability=name,
                         execution_id=execution.get("id"),
                     )
+                    if hasattr(self.ctx, "record_policy_audit"):
+                        self.ctx.record_policy_audit(
+                            "budget_exceeded",
+                            {"budget": "max_writes", "limit": int(max_writes), "current": executed_writes, "capability": name},
+                            execution_id=execution.get("id"),
+                            session_id=execution.get("session_id"),
+                        )
+                    self._skip_dependents(execution, current.get("id"))
+                    skipped = True
+                    continue
+
+            allowed, reason = is_tool_allowed(name, policy)
+            if not allowed:
+                current["status"] = "blocked"
+                current["rationale"] = reason
+                self._emit(
+                    "policy_violation",
+                    violation_type="denied_tool",
+                    tool=name,
+                    reason=reason,
+                    execution_id=execution.get("id"),
+                )
+                if hasattr(self.ctx, "record_policy_audit"):
+                    self.ctx.record_policy_audit(
+                        "tool_denied",
+                        {"tool": name, "reason": reason},
+                        execution_id=execution.get("id"),
+                        session_id=execution.get("session_id"),
+                    )
+                self._skip_dependents(execution, current.get("id"))
+                skipped = True
+                continue
+
+            if name in {"write_file", "delete_file"}:
+                path = arguments.get("path")
+                protected, reason = is_path_protected(path, policy)
+                if protected:
+                    current["status"] = "blocked"
+                    current["rationale"] = reason
+                    self._emit(
+                        "policy_violation",
+                        violation_type="protected_path",
+                        tool=name,
+                        path=path,
+                        reason=reason,
+                        execution_id=execution.get("id"),
+                    )
+                    if hasattr(self.ctx, "record_policy_audit"):
+                        self.ctx.record_policy_audit(
+                            "protected_path_blocked",
+                            {"tool": name, "path": path, "reason": reason},
+                            execution_id=execution.get("id"),
+                            session_id=execution.get("session_id"),
+                        )
                     self._skip_dependents(execution, current.get("id"))
                     skipped = True
                     continue

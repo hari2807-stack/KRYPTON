@@ -162,6 +162,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "operator_states": OPERATOR_STATES,
             "jobs": True,
             "policy": True,
+            "policy_audit": True,
             "modules": [
                 "command",
                 "chat",
@@ -209,6 +210,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "open_tasks": len(open_tasks),
                 "files": len([item for item in files if item["kind"] == "file"]),
                 "tools": len(ctx.tools.list()),
+                "policy_audit": len(getattr(ctx, "policy_audit", [])),
             },
             "tools": [tool.name for tool in ctx.tools.list()],
             "operator": ctx.memory.operator_presence(),
@@ -221,11 +223,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def get_policy() -> dict[str, Any]:
         return {"policy": getattr(ctx, "policy", DEFAULT_POLICY)}
 
+    @app.get("/api/policy/audit")
+    def get_policy_audit(limit: int = Query(default=50, ge=1, le=200)) -> dict[str, Any]:
+        audit = getattr(ctx, "policy_audit", [])
+        return {"audit": list(reversed(audit[-limit:]))}
+
     @app.put("/api/policy")
     @app.patch("/api/policy")
     def update_policy(body: PolicyUpdateRequest) -> dict[str, Any]:
         patch = body.model_dump(exclude_unset=True)
         ctx.policy = merge_policy(getattr(ctx, "policy", DEFAULT_POLICY), patch)
+        if hasattr(ctx, "record_policy_audit"):
+            ctx.record_policy_audit("policy_updated", {"patch": patch, "policy": ctx.policy})
         ctx.memory.log_activity("policy", "Updated operator policy", str(ctx.policy)[:200], ok=True)
         return {"policy": ctx.policy}
 
