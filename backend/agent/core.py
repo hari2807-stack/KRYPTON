@@ -685,6 +685,7 @@ class KryptonAgent:
                 max_steps = budget.get("max_steps")
                 max_writes = budget.get("max_writes")
                 max_duration = budget.get("max_duration_seconds")
+                max_rate = budget.get("max_tool_calls_per_minute")
                 start_time = execution.get("_start_time")
                 if max_duration is not None and start_time is not None:
                     elapsed = time.time() - start_time
@@ -700,6 +701,25 @@ class KryptonAgent:
                             self.ctx.record_policy_audit(
                                 "budget_exceeded",
                                 {"budget": "max_duration_seconds", "limit": float(max_duration), "current": round(elapsed, 2)},
+                                execution_id=execution.get("id"),
+                                session_id=execution.get("session_id"),
+                            )
+                        break
+                if max_rate is not None and start_time is not None:
+                    elapsed_min = max(0.001, (time.time() - start_time) / 60.0)
+                    rate = len(tool_trace) / elapsed_min
+                    if rate >= float(max_rate) and len(tool_trace) >= int(max_rate):
+                        self._emit(
+                            "budget_exceeded",
+                            budget="max_tool_calls_per_minute",
+                            limit=float(max_rate),
+                            current=round(rate, 2),
+                            execution_id=execution.get("id"),
+                        )
+                        if hasattr(self.ctx, "record_policy_audit"):
+                            self.ctx.record_policy_audit(
+                                "budget_exceeded",
+                                {"budget": "max_tool_calls_per_minute", "limit": float(max_rate), "current": round(rate, 2)},
                                 execution_id=execution.get("id"),
                                 session_id=execution.get("session_id"),
                             )
@@ -1048,6 +1068,7 @@ class KryptonAgent:
         max_steps = budget.get("max_steps")
         max_writes = budget.get("max_writes")
         max_duration = budget.get("max_duration_seconds")
+        max_rate = budget.get("max_tool_calls_per_minute")
         while True:
             if self._cancel_requested(execution):
                 return self._stop_cancelled(execution, tool_trace)
@@ -1075,6 +1096,31 @@ class KryptonAgent:
                         self.ctx.record_policy_audit(
                             "budget_exceeded",
                             {"budget": "max_duration_seconds", "limit": float(max_duration), "current": round(elapsed, 2)},
+                            execution_id=execution.get("id"),
+                            session_id=execution.get("session_id"),
+                        )
+                    break
+
+            if max_rate is not None and start_time is not None:
+                elapsed_min = max(0.001, (time.time() - start_time) / 60.0)
+                rate = len(tool_trace) / elapsed_min
+                if rate >= float(max_rate) and len(tool_trace) >= int(max_rate):
+                    for sg_id in order:
+                        sg = by_id[sg_id]
+                        if sg.get("status") == "pending":
+                            sg["status"] = "skipped"
+                            sg["rationale"] = f"Rate limit ({max_rate} calls/min) reached"
+                    self._emit(
+                        "budget_exceeded",
+                        budget="max_tool_calls_per_minute",
+                        limit=float(max_rate),
+                        current=round(rate, 2),
+                        execution_id=execution.get("id"),
+                    )
+                    if hasattr(self.ctx, "record_policy_audit"):
+                        self.ctx.record_policy_audit(
+                            "budget_exceeded",
+                            {"budget": "max_tool_calls_per_minute", "limit": float(max_rate), "current": round(rate, 2)},
                             execution_id=execution.get("id"),
                             session_id=execution.get("session_id"),
                         )
