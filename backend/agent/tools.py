@@ -114,25 +114,52 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             "human": now.strftime("%A %d %B %Y %H:%M:%S UTC"),
         }
 
-    def remember(key: str, value: str, category: str = "general") -> dict[str, Any]:
-        stored = ctx.memory.remember(key, value, category)
+    def remember(
+        key: str,
+        value: str,
+        category: str = "general",
+        source: str = "agent",
+        importance: float = 0.5,
+        confidence: float = 1.0,
+        scope: str = "user",
+    ) -> dict[str, Any]:
+        stored = ctx.memory.remember(
+            key=key,
+            value=value,
+            category=category,
+            source=source,
+            importance=importance,
+            confidence=confidence,
+            scope=scope,
+        )
+        if hasattr(ctx, "record_memory_audit"):
+            ctx.record_memory_audit("memory_created", {"key": stored["key"], "category": stored.get("category"), "scope": stored.get("scope")})
         return {"status": "stored", **stored}
 
-    def recall(key: str = "", query: str = "") -> dict[str, Any]:
+    def recall(key: str = "", query: str = "", scope: str = "") -> dict[str, Any]:
         if key:
             fact = ctx.memory.recall(key)
+            if hasattr(ctx, "record_memory_audit"):
+                ctx.record_memory_audit("memory_retrieved", {"key": key, "found": bool(fact)})
             if not fact:
                 return {"status": "missing", "key": key}
             return {"status": "found", "fact": fact}
-        facts = ctx.memory.search_facts(query)
+        facts = ctx.memory.search_facts(query, scope=scope if scope else None)
+        if hasattr(ctx, "record_memory_audit"):
+            ctx.record_memory_audit("memory_retrieved", {"query": query, "count": len(facts)})
         return {"status": "search", "facts": facts}
 
     def forget(key: str) -> dict[str, Any]:
         deleted = ctx.memory.delete_fact(key)
+        if hasattr(ctx, "record_memory_audit"):
+            ctx.record_memory_audit("memory_deleted", {"key": key, "deleted": deleted})
         return {"status": "deleted" if deleted else "missing", "key": key}
 
-    def list_memory() -> dict[str, Any]:
-        return {"facts": ctx.memory.search_facts("", limit=50)}
+    def list_memory(scope: str = "") -> dict[str, Any]:
+        facts = ctx.memory.search_facts("", scope=scope if scope else None, limit=50)
+        if hasattr(ctx, "record_memory_audit"):
+            ctx.record_memory_audit("memory_retrieved", {"scope": scope or "all", "count": len(facts)})
+        return {"facts": facts}
 
     def plan_tasks(goal: str) -> dict[str, Any]:
         steps = [
@@ -223,13 +250,17 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
     registry.register(
         ToolSpec(
             name="remember",
-            description="Store a long-term memory fact as a key/value pair.",
+            description="Store a structured long-term memory record as a key/value pair with category, scope, and metadata.",
             parameters={
                 "type": "object",
                 "properties": {
                     "key": {"type": "string"},
                     "value": {"type": "string"},
                     "category": {"type": "string"},
+                    "source": {"type": "string"},
+                    "importance": {"type": "number"},
+                    "confidence": {"type": "number"},
+                    "scope": {"type": "string"},
                 },
                 "required": ["key", "value"],
             },
@@ -245,6 +276,7 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
                 "properties": {
                     "key": {"type": "string"},
                     "query": {"type": "string"},
+                    "scope": {"type": "string"},
                 },
             },
             handler=recall,
@@ -266,7 +298,12 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
         ToolSpec(
             name="list_memory",
             description="List stored long-term memory facts.",
-            parameters={"type": "object", "properties": {}},
+            parameters={
+                "type": "object",
+                "properties": {
+                    "scope": {"type": "string"},
+                },
+            },
             handler=list_memory,
         )
     )

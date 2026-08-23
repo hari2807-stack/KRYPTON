@@ -89,17 +89,28 @@
             <section id="view-pulse" class="view" data-view="pulse"></section>
             <section id="view-memory" class="view" data-view="memory">
               <div class="panel-head">
-                <h2>Memory</h2>
+                <h2>Memory &amp; Context</h2>
                 <button id="refresh-memory" class="tiny" type="button">Refresh</button>
               </div>
               <form id="memory-search" class="split-form">
-                <input id="memory-query" placeholder="Search memories" />
+                <input id="memory-query" placeholder="Search memories by keyword, category, or scope" />
+                <select id="memory-scope-filter">
+                  <option value="">All Scopes</option>
+                  <option value="user">User</option>
+                  <option value="project">Project</option>
+                  <option value="session">Session</option>
+                </select>
                 <button type="submit">Search</button>
               </form>
               <form id="memory-form" class="split-form triple">
-                <input id="memory-key" placeholder="key" />
-                <input id="memory-value" placeholder="value" />
+                <input id="memory-key" placeholder="key (e.g. preferred_editor)" required />
+                <input id="memory-value" placeholder="content / value" required />
                 <input id="memory-category" placeholder="category" value="general" />
+                <select id="memory-scope">
+                  <option value="user" selected>User Scope</option>
+                  <option value="project">Project Scope</option>
+                  <option value="session">Session Scope</option>
+                </select>
                 <button type="submit">Store</button>
               </form>
               <div id="facts" class="facts"></div>
