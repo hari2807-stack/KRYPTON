@@ -431,6 +431,15 @@ function createLiveTimeline() {
         live.showApproval(execution);
       }
       if (type === "verification") live.upsert({ key: "verify", label: "Verifying result", state: "active" });
+      if (type === "budget_exceeded") {
+        live.upsert({
+          key: "budget",
+          label: `Budget limit (${event.budget || "limit"})`,
+          state: "wait",
+          detail: event.capability ? `${event.capability} skipped` : `max ${event.limit}`,
+          event,
+        });
+      }
       if (type === "cancellation_requested") {
         running = false;
         live.upsert({ key: "cancel", label: "Cancellation requested", state: "wait", event });
@@ -520,11 +529,13 @@ function renderOperatorPanel(patch = {}) {
     approval: "",
     subgoals: [],
     capabilities: [],
+    policy: null,
   };
   Object.assign(current, patch);
   renderOperatorPanel.current = current;
   const plan = (current.plan || []).map((step) => step.name || step).filter(Boolean).join(" → ");
   const subgoals = current.subgoals || [];
+  const policyMode = (current.policy && current.policy.approval_mode) || "";
   els.operatorPanel.classList.remove("muted");
   els.operatorPanel.innerHTML = `
     <div class="operator-state">${escapeHtml(current.operator_state || "IDLE")}</div>
@@ -535,6 +546,7 @@ function renderOperatorPanel(patch = {}) {
       <span>TOOL</span><span>${escapeHtml(current.tool || "—")}</span>
       <span>RISK</span><span>${escapeHtml(current.risk_level || "—")}</span>
       <span>APPROVAL</span><span>${escapeHtml(current.approval || "none")}</span>
+      <span>POLICY</span><span>${escapeHtml(policyMode || "server_gates")}</span>
       <span>TOOLS</span><span>${escapeHtml((current.capabilities || []).slice(0, 8).join(" · ") || "—")}</span>
     </div>
     ${subgoals.length ? `<div class="subgoal-list">${subgoals.map((sg) => `<div class="subgoal-row"><b>${escapeHtml(sg.status || "pending")}</b> ${escapeHtml(sg.title || sg.capability || sg.id || "")} · ${escapeHtml(sg.risk || "")}</div>`).join("")}</div>` : ""}`;
@@ -758,6 +770,7 @@ async function loadOperatorPresence() {
       plan: data.plan || [],
       subgoals: data.subgoals || [],
       capabilities: data.capabilities || [],
+      policy: data.policy,
     });
     renderVerification(data.verification);
     renderContextDigest(data.context_digest);

@@ -3,6 +3,7 @@ from __future__ import annotations
 from ..config import Settings, load_settings
 from ..workspace import SettingsFile, Workspace
 from .memory import MemoryStore
+from .operator import DEFAULT_POLICY, merge_policy
 from .runs import RunRegistry
 from .tools import ToolRegistry, default_tools
 
@@ -15,6 +16,7 @@ class AgentContext:
         self.memory = MemoryStore(self.settings.db_path)
         self.workspace = Workspace(self.settings.data_dir / "workspace")
         self.settings_file = SettingsFile(self.settings.data_dir / "settings.json")
+        self.policy: dict[str, Any] = merge_policy(DEFAULT_POLICY, {})
         self._apply_saved_settings()
         self.tools = ToolRegistry()
         default_tools(self.tools, self)
@@ -32,3 +34,6 @@ class AgentContext:
             self.settings.llm_provider = str(saved["llm_provider"])
         if "search_enabled" in saved:
             self.settings.search_enabled = bool(saved["search_enabled"])
+        if "policy" in saved and isinstance(saved["policy"], dict):
+            self.policy = merge_policy(DEFAULT_POLICY, saved["policy"])
+

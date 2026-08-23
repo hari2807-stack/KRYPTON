@@ -128,6 +128,29 @@ DEFAULT_POLICY = {
 }
 
 
+def merge_policy(base: dict[str, Any] | None, patch: dict[str, Any] | None) -> dict[str, Any]:
+    merged: dict[str, Any] = {
+        "approval_mode": "server_gates",
+        "permissions": {"auto_read_only": False},
+        "budget": {"max_steps": None, "max_writes": None},
+    }
+    if base:
+        if "approval_mode" in base and base["approval_mode"]:
+            merged["approval_mode"] = str(base["approval_mode"])
+        if "permissions" in base and isinstance(base["permissions"], dict):
+            merged["permissions"].update(base["permissions"])
+        if "budget" in base and isinstance(base["budget"], dict):
+            merged["budget"].update(base["budget"])
+    if patch:
+        if "approval_mode" in patch and patch["approval_mode"] is not None:
+            merged["approval_mode"] = str(patch["approval_mode"])
+        if "permissions" in patch and isinstance(patch["permissions"], dict):
+            merged["permissions"].update(patch["permissions"])
+        if "budget" in patch and isinstance(patch["budget"], dict):
+            merged["budget"].update(patch["budget"])
+    return merged
+
+
 def context_digest(context: dict[str, Any] | None) -> dict[str, Any]:
     context = context or {}
     return {
@@ -195,9 +218,7 @@ def build_task_model(
         capabilities = [spec.name for spec in tools.list()]
     elif context:
         capabilities = list(context.get("capabilities") or context.get("tools") or [])
-    stored_policy = dict(DEFAULT_POLICY)
-    if policy:
-        stored_policy.update(policy)
+    stored_policy = merge_policy(DEFAULT_POLICY, policy)
     return {
         "intent": intent,
         "goal": goal,
