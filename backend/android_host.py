@@ -313,7 +313,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(200, api.update_settings(self._read_json()))
             return True
         if method == "POST" and path == "/api/settings/test":
-            self._send_json(200, api.test_provider())
+            self._send_json(200, api.test_provider(self._read_json()))
             return True
         if method == "POST" and path == "/api/attachments":
             self._send_json(200, api.ingest_attachment(self._read_json()))

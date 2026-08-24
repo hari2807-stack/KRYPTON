@@ -43,9 +43,9 @@ def test_manifest_uses_mipmap_launcher_icons() -> None:
 def test_identity_and_packaging_workflow_unchanged() -> None:
     gradle = (ROOT / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
     assert 'applicationId = "com.krypton.jarvis"' in gradle
-    assert 'versionName = "25.0.0"' in gradle
-    assert "versionCode = 25" in gradle
+    assert 'versionName = "26.0.0"' in gradle
+    assert "versionCode = 26" in gradle
     workflow = (ROOT / ".github" / "workflows" / "build-apk.yml").read_text(encoding="utf-8")
     assert "name: Build APK" in workflow
     assert "assembleDebug" in workflow
-    assert "krypton-25.0.0-debug.apk" in workflow
+    assert "krypton-26.0.0-debug.apk" in workflow

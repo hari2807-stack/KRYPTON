@@ -360,8 +360,33 @@ body.developer-mode .system-widget { right: 300px; }
 input, textarea, select {
   border: 1px solid var(--line); background: #10151c; border-radius: 10px; padding: 9px 11px;
 }
-.settings-form { display: grid; gap: 10px; max-width: 640px; }
-.settings-form label { display: grid; gap: 6px; color: var(--muted); }
+.field { display: grid; gap: 6px; color: var(--text); font-size: 13px; letter-spacing: .04em; }
+.field.check { display: flex; align-items: center; gap: 10px; }
+.api-form input, .api-form select, .settings-form input, .settings-form select {
+  min-height: 48px; font-size: 16px; width: 100%; color: var(--text);
+  background: #0b121c; border: 1px solid var(--accent); border-radius: 12px;
+}
+.api-form input[type="checkbox"], .settings-form input[type="checkbox"] {
+  width: 22px; min-height: 22px; min-width: 22px;
+}
+.api-panel { display: grid; gap: 12px; margin-bottom: 16px; }
+.api-panel h2 { margin: 0; color: var(--accent); letter-spacing: .14em; text-transform: uppercase; font-size: 13px; }
+.api-status { min-height: 1.4em; font-weight: 600; }
+.api-status.testing { color: var(--accent); }
+.api-status.ok { color: var(--ok); }
+.api-status.bad { color: var(--danger); }
+.api-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.primary-btn { background: rgba(79,210,255,.18); border-color: var(--accent); color: var(--text); }
+.api-setup-card { width: min(520px, 94vw); max-height: 92vh; overflow: auto; }
+.cloud-banner {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; align-items: center;
+  margin: 8px 16px 0; padding: 12px 14px; border: 1px solid var(--accent);
+  border-radius: 14px; background: rgba(20, 60, 90, .45);
+}
+.cloud-banner[hidden] { display: none !important; }
+body:not(.developer-mode) .dev-only { display: none !important; }
+#view-settings.active { display: block; overflow: auto; }
+#view-settings .settings-form { padding-bottom: 28px; }
 .pulse-layout { display: grid; grid-template-columns: 1fr 280px; gap: 12px; }
 .news-item a { color: var(--accent-2); }
 .workbench { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }

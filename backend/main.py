@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -160,6 +160,14 @@ class SettingsUpdateRequest(BaseModel):
     voice_language: str | None = None
     hand_tracking: bool | None = None
     web_access: bool | None = None
+
+
+class SettingsTestRequest(BaseModel):
+    llm_api_key: str | None = None
+    llm_base_url: str | None = None
+    llm_model: str | None = None
+    llm_provider: str | None = None
+    skip: str | None = None
 
 
 class FileWriteRequest(BaseModel):
@@ -719,12 +727,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return get_settings()
 
     @app.post("/api/settings/test")
-    def test_settings() -> dict[str, Any]:
+    def test_settings(body: SettingsTestRequest = Body(default_factory=SettingsTestRequest)) -> dict[str, Any]:
         wrapper = KryptonApi.__new__(KryptonApi)
         wrapper.settings = settings
         wrapper.ctx = ctx
         wrapper.agent = agent
-        return wrapper.test_provider()
+        payload = body.model_dump(exclude_none=True)
+        return wrapper.test_provider(payload)
 
     @app.post("/api/attachments")
     def attachments(body: dict[str, Any]) -> dict[str, Any]:

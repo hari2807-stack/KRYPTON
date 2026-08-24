@@ -85,6 +85,8 @@ class AgentContext:
             self.settings.llm_model = str(saved["llm_model"])
         if saved.get("llm_provider"):
             self.settings.llm_provider = str(saved["llm_provider"])
+        elif saved.get("llm_api_key") and saved.get("cloud_ai_enabled", True):
+            self.settings.llm_provider = "auto"
         if saved.get("llm_temperature") is not None:
             try:
                 self.settings.llm_temperature = float(saved["llm_temperature"])

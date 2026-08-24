@@ -6,7 +6,7 @@
     <meta name="description" content="KRYPTON personal AI assistant" />
     <title>KRYPTON</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/assets/styles.css?v=25.0.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=26.0.0" />
   </head>
   <body>
     <div id="startup" class="startup" role="dialog" aria-label="KRYPTON startup">
@@ -27,6 +27,39 @@
           <button id="exit-cancel" type="button">Cancel</button>
           <button id="exit-confirm" class="danger-btn" type="button">Exit</button>
         </div>
+      </div>
+    </div>
+    <div id="api-setup" class="modal" hidden>
+      <div class="modal-card glass api-setup-card">
+        <h2>Cloud AI is not configured</h2>
+        <p class="muted">Enter your provider, API key and model to activate it. The key stays on this device and is never packed into the APK.</p>
+        <form id="api-setup-form" class="api-form" autocomplete="off">
+          <label class="field">AI Provider
+            <select name="preset" id="api-setup-preset">
+              <option value="openai">OpenAI</option>
+              <option value="groq">Groq</option>
+              <option value="openrouter">OpenRouter</option>
+              <option value="gemini">Google Gemini</option>
+              <option value="custom">Custom OpenAI-compatible</option>
+              <option value="local">Skip / Local</option>
+            </select>
+          </label>
+          <label class="field">API Key
+            <input name="llm_api_key" id="api-setup-key" type="password" placeholder="Paste API key" autocomplete="off" />
+          </label>
+          <label class="field">Model
+            <input name="llm_model" id="api-setup-model" placeholder="Model name" />
+          </label>
+          <label class="field">Base URL
+            <input name="llm_base_url" id="api-setup-url" placeholder="Optional base URL" />
+          </label>
+          <p id="api-setup-status" class="api-status" role="status">Cloud AI is not configured.</p>
+          <div class="modal-actions api-actions">
+            <button id="api-setup-skip" type="button">Skip / Local</button>
+            <button id="api-setup-test" type="button">Test connection</button>
+            <button id="api-setup-save" class="primary-btn" type="submit">Save &amp; Activate</button>
+          </div>
+        </form>
       </div>
     </div>
     <div id="camera-modal" class="modal" hidden>
@@ -78,7 +111,7 @@
         <div class="nav-group">
           <h2>Tools</h2>
           <button class="nav-btn" data-view="code" type="button">Code Editor</button>
-          <button class="nav-btn" data-view="systems" type="button">System</button>
+          <button class="nav-btn dev-only" data-view="systems" type="button">System</button>
           <button class="nav-btn" data-view="settings" type="button">⚙ Settings</button>
         </div>
       </nav>
@@ -117,10 +150,20 @@
                   <span id="jarvis-avatar-state" class="avatar-state-text">ready</span>
                 </div>
                 <aside class="version-card glass">
-                  <div>VERSION 25.0.0</div>
+                  <div>VERSION 26.0.0</div>
                   <div>MODEL: <span id="model-name">KRYPTON CORE</span></div>
                   <div>STATUS: <b id="ai-status">LOCAL</b></div>
                 </aside>
+              </div>
+              <div id="cloud-banner" class="cloud-banner" hidden>
+                <div>
+                  <strong>Cloud AI is not configured.</strong>
+                  Enter your provider, API key and model to activate it.
+                </div>
+                <div class="row">
+                  <button id="open-api-setup" type="button">Configure Cloud AI</button>
+                  <button id="banner-skip-local" class="ghost" type="button">Skip / Local</button>
+                </div>
               </div>
               <div class="console-meta">
                 <div id="chat-context" class="chat-context">New conversation</div>
@@ -206,7 +249,68 @@
               <div id="facts" class="facts"></div>
             </section>
             <section id="view-systems" class="view" data-view="systems"></section>
-            <section id="view-settings" class="view" data-view="settings"></section>
+            <section id="view-settings" class="view" data-view="settings">
+              <div class="panel-head"><h2>Settings</h2><span class="muted" id="settings-provider-label">Local</span></div>
+              <form id="settings-form" class="settings-form api-form" autocomplete="off">
+                <section class="api-panel panel">
+                  <h2>AI / API</h2>
+                  <p class="muted">Cloud AI is not configured. Enter your provider, API key and model to activate it.</p>
+                  <label class="field">AI Provider
+                    <select name="preset" id="settings-preset">
+                      <option value="openai">OpenAI</option>
+                      <option value="groq">Groq</option>
+                      <option value="openrouter">OpenRouter</option>
+                      <option value="gemini">Google Gemini</option>
+                      <option value="custom">Custom OpenAI-compatible</option>
+                      <option value="local">Skip / Local</option>
+                    </select>
+                  </label>
+                  <label class="field">API Key
+                    <input name="llm_api_key" id="settings-key" type="password" placeholder="Paste API key" autocomplete="off" />
+                  </label>
+                  <label class="field">Model
+                    <input name="llm_model" id="settings-model" placeholder="Model name" />
+                  </label>
+                  <label class="field">Base URL
+                    <input name="llm_base_url" id="settings-url" placeholder="Optional base URL" />
+                  </label>
+                  <p id="test-provider-out" class="api-status" role="status"></p>
+                  <div class="row api-actions">
+                    <button id="test-provider" type="button">Test connection</button>
+                    <button id="save-activate" class="primary-btn" type="submit">Save &amp; Activate</button>
+                  </div>
+                </section>
+                <h2>Voice</h2>
+                <label class="field check"><input name="voice_output" type="checkbox" /> Male voice output</label>
+                <label class="field">Language
+                  <select name="voice_language">
+                    <option value="auto">Auto (English / Hindi / Hinglish)</option>
+                    <option value="en">English</option>
+                    <option value="hi">Hindi</option>
+                  </select>
+                </label>
+                <h2>Web</h2>
+                <label class="field check"><input name="search_enabled" type="checkbox" checked /> Web access</label>
+                <h2>Camera</h2>
+                <p class="muted">Camera is requested only when you tap Camera or say “camera on”. Front preview is mirrored; saved photos are not flipped.</p>
+                <h2>Hand gestures</h2>
+                <label class="field check"><input name="hand_tracking" type="checkbox" /> Hand tracking in 3D Studio</label>
+                <h2>Memory</h2>
+                <p class="muted">Memories stay on this device.</p>
+                <h2>Appearance</h2>
+                <label class="field check"><input name="reduce_motion" type="checkbox" /> Reduce motion</label>
+                <h2>About</h2>
+                <p class="muted">KRYPTON 26.0.0. API keys stay in Android Keystore-backed storage and are never packed into the APK.</p>
+                <h2>Developer</h2>
+                <label class="field check"><input name="developer_mode" type="checkbox" /> Developer Mode (diagnostics)</label>
+                <div id="developer-extra" hidden>
+                  <label class="field check"><input name="reveal_tool_details" type="checkbox" /> Show tool payloads</label>
+                  <input name="llm_temperature" type="hidden" value="0.6" />
+                  <input name="cloud_ai_enabled" type="hidden" value="1" />
+                  <input name="local_only" type="hidden" value="" />
+                </div>
+              </form>
+            </section>
             <section id="view-command" class="view" data-view="command" hidden></section>
             <section id="view-plans" class="view" data-view="plans" hidden></section>
           </main>

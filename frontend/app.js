@@ -1385,6 +1385,8 @@ async function loadHealth() {
       aiStatus.style.color = health.llm_configured ? "#4fd2ff" : "#3ee0a0";
     }
     if (sysAi) sysAi.textContent = health.llm_configured ? "Cloud" : "Local";
+    setCloudBanner(!!health.llm_configured);
+    if (health.llm_configured) showApiSetup(false);
     updateSystemWidget();
     els.tools.innerHTML = "";
     els.toolStatus.innerHTML = "";
@@ -2000,7 +2002,7 @@ async function renderWorkspace() {
       <div class="file-list compact">${items.slice(0, 14).map((file) => `<div class="file-item" data-open="${escapeHtml(file.path)}" data-kind="${fileCategory(file.path)}">${escapeHtml(file.name || file.path.split("/").pop())}</div>`).join("") || '<p class="muted">Nothing here yet.</p>'}</div>
     </section>`;
   root.innerHTML = `
-    <div class="panel-head"><h2>Files</h2><span class="muted">Recent · Images · Documents · Code</span></div>
+    <div class="panel-head"><h2>Files</h2><input id="files-search" placeholder="Search files" /></div>
     <div class="workbench files-workbench">
       ${section("Recent", groups.recent)}
       ${section("Images", groups.images)}
@@ -2011,6 +2013,15 @@ async function renderWorkspace() {
   root.querySelectorAll("[data-open]").forEach((el) => {
     el.onclick = () => openWorkspaceFile(el.dataset.open);
   });
+  const search = document.getElementById("files-search");
+  if (search) {
+    search.oninput = () => {
+      const q = search.value.trim().toLowerCase();
+      root.querySelectorAll(".file-item").forEach((item) => {
+        item.hidden = !!(q && !item.textContent.toLowerCase().includes(q));
+      });
+    };
+  }
 }
 
 function fileCategory(path) {
@@ -2488,110 +2499,218 @@ async function renderSystems() {
   });
 }
 
-async function renderSettings() {
-  const root = document.getElementById("view-settings");
-  const data = await api("/api/settings");
-  state.revealTools = data.reveal_tool_details !== false;
-  state.reduceMotion = !!data.reduce_motion;
-  document.body.classList.toggle("reduce-motion", state.reduceMotion);
-  root.innerHTML = `
-    <div class="panel-head"><h2>Settings</h2><span class="muted">${escapeHtml(data.provider)}</span></div>
-    <form id="settings-form" class="settings-form">
-      <h2>AI Provider</h2>
-      <label class="muted">Provider
-        <select name="llm_provider">
-          <option value="auto"${(data.llm_provider || "auto") === "auto" ? " selected" : ""}>Auto</option>
-          <option value="openai-compatible"${data.llm_provider === "openai-compatible" ? " selected" : ""}>OpenAI-compatible</option>
-          <option value="local-reasoner"${data.llm_provider === "local-reasoner" ? " selected" : ""}>Local KRYPTON</option>
-        </select>
-      </label>
-      <label class="muted">API Base URL<input name="llm_base_url" value="${escapeHtml(data.llm_base_url)}" /></label>
-      <label class="muted">API Key ${data.llm_api_key_set ? `(${escapeHtml(data.llm_api_key_preview)})` : "(not stored in the APK)"}<input name="llm_api_key" type="password" placeholder="leave blank to keep" autocomplete="off" /></label>
-      <label class="muted">Model<input name="llm_model" value="${escapeHtml(data.llm_model)}" /></label>
-      <label class="muted">Temperature<input name="llm_temperature" type="number" min="0" max="2" step="0.1" value="${escapeHtml(String(data.llm_temperature ?? 0.6))}" /></label>
-      <label class="muted"><input name="cloud_ai_enabled" type="checkbox" ${data.cloud_ai_enabled !== false ? "checked" : ""} /> Enable cloud AI</label>
-      <label class="muted"><input name="local_only" type="checkbox" ${data.local_only ? "checked" : ""} /> Prefer local fallback</label>
-      <div class="row"><button type="submit">Save</button><button id="test-provider" type="button">Test connection</button></div>
-      <p id="test-provider-out" class="muted"></p>
-      <h2>Voice & language</h2>
-      <label class="muted"><input name="voice_output" type="checkbox" ${state.voiceOutput ? "checked" : ""} /> Male voice output</label>
-      <label class="muted">Language
-        <select name="voice_language">
-          <option value="auto"${(data.voice_language || "auto") === "auto" ? " selected" : ""}>Auto (English / Hindi / Hinglish)</option>
-          <option value="en"${data.voice_language === "en" ? " selected" : ""}>English</option>
-          <option value="hi"${data.voice_language === "hi" ? " selected" : ""}>Hindi</option>
-        </select>
-      </label>
-      <h2>Web</h2>
-      <label class="muted"><input name="search_enabled" type="checkbox" ${data.search_enabled ? "checked" : ""} /> Web access</label>
-      <h2>Camera</h2>
-      <p class="muted">Camera is requested only when you tap Camera or say “camera on”. Front preview is mirrored on screen; saved photos are not flipped.</p>
-      <h2>Hand gestures</h2>
-      <label class="muted"><input name="hand_tracking" type="checkbox" ${data.hand_tracking ? "checked" : ""} /> Hand tracking in 3D Studio</label>
-      <h2>Memory</h2>
-      <p class="muted">Memories stay on this device. Use the Memory agent to review or forget them.</p>
-      <h2>Appearance</h2>
-      <label class="muted"><input name="reduce_motion" type="checkbox" ${data.reduce_motion ? "checked" : ""} /> Reduce motion</label>
-      <h2>Notifications</h2>
-      <p class="muted">KRYPTON only shows a quiet local-agent notice while the app is running. It does not send promotional notifications.</p>
-      <h2>About</h2>
-      <p class="muted">KRYPTON ${escapeHtml(data.version || "25.0.0")} · local personal AI assistant. API keys stay in Android Keystore-backed app storage and are never packed into the APK.</p>
-      <h2>Developer</h2>
-      <label class="muted"><input name="developer_mode" type="checkbox" ${data.developer_mode ? "checked" : ""} /> Developer Mode (diagnostics)</label>
-      <div id="developer-extra" ${data.developer_mode ? "" : "hidden"}>
-        <label class="muted"><input name="reveal_tool_details" type="checkbox" ${data.reveal_tool_details ? "checked" : ""} /> Show tool payloads</label>
-      </div>
-    </form>
-    <p class="muted">API keys stay on this device. They are never hard-coded into the APK.</p>`;
-  document.getElementById("test-provider").onclick = async () => {
-    const out = document.getElementById("test-provider-out");
-    out.textContent = "Testing…";
-    try {
-      const result = await api("/api/settings/test", { method: "POST", body: "{}" });
-      out.textContent = result.ok ? `Connected (${result.mode} · ${result.model || ""}).` : (result.message || "Could not connect. Local assistant is still available.");
-    } catch (error) {
-      out.textContent = error.message;
-    }
+const API_PRESETS = {
+  openai: { provider: "openai-compatible", base: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+  groq: { provider: "openai-compatible", base: "https://api.groq.com/openai/v1", model: "llama-3.1-8b-instant" },
+  openrouter: { provider: "openai-compatible", base: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini" },
+  gemini: { provider: "openai-compatible", base: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.0-flash" },
+  custom: { provider: "openai-compatible", base: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+  local: { provider: "local-reasoner", base: "", model: "krypton-local-reasoner" },
+};
+
+function detectPreset(data) {
+  const url = String(data.llm_base_url || "");
+  if ((data.llm_provider || "") === "local-reasoner" || data.local_only) return "local";
+  if (url.includes("groq.com")) return "groq";
+  if (url.includes("openrouter.ai")) return "openrouter";
+  if (url.includes("generativelanguage.googleapis.com")) return "gemini";
+  if (url.includes("openai.com") || !url) return "openai";
+  return "custom";
+}
+
+function applyPresetToForm(form, presetId) {
+  const spec = API_PRESETS[presetId] || API_PRESETS.custom;
+  if (form.preset) form.preset.value = presetId;
+  if (form.llm_base_url && spec.base) form.llm_base_url.value = spec.base;
+  if (form.llm_model && spec.model && (!form.llm_model.value || presetId !== "custom")) form.llm_model.value = spec.model;
+  const local = presetId === "local";
+  ["llm_api_key", "llm_model", "llm_base_url"].forEach((name) => {
+    if (form[name]) form[name].disabled = local && name !== "llm_model";
+  });
+}
+
+function collectApiPayload(form) {
+  const presetId = (form.preset && form.preset.value) || "custom";
+  const spec = API_PRESETS[presetId] || API_PRESETS.custom;
+  const key = (form.llm_api_key && form.llm_api_key.value.trim()) || "";
+  return {
+    preset: presetId,
+    llm_provider: spec.provider,
+    llm_base_url: ((form.llm_base_url && form.llm_base_url.value.trim()) || spec.base || ""),
+    llm_model: ((form.llm_model && form.llm_model.value.trim()) || spec.model || ""),
+    llm_api_key: key,
+    cloud_ai_enabled: spec.provider !== "local-reasoner",
+    local_only: spec.provider === "local-reasoner",
   };
-  document.getElementById("settings-form").onsubmit = async (event) => {
+}
+
+function setApiStatus(el, state, text) {
+  if (!el) return;
+  el.className = `api-status ${state || ""}`;
+  el.textContent = text || "";
+}
+
+function setCloudBanner(configured) {
+  const banner = document.getElementById("cloud-banner");
+  if (!banner) return;
+  const skipped = localStorage.getItem("krypton.skipCloud") === "true";
+  banner.hidden = !!configured || skipped;
+}
+
+function showApiSetup(show) {
+  const modal = document.getElementById("api-setup");
+  if (!modal) return;
+  modal.hidden = !show;
+}
+
+async function skipLocalMode(statusEl) {
+  localStorage.setItem("krypton.skipCloud", "true");
+  const result = await api("/api/settings/test", { method: "POST", body: JSON.stringify({ skip: "local" }) });
+  setApiStatus(statusEl, "ok", result.message || "Using local KRYPTON.");
+  showApiSetup(false);
+  setCloudBanner(true);
+  await loadHealth();
+  return result;
+}
+
+async function testAndActivate(form, statusEl) {
+  const payload = collectApiPayload(form);
+  if (payload.llm_provider === "local-reasoner") return skipLocalMode(statusEl);
+  if (!payload.llm_api_key && !(form.llm_api_key && form.llm_api_key.placeholder && /keep|stored|••••/.test(form.llm_api_key.placeholder))) {
+    setApiStatus(statusEl, "bad", "Paste an API key, or choose Skip / Local.");
+    showApiSetup(true);
+    return { ok: false };
+  }
+  setApiStatus(statusEl, "testing", "Testing...");
+  try {
+    if (payload.llm_api_key && window.KryptonAndroid && window.KryptonAndroid.saveSecret) {
+      window.KryptonAndroid.saveSecret("llm_api_key", payload.llm_api_key);
+    }
+    const extra = form.id === "settings-form" ? collectSettingsExtras(form) : {};
+    const saveBody = { ...extra, ...payload };
+    if (!saveBody.llm_api_key) delete saveBody.llm_api_key;
+    if (!payload.llm_api_key) delete payload.llm_api_key;
+    await api("/api/settings", { method: "PUT", body: JSON.stringify(saveBody) });
+    const result = await api("/api/settings/test", { method: "POST", body: JSON.stringify(payload) });
+    if (result.ok && result.mode === "cloud") {
+      localStorage.removeItem("krypton.skipCloud");
+      setApiStatus(statusEl, "ok", result.message || "Cloud AI connected.");
+      showApiSetup(false);
+      setCloudBanner(true);
+      await loadHealth();
+      return result;
+    }
+    if (result.state === "local" || result.mode === "local") {
+      setApiStatus(statusEl, "ok", result.message || "Using local KRYPTON.");
+      showApiSetup(false);
+      await loadHealth();
+      return result;
+    }
+    setApiStatus(statusEl, "bad", result.message || "API is not working. Please provide another API.");
+    showApiSetup(true);
+    setCloudBanner(false);
+    return result;
+  } catch (error) {
+    setApiStatus(statusEl, "bad", error.message || "API is not working. Please provide another API.");
+    return { ok: false };
+  }
+}
+
+function collectSettingsExtras(form) {
+  return {
+    search_enabled: !!(form.search_enabled && form.search_enabled.checked),
+    web_access: !!(form.search_enabled && form.search_enabled.checked),
+    reveal_tool_details: !!(form.reveal_tool_details && form.reveal_tool_details.checked),
+    reduce_motion: !!(form.reduce_motion && form.reduce_motion.checked),
+    developer_mode: !!(form.developer_mode && form.developer_mode.checked),
+    voice_language: (form.voice_language && form.voice_language.value) || "auto",
+    hand_tracking: !!(form.hand_tracking && form.hand_tracking.checked),
+    llm_temperature: Number((form.llm_temperature && form.llm_temperature.value) || 0.6),
+  };
+}
+
+function bindApiForm(form, statusEl) {
+  if (!form || form.dataset.bound === "1") return;
+  form.dataset.bound = "1";
+  if (form.preset) {
+    form.preset.onchange = () => applyPresetToForm(form, form.preset.value);
+  }
+  form.onsubmit = async (event) => {
     event.preventDefault();
-    const form = event.target;
-    if (form.voice_output) {
+    if (form.id === "settings-form" && form.voice_output) {
       state.voiceOutput = form.voice_output.checked;
       localStorage.setItem("krypton.voiceOutput", state.voiceOutput ? "true" : "false");
       updateVoiceButtons();
       NativeVoice.setTtsEnabled(!!state.voiceOutput);
     }
-    const payload = {
-      llm_model: form.llm_model.value,
-      llm_base_url: form.llm_base_url.value,
-      llm_provider: form.llm_provider.value,
-      search_enabled: form.search_enabled.checked,
-      reveal_tool_details: !!(form.reveal_tool_details && form.reveal_tool_details.checked),
-      reduce_motion: form.reduce_motion.checked,
-      local_only: form.local_only.checked,
-      llm_temperature: Number(form.llm_temperature.value),
-      cloud_ai_enabled: form.cloud_ai_enabled.checked,
-      developer_mode: form.developer_mode.checked,
-      voice_language: form.voice_language.value,
-      hand_tracking: form.hand_tracking.checked,
-      web_access: form.search_enabled.checked,
-    };
-    if (form.llm_api_key.value.trim()) {
-      payload.llm_api_key = form.llm_api_key.value.trim();
-      try {
-        if (window.KryptonAndroid && window.KryptonAndroid.saveSecret) {
-          window.KryptonAndroid.saveSecret("llm_api_key", payload.llm_api_key);
-        }
-      } catch (_err) {}
+    await testAndActivate(form, statusEl);
+    if (form.id === "settings-form") {
+      applyDeveloperMode(!!(form.developer_mode && form.developer_mode.checked));
+      state.voiceLanguage = (form.voice_language && form.voice_language.value) || "auto";
+      if (NativeVoice.bridge && NativeVoice.bridge.setLanguage) NativeVoice.bridge.setLanguage(state.voiceLanguage);
     }
-    await api("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
-    applyDeveloperMode(form.developer_mode.checked);
-    state.voiceLanguage = form.voice_language.value;
-    if (NativeVoice.bridge && NativeVoice.bridge.setLanguage) NativeVoice.bridge.setLanguage(state.voiceLanguage);
-    await loadHealth();
-    renderSettings();
   };
+}
+
+function maybeShowApiSetup(configured) {
+  setCloudBanner(configured);
+  if (configured) {
+    showApiSetup(false);
+    return;
+  }
+  if (localStorage.getItem("krypton.skipCloud") === "true") {
+    showApiSetup(false);
+    setCloudBanner(false);
+    return;
+  }
+  showApiSetup(true);
+}
+
+async function renderSettings() {
+  const root = document.getElementById("view-settings");
+  const form = document.getElementById("settings-form");
+  const data = await api("/api/settings");
+  state.revealTools = data.reveal_tool_details !== false;
+  state.reduceMotion = !!data.reduce_motion;
+  document.body.classList.toggle("reduce-motion", state.reduceMotion);
+  const label = document.getElementById("settings-provider-label");
+  if (label) label.textContent = data.llm_configured ? "Cloud" : "Local";
+  if (!form) {
+    root.innerHTML = "<p class='muted'>Settings form failed to load.</p>";
+    return;
+  }
+  const preset = detectPreset(data);
+  applyPresetToForm(form, preset);
+  if (form.llm_base_url) form.llm_base_url.value = data.llm_base_url || form.llm_base_url.value;
+  if (form.llm_model) form.llm_model.value = data.llm_model || "";
+  if (form.llm_api_key) {
+    form.llm_api_key.value = "";
+    form.llm_api_key.placeholder = data.llm_api_key_set ? `stored ${data.llm_api_key_preview} — paste to replace` : "Paste API key";
+  }
+  if (form.voice_output) form.voice_output.checked = !!state.voiceOutput;
+  if (form.voice_language) form.voice_language.value = data.voice_language || "auto";
+  if (form.search_enabled) form.search_enabled.checked = !!data.search_enabled;
+  if (form.hand_tracking) form.hand_tracking.checked = !!data.hand_tracking;
+  if (form.reduce_motion) form.reduce_motion.checked = !!data.reduce_motion;
+  if (form.developer_mode) form.developer_mode.checked = !!data.developer_mode;
+  if (form.reveal_tool_details) form.reveal_tool_details.checked = !!data.reveal_tool_details;
+  if (form.llm_temperature) form.llm_temperature.value = String(data.llm_temperature ?? 0.6);
+  const extra = document.getElementById("developer-extra");
+  if (extra) extra.hidden = !data.developer_mode;
+  if (form.developer_mode) {
+    form.developer_mode.onchange = () => {
+      if (extra) extra.hidden = !form.developer_mode.checked;
+    };
+  }
+  const intro = form.querySelector(".api-panel .muted");
+  if (intro) {
+    intro.textContent = data.llm_configured
+      ? "Cloud AI is connected. You can replace the key without rebuilding the APK."
+      : "Cloud AI is not configured. Enter your provider, API key and model to activate it.";
+  }
+  bindApiForm(form, document.getElementById("test-provider-out"));
+  const testBtn = document.getElementById("test-provider");
+  if (testBtn) testBtn.onclick = () => testAndActivate(form, document.getElementById("test-provider-out"));
 }
 
 document.getElementById("new-session").onclick = startNewSession;
@@ -2732,6 +2851,29 @@ async function boot() {
   await loadRunHistory();
   const hash = location.hash.replace(/^#/, "");
   setView(TITLES[hash] && hash !== "command" ? hash : "chat");
+  bindCloudSetupChrome();
+  setTimeout(() => maybeShowApiSetup(!!settings.llm_configured), 1600);
+}
+
+function bindCloudSetupChrome() {
+  const setupForm = document.getElementById("api-setup-form");
+  const setupStatus = document.getElementById("api-setup-status");
+  if (setupForm) {
+    applyPresetToForm(setupForm, setupForm.preset ? setupForm.preset.value : "openai");
+    bindApiForm(setupForm, setupStatus);
+  }
+  const skip = document.getElementById("api-setup-skip");
+  if (skip) skip.onclick = () => skipLocalMode(setupStatus);
+  const test = document.getElementById("api-setup-test");
+  if (test) test.onclick = () => testAndActivate(setupForm, setupStatus);
+  const openBtn = document.getElementById("open-api-setup");
+  if (openBtn) openBtn.onclick = () => {
+    localStorage.removeItem("krypton.skipCloud");
+    showApiSetup(true);
+    setView("settings");
+  };
+  const bannerSkip = document.getElementById("banner-skip-local");
+  if (bannerSkip) bannerSkip.onclick = () => skipLocalMode(setupStatus);
 }
 
 window.addEventListener("hashchange", () => {

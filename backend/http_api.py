@@ -552,13 +552,48 @@ class KryptonApi:
         self.ctx.memory.log_activity("settings", "Updated model configuration", ok=True)
         return self.get_settings()
 
-    def test_provider(self) -> dict[str, Any]:
+    def test_provider(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
         settings = self.settings
+        body = body or {}
+        if str(body.get("skip") or "").lower() in {"1", "true", "local"} or str(body.get("llm_provider") or "").strip() == "local-reasoner":
+            settings.cloud_ai_enabled = False
+            settings.llm_provider = "local-reasoner"
+            saved = self.ctx.settings_file.load()
+            saved["cloud_ai_enabled"] = False
+            saved["llm_provider"] = "local-reasoner"
+            saved["local_only"] = True
+            self.ctx.settings_file.save(saved)
+            self.agent.llm = LLMClient(settings)
+            return {
+                "ok": True,
+                "mode": "local",
+                "state": "local",
+                "message": "Using local KRYPTON. You can add a cloud API later in Settings.",
+            }
+        applied = False
+        if body.get("llm_api_key"):
+            settings.llm_api_key = str(body["llm_api_key"]).strip()
+            applied = True
+        if body.get("llm_base_url"):
+            settings.llm_base_url = str(body["llm_base_url"]).strip() or settings.llm_base_url
+            applied = True
+        if body.get("llm_model"):
+            settings.llm_model = str(body["llm_model"]).strip() or settings.llm_model
+            applied = True
+        if body.get("llm_provider"):
+            settings.llm_provider = str(body["llm_provider"]).strip() or settings.llm_provider
+            applied = True
+        if applied:
+            settings.cloud_ai_enabled = True
+            if settings.llm_provider == "local-reasoner":
+                settings.llm_provider = "auto"
+            self.agent.llm = LLMClient(settings)
         if not settings.llm_configured:
             return {
                 "ok": False,
                 "mode": "local",
-                "message": "Cloud AI is off or not configured. Local KRYPTON is still available.",
+                "state": "missing",
+                "message": "Cloud AI is not configured. Enter your provider, API key and model to activate it.",
             }
         try:
             result = self.agent.llm.chat(
@@ -589,9 +624,19 @@ class KryptonApi:
                     tools_ok = True
             except Exception:
                 tools_ok = False
+            saved = self.ctx.settings_file.load()
+            saved["llm_api_key"] = settings.llm_api_key
+            saved["llm_base_url"] = settings.llm_base_url
+            saved["llm_model"] = settings.llm_model
+            saved["llm_provider"] = settings.llm_provider
+            saved["cloud_ai_enabled"] = True
+            saved["local_only"] = False
+            self.ctx.settings_file.save(saved)
             return {
                 "ok": True,
                 "mode": "cloud",
+                "state": "connected",
+                "message": "Cloud AI connected.",
                 "provider": result.get("provider") or "openai-compatible",
                 "model": settings.llm_model,
                 "sample": sample,
@@ -609,7 +654,8 @@ class KryptonApi:
             return {
                 "ok": False,
                 "mode": "error",
-                "message": "This API is not working. Please provide another API.",
+                "state": "failed",
+                "message": "API is not working. Please provide another API.",
                 "detail": redact(str(exc))[:180],
             }
 
