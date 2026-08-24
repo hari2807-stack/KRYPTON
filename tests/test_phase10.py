@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from backend import __version__
 from backend.agent import AgentContext, KryptonAgent
 from backend.agent.context_engine import build_operator_context
 from backend.agent.core import LocalReasoner
@@ -266,7 +267,7 @@ def test_no_new_database_tables(tmp_path: Path) -> None:
 def test_health_version_phase10(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "16.0.0"
+    assert health["version"] == __version__
     assert health["jobs"] is True
     assert "command" in health["modules"]
     assert "suggestions_count" in client.get("/api/operator").json()

@@ -20,6 +20,7 @@ from .operator import (
     operator_state_for,
     server_requires_approval,
 )
+from .dispatch import MultimodalDispatcher
 from .runtime import AgentContext
 from .runs import ACTIVE_STATUSES, run_state_for
 from .tools import ToolError
@@ -41,6 +42,9 @@ class KryptonAgent:
         self.ctx = ctx
         self.llm = LLMClient(ctx.settings)
         self._on_event: Callable[[dict[str, Any]], None] | None = None
+        self.dispatcher = MultimodalDispatcher(self)
+        self._dispatch_source = "typed"
+        self._dispatch_modality = None
 
     def _emit(self, event_type: str, **payload: Any) -> None:
         execution_id = payload.get("execution_id") or getattr(self, "_execution_id", None)
@@ -99,8 +103,14 @@ class KryptonAgent:
         user_message: str,
         on_event: Callable[[dict[str, Any]], None] | None = None,
         policy: dict[str, Any] | None = None,
+        source: str | None = None,
+        modality: str | None = None,
     ) -> dict[str, Any]:
         self._on_event = on_event
+        if source:
+            self._dispatch_source = source
+        if modality:
+            self._dispatch_modality = modality
         session = self.ctx.memory.get_or_create_session(session_id)
         self.ctx.memory.add_message(session["id"], "user", user_message)
         effective_policy = merge_policy(getattr(self.ctx, "policy", DEFAULT_POLICY), policy)
@@ -192,7 +202,7 @@ class KryptonAgent:
             pass
         self.ctx.runs.detach(execution["id"])
         self._on_event = None
-        return {
+        payload = {
             "session": session,
             "message": stored,
             "reply": result["reply"],
@@ -201,6 +211,17 @@ class KryptonAgent:
             "error": result.get("error"),
             "execution": execution,
         }
+        try:
+            payload["dispatch"] = self.dispatcher.observe(
+                user_message,
+                payload,
+                source=getattr(self, "_dispatch_source", None) or "typed",
+                modality=getattr(self, "_dispatch_modality", None),
+                started_at=execution.get("_start_time"),
+            )
+        except Exception:
+            pass
+        return payload
 
     def cancel(self, execution_id: str) -> dict[str, Any]:
         execution = self.ctx.memory.get_execution(execution_id)

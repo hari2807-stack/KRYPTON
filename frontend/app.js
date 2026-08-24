@@ -899,8 +899,11 @@ function setSending(sending) {
 async function loadHealth() {
   try {
     const health = await api("/health");
+    const diagnostics = await api("/api/diagnostics").catch(() => null);
+    const degraded = diagnostics && diagnostics.degraded_mode;
     els.health.textContent = health.llm_configured ? "online · llm" : "online · local";
-    els.health.className = "dot ok";
+    if (degraded) els.health.textContent += " · degraded";
+    els.health.className = degraded ? "dot warn" : "dot ok";
     els.mode.textContent = health.llm_configured ? "llm os" : "local-first os";
     els.tools.innerHTML = "";
     els.toolStatus.innerHTML = "";
@@ -1240,7 +1243,7 @@ async function startNewSession() {
   els.prompt.focus();
 }
 
-async function sendMessage(raw) {
+async function sendMessage(raw, source = "typed") {
   const message = (raw || "").trim();
   if (!message || state.sending) return;
   setView("chat");
@@ -1253,11 +1256,11 @@ async function sendMessage(raw) {
   try {
     let data = null;
     try {
-      data = await streamRequest("/api/chat/stream", { message, session_id: state.sessionId }, live);
+      data = await streamRequest("/api/chat/stream", { message, session_id: state.sessionId, source }, live);
     } catch (_error) {
       data = await api("/api/chat", {
         method: "POST",
-        body: JSON.stringify({ message, session_id: state.sessionId }),
+        body: JSON.stringify({ message, session_id: state.sessionId, source }),
       });
       hydrateTimelineFromExecution(live, data.execution);
     }
@@ -1730,18 +1733,31 @@ async function renderPlans() {
 
 async function renderSystems() {
   const root = document.getElementById("view-systems");
-  const [tools, activity, status, runs, health] = await Promise.all([
+  const [tools, activity, status, runs, health, diagnostics, resilience] = await Promise.all([
     api("/api/tools"),
     api("/api/activity"),
     api("/api/status"),
     api("/api/executions?limit=12").catch(() => ({ executions: [] })),
     api("/api/tools/health").catch(() => ({ tools: {} })),
+    api("/api/diagnostics").catch(() => null),
+    api("/api/resilience").catch(() => ({ subsystems: {}, status: "healthy" })),
   ]);
   const toolRuns = activity.activity.filter((item) => item.kind === "tool" || item.kind === "terminal");
   const executions = runs.executions || [];
   const healthData = health.tools || {};
+  const subsystems = (resilience && resilience.subsystems) || {};
+  const dispatches = (diagnostics && diagnostics.telemetry && diagnostics.telemetry.recent_dispatches) || [];
+  const latency = (diagnostics && diagnostics.telemetry && diagnostics.telemetry.latency_ms) || {};
   root.innerHTML = `
-    <div class="panel-head"><h2>Systems</h2><span class="muted">${status.mode} · ${tools.tools.length} tools ready</span></div>
+    <div class="panel-head"><h2>Systems</h2><span class="muted">${status.mode} · ${tools.tools.length} tools ready · <span class="badge ${escapeHtml((resilience && resilience.status) || "healthy")}">${escapeHtml((resilience && resilience.status) || "healthy")}</span></span></div>
+    <p class="muted">Heartbeat age ${escapeHtml(String((diagnostics && diagnostics.heartbeat && diagnostics.heartbeat.age_ms) || 0))}ms · dispatch p50 ${escapeHtml(String(latency.p50 || 0))}ms · p95 ${escapeHtml(String(latency.p95 || 0))}ms</p>
+    <h2>Subsystems</h2>
+    <div class="task-list">${Object.keys(subsystems).map((name) => {
+      const item = subsystems[name] || {};
+      const resetBtn = item.status && item.status !== "healthy" ? ` <button class="tiny reset-subsystem-btn" data-reset-subsystem="${escapeHtml(name)}" type="button">Reset</button>` : "";
+      return `<div class="card"><h3>${escapeHtml(name)} <span class="badge ${escapeHtml(item.status || "healthy")}">${escapeHtml(item.status || "healthy")}</span></h3><p class="muted">ok ${item.success_count || 0} · fail ${item.failure_count || 0}${item.reason ? ` · ${escapeHtml(item.reason)}` : ""}${resetBtn}</p></div>`;
+    }).join("") || '<p class="muted">No subsystem telemetry yet.</p>'}</div>
+    <h2>Tools</h2>
     <div class="task-list">${tools.tools.map((tool) => {
       const last = toolRuns.find((item) => (item.title || "").includes(tool.name));
       const metric = healthData[tool.name] || {};
@@ -1750,12 +1766,20 @@ async function renderSystems() {
       const resetBtn = metric.tripped ? ` <button class="tiny reset-tool-btn" data-reset-tool="${escapeHtml(tool.name)}" type="button">Reset</button>` : "";
       return `<div class="card"><h3>${tool.name}${statusBadge}</h3><p class="muted">${escapeHtml(tool.description)}</p><p class="muted">${last ? `${last.ok ? "last ok" : "last failed"} · ${escapeHtml(last.detail || last.title)}` : "ready · no recent execution"}${stats}${resetBtn}</p></div>`;
     }).join("")}</div>
+    <h2>Recent dispatches</h2>
+    <div class="live-list">${dispatches.map((item) => `<div class="activity-item"><b>${escapeHtml(item.source || "typed")}</b> ${escapeHtml(item.modality || "text")} · ${escapeHtml(item.status || "")} · ${escapeHtml((item.message || "").slice(0, 48))}</div>`).join("") || '<p class="muted">No dispatches yet.</p>'}</div>
     <h2>Run history</h2>
     <div class="live-list">${executions.map((run) => `<div class="activity-item" data-run="${escapeHtml(run.id)}"><b>#${escapeHtml(String(run.run_seq || ""))}</b> ${escapeHtml(run.run_state || run.status)} · ${escapeHtml((run.intent || "").slice(0, 40))}</div>`).join("") || '<p class="muted">No executions yet.</p>'}</div>`;
   root.querySelectorAll("[data-run]").forEach((row) => { row.onclick = () => openRunReplay(row.dataset.run); });
   root.querySelectorAll("[data-reset-tool]").forEach((btn) => {
     btn.onclick = async () => {
       await api(`/api/tools/${encodeURIComponent(btn.dataset.resetTool)}/reset`, { method: "POST" });
+      renderSystems();
+    };
+  });
+  root.querySelectorAll("[data-reset-subsystem]").forEach((btn) => {
+    btn.onclick = async () => {
+      await api(`/api/resilience/${encodeURIComponent(btn.dataset.resetSubsystem)}/reset`, { method: "POST" });
       renderSystems();
     };
   });
@@ -1896,7 +1920,7 @@ function toggleVoiceInput(targetInputEl) {
         if (els.chatVoiceBtn) els.chatVoiceBtn.classList.remove("recording");
         setAvatarState("thinking");
         if (targetInputEl) targetInputEl.value = text;
-        sendMessage(text);
+        sendMessage(text, "voice");
       },
       () => {
         state.listening = false;

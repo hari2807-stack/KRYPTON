@@ -17,7 +17,9 @@ from .agent.operator import DEFAULT_POLICY, OPERATOR_STATES, merge_policy
 from .agent.runs import ACTIVE_STATUSES
 from .agent.stream import sse_response
 from .agent.suggestions import build_suggestions
+from .agent.dispatch import classify_modality
 from .agent.events import redact
+from .agent.resilience import SUBSYSTEMS
 from .config import Settings, load_settings
 from .news import fetch_research
 from .workspace import WorkspaceError
@@ -29,6 +31,16 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1)
     session_id: str | None = None
     policy: dict[str, Any] | None = None
+    source: str | None = None
+    modality: str | None = None
+
+
+class DispatchRequest(BaseModel):
+    message: str = Field(min_length=1)
+    session_id: str | None = None
+    policy: dict[str, Any] | None = None
+    source: str | None = "typed"
+    modality: str | None = None
 
 
 class PolicyUpdateRequest(BaseModel):
@@ -195,6 +207,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "rate_limiting": True,
             "checkpoints": True,
             "tool_health": True,
+            "diagnostics": True,
+            "multimodal_dispatch": True,
+            "operational_resilience": True,
             "modules": [
                 "command",
                 "chat",
@@ -294,6 +309,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def reset_tool_circuit(name: str) -> dict[str, Any]:
         try:
             metric = ctx.tools.reset_health(name)
+            ctx.resilience.sync_from_tools(ctx.tools)
             ctx.memory.log_activity("tool", f"Reset circuit breaker for {name}", ok=True)
             return {"status": "ok", "tool": metric}
         except Exception as exc:
@@ -501,7 +517,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         body = body or JobStartRequest()
         session_id = body.session_id or existing.get("session_id")
         message = job_dispatch_message(existing.get("title") or "", existing.get("notes") or "")
-        result = agent.run(session_id, message)
+        result = agent.dispatcher.dispatch(message, source="job", session_id=session_id, modality="job")
         new_execution = result.get("execution") or {}
         existing["execution_id"] = new_execution.get("id")
         existing["status"] = "linked"
@@ -509,17 +525,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         job = ctx.memory.save_job(existing)
         ctx.memory.log_activity("job", f"Started {job['kind']}", job["title"], ok=True)
         return {"job": job, **{k: v for k, v in result.items() if k != "job"}}
-
-    @app.post("/api/memory")
-    def add_memory(body: RememberRequest) -> dict[str, Any]:
-        return {"fact": ctx.memory.remember(body.key, body.value, body.category)}
-
-    @app.delete("/api/memory/{key}")
-    def delete_memory(key: str) -> dict[str, Any]:
-        deleted = ctx.memory.delete_fact(key)
-        if not deleted:
-            raise HTTPException(status_code=404, detail="Fact not found")
-        return {"deleted": key}
 
     @app.get("/api/tasks")
     def list_tasks() -> dict[str, Any]:
@@ -598,7 +603,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/news")
     def news(q: str = "artificial intelligence") -> dict[str, Any]:
-        return fetch_research(q, timeout=settings.request_timeout_seconds)
+        data = fetch_research(q, timeout=settings.request_timeout_seconds)
+        if data.get("errors"):
+            ctx.resilience.record_failure("news", "; ".join(str(item) for item in data["errors"][:3]))
+        elif data.get("items"):
+            ctx.resilience.record_success("news")
+        ctx.telemetry.record("news_fetch", query=q, status=data.get("status"), count=len(data.get("items") or []))
+        return data
 
     @app.get("/api/settings")
     def get_settings() -> dict[str, Any]:
@@ -660,7 +671,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not message:
             raise HTTPException(status_code=400, detail="Message is required")
         try:
-            return agent.run(body.session_id, message, policy=body.policy)
+            return agent.dispatcher.dispatch(
+                message,
+                source=body.source or "typed",
+                session_id=body.session_id,
+                policy=body.policy,
+                modality=body.modality,
+            )
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -669,7 +686,70 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         message = body.message.strip()
         if not message:
             raise HTTPException(status_code=400, detail="Message is required")
-        return sse_response(lambda emit: agent.run(body.session_id, message, on_event=emit, policy=body.policy))
+        return sse_response(
+            lambda emit: agent.dispatcher.dispatch(
+                message,
+                source=body.source or "typed",
+                session_id=body.session_id,
+                policy=body.policy,
+                modality=body.modality,
+                on_event=emit,
+            )
+        )
+
+    @app.post("/api/dispatch")
+    def unified_dispatch(body: DispatchRequest) -> dict[str, Any]:
+        message = body.message.strip()
+        if not message:
+            raise HTTPException(status_code=400, detail="Message is required")
+        classified = body.modality or classify_modality(message, body.source or "typed")
+        return agent.dispatcher.dispatch(
+            message,
+            source=body.source or "typed",
+            session_id=body.session_id,
+            policy=body.policy,
+            modality=classified,
+        )
+
+    @app.get("/api/dispatch")
+    def list_dispatches(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+        return {"dispatches": agent.dispatcher.recent(limit=limit)}
+
+    @app.get("/api/diagnostics")
+    def diagnostics() -> dict[str, Any]:
+        ctx.resilience.touch()
+        ctx.resilience.sync_from_tools(ctx.tools)
+        resilience = ctx.resilience.snapshot()
+        telemetry = ctx.telemetry.snapshot()
+        try:
+            tools = ctx.tools.get_health()
+        except Exception:
+            tools = {}
+        return {
+            "version": __version__,
+            "status": resilience.get("status") or "healthy",
+            "degraded_mode": resilience.get("degraded_mode", False),
+            "heartbeat": resilience.get("heartbeat") or {},
+            "subsystems": resilience.get("subsystems") or {},
+            "tools": tools,
+            "telemetry": telemetry,
+            "policy_audit_count": len(getattr(ctx, "policy_audit", [])),
+            "memory_audit_count": len(getattr(ctx, "memory_audit", [])),
+        }
+
+    @app.get("/api/resilience")
+    def resilience_status() -> dict[str, Any]:
+        ctx.resilience.sync_from_tools(ctx.tools)
+        return ctx.resilience.snapshot()
+
+    @app.post("/api/resilience/{subsystem}/reset")
+    def reset_subsystem(subsystem: str) -> dict[str, Any]:
+        if subsystem not in SUBSYSTEMS:
+            raise HTTPException(status_code=404, detail=f"Unknown subsystem: {subsystem}")
+        metric = ctx.resilience.reset(subsystem)
+        ctx.memory.log_activity("resilience", f"Reset subsystem {subsystem}", ok=True)
+        ctx.telemetry.record("subsystem_reset", subsystem=subsystem)
+        return {"status": "ok", "subsystem": metric}
 
     @app.post("/api/system/checkpoint/export")
     def export_checkpoint(body: CheckpointExportRequest | None = None) -> dict[str, Any]:

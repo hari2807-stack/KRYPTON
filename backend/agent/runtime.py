@@ -7,7 +7,9 @@ from ..config import Settings, load_settings
 from ..workspace import SettingsFile, Workspace
 from .memory import MemoryStore
 from .operator import DEFAULT_POLICY, merge_policy
+from .resilience import SystemResilience
 from .runs import RunRegistry
+from .telemetry import DiagnosticTelemetry
 from .tools import ToolRegistry, default_tools
 
 
@@ -22,6 +24,8 @@ class AgentContext:
         self.policy: dict[str, Any] = merge_policy(DEFAULT_POLICY, {})
         self.policy_audit: list[dict[str, Any]] = []
         self.memory_audit: list[dict[str, Any]] = []
+        self.resilience = SystemResilience()
+        self.telemetry = DiagnosticTelemetry()
         self._apply_saved_settings()
         self.tools = ToolRegistry()
         default_tools(self.tools, self)

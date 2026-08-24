@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from backend import __version__
 from backend.agent import AgentContext, KryptonAgent
 from backend.agent.core import LocalReasoner
 from backend.agent.events import contains_secret, sanitize_secret_content
@@ -42,7 +43,7 @@ def make_client(tmp_path: Path) -> TestClient:
 def test_health_and_version_phase15(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "16.0.0"
+    assert health["version"] == __version__
     assert health["jobs"] is True
     assert health["policy"] is True
     assert health["policy_audit"] is True

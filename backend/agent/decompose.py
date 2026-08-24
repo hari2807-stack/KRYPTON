@@ -31,6 +31,8 @@ EXPECTED_RESULTS = {
     "read_file": "file content string at the requested path",
     "write_file": "workspace file exists at the written path",
     "delete_file": "path no longer present in the workspace tree",
+    "get_news": "news articles or search items for query",
+    "display_3d_object": "3D object displayed status with model name",
 }
 
 TITLES = {
@@ -46,6 +48,8 @@ TITLES = {
     "read_file": "Read workspace file",
     "write_file": "Write workspace file",
     "delete_file": "Delete workspace file",
+    "get_news": "Fetch latest news headlines",
+    "display_3d_object": "Display 3D object in workspace",
 }
 
 

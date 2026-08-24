@@ -9,6 +9,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
+from backend import __version__
 from backend.agent import AgentContext, KryptonAgent
 from backend.agent.core import LocalReasoner
 from backend.agent.operator import DEFAULT_POLICY, is_path_protected, is_tool_allowed, merge_policy
@@ -41,7 +42,7 @@ def make_client(tmp_path: Path) -> TestClient:
 def test_health_and_version_phase14(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "16.0.0"
+    assert health["version"] == __version__
     assert health["jobs"] is True
     assert health["policy"] is True
     assert health["policy_audit"] is True
@@ -130,7 +131,7 @@ def test_phase14_checkpoint_export_and_import(tmp_path: Path) -> None:
     export_res = client1.post("/api/system/checkpoint/export", json={})
     assert export_res.status_code == 200
     checkpoint = export_res.json()["checkpoint"]
-    assert checkpoint["version"] == "16.0.0"
+    assert checkpoint["version"] == __version__
     assert any(f["key"] == "project_phase" for f in checkpoint.get("facts", []))
     assert any(t["title"] == "Verify Phase 14 Checkpoints" for t in checkpoint.get("tasks", []))
     assert any(f.get("path") == "notes/checkpoint_test.txt" for f in checkpoint.get("workspace", []))

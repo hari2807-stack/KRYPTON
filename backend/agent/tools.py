@@ -15,6 +15,7 @@ from urllib.parse import unquote
 
 import httpx
 
+from ..news import fetch_research
 from .events import sanitize_secret_content
 
 if TYPE_CHECKING:

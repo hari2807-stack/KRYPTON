@@ -6,6 +6,7 @@ from pathlib import Path
 import httpx
 from fastapi.testclient import TestClient
 
+from backend import __version__
 from backend.agent import AgentContext, KryptonAgent
 from backend.agent.events import redact
 from backend.agent.providers import OpenAICompatibleProvider
@@ -249,5 +250,5 @@ def test_provider_stream_fallback(tmp_path: Path, monkeypatch) -> None:
 def test_health_reports_sse(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "16.0.0"
+    assert health["version"] == __version__
     assert health["streaming"] == "sse"
