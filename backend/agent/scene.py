@@ -85,6 +85,12 @@ KIND_ALIASES = {
     "dino": "dinosaur",
     "t rex": "dinosaur",
     "trex": "dinosaur",
+    "pen": "pen",
+    "pencil": "pen",
+    "moon": "moon",
+    "luna": "moon",
+    "brain": "brain",
+    "mind": "brain",
     "machine": "machine",
     "gadget": "machine",
     "contraption": "machine",
@@ -122,6 +128,9 @@ SPAWN_KINDS = {
     "human",
     "dinosaur",
     "machine",
+    "pen",
+    "moon",
+    "brain",
 }
 
 PART_NAMES = (
@@ -1396,6 +1405,8 @@ def _is_device_request(lower: str) -> bool:
     return bool(
         re.search(r"\b(flashlight|torch|volume|brightness|wi-?fi|bluetooth|hotspot|tethering)\b", lower)
         or re.search(r"\bopen\b.{0,24}\b(settings|youtube|github|chrome|maps|gmail)\b", lower)
+        or re.search(r"\b(youtube|yt)\b.{0,12}\b(kholo|khol|chalao)\b", lower)
+        or re.search(r"\b(kholo|khol|chalao)\b.{0,12}\b(youtube|yt)\b", lower)
         or re.search(r"\b(device status|phone status)\b", lower)
     )
 
@@ -1500,11 +1511,9 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
         name, kind = spawn_match
         args = {"name": name, "category": "model", "scale": 1.0, "color": _color_from_text(lower) or "#5fe0a5"}
         hologram_create = bool(re.search(r"\b(hologram|holographic)\b", lower) or re.search(r"\bbring\b", lower))
-        if hologram_create:
-            steps.append({"name": "search_3d_asset", "arguments": {"query": f"{name} glb gltf 3d model"}})
-            steps.append({"name": "import_3d_asset", "arguments": {"name": name, "kind": kind}})
-        else:
-            steps.append({"name": "display_3d_object", "arguments": args})
+        steps.append({"name": "display_3d_object", "arguments": args})
+        if hologram_create or re.search(r"\bhologram|holographic\b", lower):
+            steps[-1]["arguments"]["category"] = "hologram"
         if re.search(r"\brotat", lower) and not re.search(r"\b(beside|next to|behind|in front)\b", lower):
             steps.append({"name": "edit_3d_scene", "arguments": {"op": "animate", "animation": "rotate"}})
         if hologram_create or re.search(r"\bhologram|holographic\b", lower):
@@ -1723,7 +1732,8 @@ _KIND_TOKEN_RE = re.compile(
     r"\b(train|locomotive|engine|earth|globe|planet|dna|helix|galaxy|solar(?:\s+system)?|"
     r"particle(?:s|\s+galaxy)?|rocket|house|home|motorcycle|motorbike|bike|turbine|"
     r"car|cube|sphere|pyramid|cylinder|torus|robot|building|tree|airplane|boat|model|mesh|object|"
-    r"phone|smartphone|chair|heart|molecule|satellite|human|person|dinosaur|dino|spaceship|starship|machine)\b"
+    r"phone|smartphone|chair|heart|molecule|satellite|human|person|dinosaur|dino|spaceship|starship|machine|"
+    r"pen|pencil|moon|brain|atom)\b"
 )
 _GENERIC_KINDS = {"model", "mesh", "object"}
 _SUBJECT_STOPWORDS = {

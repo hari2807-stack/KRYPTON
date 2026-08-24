@@ -24,7 +24,7 @@ from .agent.resilience import SUBSYSTEMS
 from .config import Settings, load_settings
 from .news import fetch_research
 from .workspace import WorkspaceError
-from .http_api import KryptonApi, frontend_dir, job_dispatch_message as _shared_job_dispatch_message
+from .http_api import ApiError, KryptonApi, frontend_dir, job_dispatch_message as _shared_job_dispatch_message
 
 FRONTEND_DIR = frontend_dir()
 
@@ -584,19 +584,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/workspace/file")
     def workspace_read(path: str = Query(min_length=1)) -> dict[str, Any]:
+        wrapper = KryptonApi.__new__(KryptonApi)
+        wrapper.settings = settings
+        wrapper.ctx = ctx
+        wrapper.agent = agent
         try:
-            return ctx.workspace.read_file(path)
-        except WorkspaceError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return wrapper.workspace_read(path)
+        except ApiError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     @app.put("/api/workspace/file")
     def workspace_write(body: FileWriteRequest) -> dict[str, Any]:
+        wrapper = KryptonApi.__new__(KryptonApi)
+        wrapper.settings = settings
+        wrapper.ctx = ctx
+        wrapper.agent = agent
         try:
-            written = ctx.workspace.write_file(body.path, body.content)
-            ctx.memory.log_activity("workspace", f"Wrote {body.path}", ok=True)
-            return written
-        except WorkspaceError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return wrapper.workspace_write(body.path, body.content)
+        except ApiError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     @app.post("/api/workspace/mkdir")
     def workspace_mkdir(body: MkdirRequest) -> dict[str, Any]:
@@ -640,6 +646,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         saved = ctx.settings_file.load()
         key = settings.llm_api_key.strip()
         return {
+            "version": __version__,
             "llm_configured": settings.llm_configured,
             "llm_api_key_set": bool(key),
             "llm_api_key_preview": ("••••" + key[-4:]) if len(key) >= 4 else ("set" if key else ""),

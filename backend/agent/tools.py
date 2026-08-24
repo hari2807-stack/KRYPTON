@@ -18,7 +18,7 @@ import httpx
 from ..news import fetch_article, fetch_research
 from .events import sanitize_secret_content
 from .intel import analyze_bytes, fetch_webpage
-from .projects import scaffold_project as build_project
+from .projects import apply_dark_mode, scaffold_project as build_project
 from .scene import generate_scene_code, search_3d_assets
 
 if TYPE_CHECKING:
@@ -476,7 +476,11 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
         return result
 
     def scaffold_project(kind: str = "webapp") -> dict[str, Any]:
-        payload = build_project(kind)
+        key = (kind or "").strip().lower()
+        if key == "dark_mode":
+            payload = apply_dark_mode(ctx.workspace)
+        else:
+            payload = build_project(kind)
         written = []
         for rel, body in (payload.get("files") or {}).items():
             ctx.workspace.write_file(rel, body)

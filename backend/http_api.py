@@ -24,6 +24,7 @@ from .agent.runs import ACTIVE_STATUSES
 from .agent.suggestions import build_suggestions
 from .config import Settings, load_settings
 from .news import fetch_research
+from .agent.routing import file_kind, looks_like_prompt_path
 from .workspace import WorkspaceError
 
 
@@ -408,12 +409,29 @@ class KryptonApi:
 
     def workspace_read(self, path: str) -> dict[str, Any]:
         try:
-            return self.ctx.workspace.read_file(path)
+            kind = file_kind(path)
+            if kind in {"image", "pdf"}:
+                import base64
+
+                blob = self.ctx.workspace.read_bytes(path)
+                return {
+                    "path": path,
+                    "kind": kind,
+                    "encoding": "base64",
+                    "content_base64": base64.b64encode(blob["bytes"]).decode("ascii"),
+                    "size": blob["size"],
+                    "content": "",
+                }
+            data = self.ctx.workspace.read_file(path)
+            data["kind"] = kind
+            return data
         except WorkspaceError as exc:
             raise ApiError(400, str(exc)) from exc
 
     def workspace_write(self, path: str, content: str = "") -> dict[str, Any]:
         try:
+            if looks_like_prompt_path(path):
+                raise WorkspaceError("Use a real filename such as calculator.py, not the chat prompt.")
             written = self.ctx.workspace.write_file(path, content)
             self.ctx.memory.log_activity("workspace", f"Wrote {path}", ok=True)
             return written
@@ -458,6 +476,7 @@ class KryptonApi:
         saved = self.ctx.settings_file.load()
         key = settings.llm_api_key.strip()
         return {
+            "version": __version__,
             "llm_configured": settings.llm_configured,
             "llm_api_key_set": bool(key),
             "llm_api_key_preview": ("••••" + key[-4:]) if len(key) >= 4 else ("set" if key else ""),
@@ -546,16 +565,53 @@ class KryptonApi:
                 [{"role": "user", "content": "Reply with the single word pong."}],
                 [],
             )
-            sample = (result.get("content") or "").strip()[:120]
+            sample = redact((result.get("content") or "").strip()[:120])
+            tools_ok = False
+            stream_ok = bool(result.get("streamed"))
+            try:
+                streamed = self.agent.llm.chat_stream(
+                    [{"role": "user", "content": "Reply with the single word pong."}],
+                    [],
+                    on_delta=None,
+                )
+                stream_ok = True
+                if streamed.get("content"):
+                    sample = redact((streamed.get("content") or "").strip()[:120])
+            except Exception:
+                stream_ok = False
+            try:
+                probed = self.agent.llm.chat(
+                    [{"role": "user", "content": "Call no tools. Reply pong."}],
+                    self.ctx.tools.schemas()[:1],
+                )
+                tools_ok = True
+                if probed.get("tool_calls"):
+                    tools_ok = True
+            except Exception:
+                tools_ok = False
             return {
                 "ok": True,
                 "mode": "cloud",
                 "provider": result.get("provider") or "openai-compatible",
                 "model": settings.llm_model,
                 "sample": sample,
+                "streaming": stream_ok,
+                "tools": tools_ok,
+                "auth": "ok",
             }
         except Exception as exc:
-            return {"ok": False, "mode": "error", "message": str(exc)}
+            settings.cloud_ai_enabled = False
+            saved = self.ctx.settings_file.load()
+            saved["cloud_ai_enabled"] = False
+            saved["llm_provider"] = "local-reasoner"
+            self.ctx.settings_file.save(saved)
+            self.agent.llm = LLMClient(settings)
+            return {
+                "ok": False,
+                "mode": "error",
+                "message": "This API is not working. Please provide another API.",
+                "detail": redact(str(exc))[:180],
+            }
 
     def ingest_attachment(self, body: dict[str, Any]) -> dict[str, Any]:
         import base64

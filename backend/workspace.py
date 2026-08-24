@@ -104,6 +104,9 @@ class Workspace:
 
     def write_file(self, rel: str, content: str) -> dict[str, Any]:
         target = self.resolve(rel)
+        name = target.name
+        if " " in name and "." not in name:
+            raise WorkspaceError("Use a real filename such as calculator.py, not the chat prompt.")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
         return {"path": rel, "size": target.stat().st_size}
@@ -173,3 +176,7 @@ class SettingsFile:
     def save(self, payload: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        try:
+            os.chmod(self.path, 0o600)
+        except OSError:
+            pass

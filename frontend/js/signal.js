@@ -489,6 +489,23 @@
       if (partOn("shaft") || partOn("engine")) {
         lines.push(0, 0, -s * 0.7, 0, 0, s * 0.7);
       }
+    } else if (t.includes("moon") || t.includes("luna")) {
+      pushSphere(triangles, s * 0.7, 0, 0, 0, 8, 10);
+      pushSphere(triangles, s * 0.12, s * 0.28, s * 0.22, s * 0.18, 4, 6);
+      pushSphere(triangles, s * 0.08, -s * 0.3, s * 0.1, -s * 0.2, 4, 6);
+    } else if (t.includes("brain") || t.includes("mind")) {
+      pushSphere(triangles, s * 0.55, 0, s * 0.08, 0, 7, 9);
+      pushSphere(triangles, s * 0.42, -s * 0.12, -s * 0.05, s * 0.1, 6, 8);
+      for (let i = 0; i < 8; i++) {
+        const a = (i * Math.PI) / 4;
+        lines.push(Math.cos(a) * s * 0.5, s * 0.2, Math.sin(a) * s * 0.5, Math.cos(a) * s * 0.35, -s * 0.15, Math.sin(a) * s * 0.35);
+      }
+    } else if (t.includes("pen") || t.includes("pencil")) {
+      pushBox(triangles, -s * 0.08, -s * 0.85, -s * 0.08, s * 0.08, s * 0.55, s * 0.08);
+      pushBoxEdges(lines, -s * 0.08, -s * 0.85, -s * 0.08, s * 0.08, s * 0.55, s * 0.08);
+      lines.push(0, s * 0.55, 0, 0, s * 0.95, 0);
+      triangles.push(-s * 0.08, s * 0.55, 0, s * 0.08, s * 0.55, 0, 0, s * 0.95, 0);
+      pushBox(triangles, -s * 0.1, -s * 0.95, -s * 0.1, s * 0.1, -s * 0.85, s * 0.1);
     } else if (t.includes("heart") || t.includes("organ")) {
       pushSphere(triangles, s * 0.32, -s * 0.16, s * 0.12, 0, 8, 10);
       pushSphere(triangles, s * 0.32, s * 0.16, s * 0.12, 0, 8, 10);

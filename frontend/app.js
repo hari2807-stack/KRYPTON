@@ -190,6 +190,10 @@ const NativeVoice = {
   speak(text) {
     if (this.bridge && this.bridge.speak) this.bridge.speak(text || "");
   },
+  speakForced(text) {
+    if (this.bridge && this.bridge.speakForced) this.bridge.speakForced(text || "");
+    else if (this.bridge && this.bridge.speak) this.bridge.speak(text || "");
+  },
   stopSpeaking() {
     if (this.bridge && this.bridge.stopSpeaking) this.bridge.stopSpeaking();
   },
@@ -574,10 +578,7 @@ function setView(name, fromHash) {
   if (!state.sessionId) els.title.textContent = TITLES[name] || name;
   document.body.dataset.view = name;
   const widget = document.getElementById("system-widget");
-  if (widget) {
-    const show = name === "chat" && !state.systemDismissed;
-    widget.hidden = !show;
-  }
+  if (widget) widget.hidden = true;
   closeRail();
   const loaders = {
     command: renderCommand,
@@ -1726,6 +1727,12 @@ async function startNewSession() {
 async function sendMessage(raw, source = "typed") {
   const message = (raw || "").trim();
   if (!message || state.sending) return;
+  if (/\b(camera on|open camera|start camera|camera on karo)\b/i.test(message)) {
+    addMessage("user", message);
+    startCamera();
+    addMessage("assistant", "Camera is on. Capture a photo when you are ready.");
+    return;
+  }
   setView("chat");
   setSending(true);
   const token = state.sendToken;
@@ -1806,12 +1813,17 @@ async function sendMessage(raw, source = "typed") {
     ]);
     if (window.KryptonSignal) window.KryptonSignal.reload();
     const usedScene = (data.tool_calls || []).some((call) => isSceneTool(call.name) && call.ok !== false);
-    if (usedScene) await refreshScene(true);
+    if (usedScene) {
+      setView("signal");
+      await refreshScene(true);
+    }
     const usedCode = (data.tool_calls || []).some((call) => ["write_file", "scaffold_project", "run_python"].includes(call.name) && call.ok !== false);
     if (usedCode) {
       const created = (data.tool_calls || []).find((call) => call.name === "scaffold_project" && call.ok !== false);
-      const entry = created && created.result && (created.result.entry || (created.result.written || [])[0]);
-      if (entry) {
+      const written = (data.tool_calls || []).find((call) => call.name === "write_file" && call.ok !== false);
+      const entry = (created && created.result && (created.result.entry || (created.result.written || [])[0]))
+        || (written && written.result && written.result.path);
+      if (entry && isCodePath(entry)) {
         state.filePath = entry;
         if (!state.tabs.includes(entry)) state.tabs.push(entry);
       }
@@ -1976,65 +1988,83 @@ async function renderCommand() {
 
 async function renderWorkspace() {
   const root = document.getElementById("view-workspace");
-  const [status, files, tasks, news, memory] = await Promise.all([
-    api("/api/status"),
-    api("/api/workspace/files"),
-    api("/api/tasks"),
-    api("/api/news?q=artificial%20intelligence").catch(() => ({ items: [] })),
-    api("/api/memory").catch(() => ({ facts: [] })),
-  ]);
-  const fileItems = files.files || [];
-  const notes = fileItems.filter((f) => f.kind === "file" && (f.path.startsWith("notes/") || f.path.endsWith(".md")));
-  const codeFiles = fileItems.filter((f) => f.kind === "file");
-  const openTasks = tasks.tasks.filter((t) => t.status === "open");
-  root.innerHTML = `
-    <div class="panel-head"><h2>Workspace</h2><span class="muted">one project surface · files · notes · tasks · research · chat</span></div>
-    <div class="workbench">
-      <section class="panel">
-        <h2>Project files</h2>
-        <div class="file-list compact">${codeFiles.slice(0, 12).map((file) => `<div class="file-item" data-open="${escapeHtml(file.path)}">${escapeHtml(file.path)}</div>`).join("") || '<p class="muted">No files yet.</p>'}</div>
-        <button class="tiny" data-go="code" type="button">Open code workspace</button>
-      </section>
-      <section class="panel">
-        <h2>Notes</h2>
-        <div class="live-list">${notes.map((file) => `<div class="activity-item" data-open="${escapeHtml(file.path)}">${escapeHtml(file.path)}</div>`).join("") || '<p class="muted">Add notes/inbox.md or any markdown file.</p>'}</div>
-        <button class="tiny" data-go="memory" type="button">Memory</button>
-      </section>
-      <section class="panel">
-        <h2>Tasks</h2>
-        <div class="live-list">${openTasks.slice(0, 6).map((task) => `<div class="activity-item"><b>${escapeHtml(task.priority || "normal")}</b> ${escapeHtml(task.title)}</div>`).join("") || '<p class="muted">No open tasks.</p>'}</div>
-        <button class="tiny" data-go="plans" type="button">Plans</button>
-      </section>
-      <section class="panel">
-        <h2>Research</h2>
-        <div class="live-list">${(news.items || []).slice(0, 4).map((item) => `<div class="activity-item"><b>${escapeHtml(item.source)}</b> ${escapeHtml(item.title)}</div>`).join("") || '<p class="muted">Pulse feed empty.</p>'}</div>
-        <button class="tiny" data-go="pulse" type="button">Open pulse</button>
-      </section>
-      <section class="panel">
-        <h2>Conversation</h2>
-        <p class="muted">${status.current_session ? escapeHtml(status.current_session.title) : "Start from the console."}</p>
-        <p class="muted">${status.counts.sessions} sessions · ${memory.facts.length} memories</p>
-        <button class="tiny" data-go="chat" type="button">Open console</button>
-      </section>
-      <section class="panel">
-        <h2>Signal</h2>
-        <p class="muted">Holographic 3D creator. Voice and text edit the same scene.</p>
-        <button class="tiny" data-go="signal" type="button">Enter signal space</button>
-      </section>
-    </div>`;
-  root.querySelectorAll("[data-go]").forEach((el) => { el.onclick = () => setView(el.dataset.go); });
-  root.querySelectorAll("[data-open]").forEach((el) => {
-    el.onclick = () => { state.filePath = el.dataset.open; setView("code"); };
+  const files = ((await api("/api/workspace/files")).files || []).filter((item) => item.kind === "file");
+  const groups = { recent: files.slice(-12).reverse(), images: [], documents: [], code: [], other: [] };
+  files.forEach((file) => {
+    const bucket = fileCategory(file.path);
+    groups[bucket].push(file);
   });
+  const section = (title, items) => `
+    <section class="panel">
+      <h2>${title}</h2>
+      <div class="file-list compact">${items.slice(0, 14).map((file) => `<div class="file-item" data-open="${escapeHtml(file.path)}" data-kind="${fileCategory(file.path)}">${escapeHtml(file.name || file.path.split("/").pop())}</div>`).join("") || '<p class="muted">Nothing here yet.</p>'}</div>
+    </section>`;
+  root.innerHTML = `
+    <div class="panel-head"><h2>Files</h2><span class="muted">Recent · Images · Documents · Code</span></div>
+    <div class="workbench files-workbench">
+      ${section("Recent", groups.recent)}
+      ${section("Images", groups.images)}
+      ${section("Documents", groups.documents)}
+      ${section("Code", groups.code)}
+      ${section("Other", groups.other)}
+    </div>`;
+  root.querySelectorAll("[data-open]").forEach((el) => {
+    el.onclick = () => openWorkspaceFile(el.dataset.open);
+  });
+}
+
+function fileCategory(path) {
+  const lower = String(path || "").toLowerCase();
+  if (/\.(png|jpe?g|gif|webp|svg)$/.test(lower)) return "images";
+  if (/\.(pdf|docx?|txt|md)$/.test(lower)) return "documents";
+  if (/\.(py|js|ts|html?|css|json|sh)$/.test(lower)) return "code";
+  return "other";
+}
+
+function isCodePath(path) {
+  const name = String(path || "").split("/").pop();
+  if (!name || looksLikePromptPath(name)) return false;
+  return /\.(py|js|ts|html?|css|json|md|txt|sh)$/i.test(name);
+}
+
+function looksLikePromptPath(path) {
+  const name = String(path || "").split("/").pop().trim();
+  if (!name) return true;
+  if (/\s/.test(name) && !name.includes(".")) return true;
+  return /^(create|make|build|write|generate)\b/i.test(name);
+}
+
+function isImagePath(path) {
+  return /\.(png|jpe?g|gif|webp|svg)$/i.test(path || "");
+}
+
+function isPdfPath(path) {
+  return /\.pdf$/i.test(path || "");
+}
+
+async function openWorkspaceFile(path) {
+  if (isImagePath(path) || isPdfPath(path)) {
+    state.filePath = path;
+    setView("code");
+    return;
+  }
+  if (/\.html?$/i.test(path)) {
+    state.filePath = path;
+    setView("code");
+    return;
+  }
+  state.filePath = path;
+  setView("code");
 }
 
 async function openFile(path, kind) {
   if (kind === "dir") return;
+  if (looksLikePromptPath(path)) return;
   if (state.filePath && document.getElementById("editor")) {
     state.buffers[state.filePath] = document.getElementById("editor").value;
   }
   state.filePath = path;
-  if (!state.tabs.includes(path)) state.tabs.push(path);
+  if (!isImagePath(path) && !isPdfPath(path) && !state.tabs.includes(path)) state.tabs.push(path);
   await renderCode();
 }
 
@@ -2042,22 +2072,36 @@ async function renderCode() {
   const root = document.getElementById("view-code");
   const listing = await api("/api/workspace/files");
   const files = listing.files;
-  if (!files.find((item) => item.path === state.filePath && item.kind === "file")) {
-    const first = files.find((item) => item.kind === "file");
-    if (first) state.filePath = first.path;
+  if (!files.find((item) => item.path === state.filePath && item.kind === "file") || looksLikePromptPath(state.filePath) || isImagePath(state.filePath)) {
+    const first = files.find((item) => item.kind === "file" && isCodePath(item.path))
+      || files.find((item) => item.kind === "file" && !looksLikePromptPath(item.path) && !isImagePath(item.path));
+    if (first && (!state.filePath || looksLikePromptPath(state.filePath))) state.filePath = first.path;
   }
-  let content = state.buffers[state.filePath];
-  if (content == null) {
+  const mediaFile = isImagePath(state.filePath) || isPdfPath(state.filePath);
+  let content = mediaFile ? "" : state.buffers[state.filePath];
+  let mediaSrc = "";
+  if (content == null || mediaFile) {
     try {
-      content = (await api(`/api/workspace/file?path=${encodeURIComponent(state.filePath)}`)).content;
-      state.buffers[state.filePath] = content;
+      const data = await api(`/api/workspace/file?path=${encodeURIComponent(state.filePath)}`);
+      if (data.content_base64) {
+        const mime = isPdfPath(state.filePath) ? "application/pdf" : (/\.png$/i.test(state.filePath) ? "image/png" : /\.webp$/i.test(state.filePath) ? "image/webp" : /\.gif$/i.test(state.filePath) ? "image/gif" : "image/jpeg");
+        mediaSrc = `data:${mime};base64,${data.content_base64}`;
+      } else {
+        content = data.content || "";
+        state.buffers[state.filePath] = content;
+      }
     } catch (_error) {
       content = "";
     }
   }
   const dirty = !!state.dirty[state.filePath];
   const htmlPreview = findHtmlPreview(files);
-  const showPreview = Boolean(htmlPreview);
+  const showPreview = Boolean(htmlPreview) && !mediaFile;
+  const viewer = mediaFile
+    ? (isPdfPath(state.filePath)
+      ? `<iframe class="file-viewer" title="Document" src="${mediaSrc}"></iframe>`
+      : `<img class="file-viewer" alt="" src="${mediaSrc}" />`)
+    : `<textarea id="editor" class="editor" spellcheck="false"></textarea>`;
   root.innerHTML = `
     <div class="code-layout ${showPreview ? "has-preview" : "no-preview"}">
       <div class="code-toolbar">
@@ -2080,8 +2124,8 @@ async function renderCode() {
       </div>
       <div class="editor-pane">
         <div class="tabs">${state.tabs.map((tab) => `<div class="tab${tab === state.filePath ? " active" : ""}" data-tab="${escapeHtml(tab)}">${escapeHtml(tab)}${state.dirty[tab] ? ' <span class="dirty">●</span>' : ""}<button class="tab-close" data-close="${escapeHtml(tab)}" type="button" aria-label="Close">×</button></div>`).join("")}</div>
-        <div class="editor-meta muted">${escapeHtml(state.filePath)} · ${dirty ? "unsaved" : "saved"}</div>
-        <textarea id="editor" class="editor" spellcheck="false"></textarea>
+        <div class="editor-meta muted">${escapeHtml(state.filePath || "")} · ${mediaFile ? (isPdfPath(state.filePath) ? "document" : "image") : (dirty ? "unsaved" : "saved")}</div>
+        ${viewer}
       </div>
       <div class="preview-pane${showPreview ? "" : " collapsed"}">
         <h2>Live Preview</h2>
@@ -2090,13 +2134,15 @@ async function renderCode() {
       <pre id="term-out" class="term">Console · allowlisted commands only</pre>
     </div>`;
   const editor = document.getElementById("editor");
-  editor.value = content;
-  editor.oninput = () => {
-    state.dirty[state.filePath] = true;
-    state.buffers[state.filePath] = editor.value;
-    const meta = root.querySelector(".editor-meta");
-    if (meta) meta.textContent = `${state.filePath} · unsaved · no language server`;
-  };
+  if (editor) {
+    editor.value = content || "";
+    editor.oninput = () => {
+      state.dirty[state.filePath] = true;
+      state.buffers[state.filePath] = editor.value;
+      const meta = root.querySelector(".editor-meta");
+      if (meta) meta.textContent = `${state.filePath} · unsaved`;
+    };
+  }
   root.querySelectorAll(".file-item").forEach((item) => {
     item.onclick = () => openFile(item.dataset.path, item.dataset.kind);
   });
@@ -2121,6 +2167,10 @@ async function renderCode() {
     event.preventDefault();
     const path = document.getElementById("new-path").value.trim();
     if (!path) return;
+    if (looksLikePromptPath(path) && !path.endsWith("/")) {
+      await sendMessage(path);
+      return;
+    }
     if (path.endsWith("/")) await api("/api/workspace/mkdir", { method: "POST", body: JSON.stringify({ path: path.replace(/\/$/, "") }) });
     else {
       await api("/api/workspace/file", { method: "PUT", body: JSON.stringify({ path, content: "" }) });
@@ -2131,6 +2181,7 @@ async function renderCode() {
     await renderCode();
   };
   document.getElementById("save-file").onclick = async () => {
+    if (!editor) return;
     await api("/api/workspace/file", { method: "PUT", body: JSON.stringify({ path: state.filePath, content: editor.value }) });
     state.dirty[state.filePath] = false;
     state.buffers[state.filePath] = editor.value;
@@ -2191,8 +2242,23 @@ async function renderCode() {
   }
   const newBtn = document.getElementById("new-file-btn");
   if (newBtn) newBtn.onclick = () => document.getElementById("new-path") && document.getElementById("new-path").focus();
-  document.getElementById("ai-file").onclick = () => sendMessage(`Explain and review this workspace file ${state.filePath}:\n\n${editor.value.slice(0, 2500)}`);
+  document.getElementById("ai-file").onclick = () => {
+    const ask = window.prompt("Ask KRYPTON to build or edit this project");
+    if (ask) sendMessage(ask);
+  };
   updateLivePreview(files);
+}
+
+function speakAloud(text, lang) {
+  const clean = jarvisSpeakText(String(text || ""));
+  if (!clean) return;
+  setAvatarState("speaking");
+  if (lang && NativeVoice.setLanguage) NativeVoice.setLanguage(lang);
+  if (nativeVoiceActive()) {
+    NativeVoice.speakForced(clean);
+  } else {
+    VoiceProvider.speak(clean, null, () => setAvatarState("idle"), () => setAvatarState("idle"));
+  }
 }
 
 function findHtmlPreview(files) {
@@ -2259,7 +2325,7 @@ async function renderPulse(query = "artificial intelligence") {
         <button type="submit">Search</button>
         <button id="pulse-refresh" class="tiny" type="button">Refresh</button>
       </form>
-      <div class="pulse-layout">
+      <div class="pulse-layout${items[0] && items[0].snippet ? "" : " no-preview"}">
         <div class="news-grid">
           ${items.map((item, index) => `
             <article class="news-item" data-index="${index}">
@@ -2279,16 +2345,32 @@ async function renderPulse(query = "artificial intelligence") {
         </aside>
       </div>`;
     const preview = document.getElementById("pulse-preview");
-    const show = (item) => {
-      preview.innerHTML = `<h2>Preview</h2>
-        <p><a href="${escapeHtml(item.url)}" target="_blank" rel="noreferrer">${escapeHtml(item.title)}</a></p>
-        <p class="muted">Source: ${escapeHtml(item.source)} · ${escapeHtml(item.category || "live")} · ${escapeHtml(item.published_at || "")}</p>
-        <p class="muted">${escapeHtml(plainText(item.snippet) || "No preview text from the source.")}</p>
-        <button id="preview-speak-btn" class="tiny" type="button">🔊 Read Aloud</button>`;
+    const show = async (item) => {
+      preview.classList.remove("collapsed");
+      preview.innerHTML = `<h2>Preview</h2><p class="muted">Opening article…</p>`;
+      let body = plainText(item.snippet);
+      try {
+        const page = await api("/api/web/read", { method: "POST", body: JSON.stringify({ url: item.url }) });
+        body = plainText(page.summary || page.snippet || page.text || body);
+      } catch (_err) {
+        body = body || "";
+      }
+      if (!body) {
+        preview.innerHTML = `<h2>Preview</h2>
+          <p><a href="${escapeHtml(item.url)}" target="_blank" rel="noreferrer">${escapeHtml(item.title)}</a></p>
+          <p class="muted">No article text is available from this source. Open the link to read it.</p>
+          <button id="preview-speak-btn" class="tiny" type="button">🔊 Read Aloud</button>`;
+      } else {
+        preview.innerHTML = `<h2>Preview</h2>
+          <p><a href="${escapeHtml(item.url)}" target="_blank" rel="noreferrer">${escapeHtml(item.title)}</a></p>
+          <p class="muted">Source: ${escapeHtml(item.source)}</p>
+          <p>${escapeHtml(body.slice(0, 900))}</p>
+          <button id="preview-speak-btn" class="tiny" type="button">🔊 Read Aloud</button>`;
+      }
       const speakBtn = document.getElementById("preview-speak-btn");
       if (speakBtn) {
         speakBtn.onclick = () => {
-          VoiceProvider.speak(`${item.title}. Reported by ${item.source}. ${plainText(item.snippet)}`);
+          speakAloud(`${item.title}. ${body || item.source}`, state.voiceLanguage === "hi" ? "hi" : "auto");
         };
       }
     };
@@ -2304,7 +2386,7 @@ async function renderPulse(query = "artificial intelligence") {
         event.stopPropagation();
         const item = items[Number(btn.dataset.speak)];
         if (item) {
-          VoiceProvider.speak(`${item.title}. Reported by ${item.source}. ${plainText(item.snippet)}`);
+          speakAloud(`${item.title}. Reported by ${item.source}. ${plainText(item.snippet)}`, state.voiceLanguage === "hi" ? "hi" : "auto");
         }
       };
     });
@@ -2440,13 +2522,25 @@ async function renderSettings() {
           <option value="hi"${data.voice_language === "hi" ? " selected" : ""}>Hindi</option>
         </select>
       </label>
-      <h2>Capabilities</h2>
+      <h2>Web</h2>
       <label class="muted"><input name="search_enabled" type="checkbox" ${data.search_enabled ? "checked" : ""} /> Web access</label>
+      <h2>Camera</h2>
+      <p class="muted">Camera is requested only when you tap Camera or say “camera on”. Front preview is mirrored on screen; saved photos are not flipped.</p>
+      <h2>Hand gestures</h2>
       <label class="muted"><input name="hand_tracking" type="checkbox" ${data.hand_tracking ? "checked" : ""} /> Hand tracking in 3D Studio</label>
+      <h2>Memory</h2>
+      <p class="muted">Memories stay on this device. Use the Memory agent to review or forget them.</p>
+      <h2>Appearance</h2>
       <label class="muted"><input name="reduce_motion" type="checkbox" ${data.reduce_motion ? "checked" : ""} /> Reduce motion</label>
+      <h2>Notifications</h2>
+      <p class="muted">KRYPTON only shows a quiet local-agent notice while the app is running. It does not send promotional notifications.</p>
+      <h2>About</h2>
+      <p class="muted">KRYPTON ${escapeHtml(data.version || "24.0.0")} · local personal AI assistant. API keys are stored in app-private storage and are never packed into the APK.</p>
       <h2>Developer</h2>
       <label class="muted"><input name="developer_mode" type="checkbox" ${data.developer_mode ? "checked" : ""} /> Developer Mode (diagnostics)</label>
-      <label class="muted"><input name="reveal_tool_details" type="checkbox" ${data.reveal_tool_details ? "checked" : ""} /> Show tool payloads</label>
+      <div id="developer-extra" ${data.developer_mode ? "" : "hidden"}>
+        <label class="muted"><input name="reveal_tool_details" type="checkbox" ${data.reveal_tool_details ? "checked" : ""} /> Show tool payloads</label>
+      </div>
     </form>
     <p class="muted">API keys stay on this device. They are never hard-coded into the APK.</p>`;
   document.getElementById("test-provider").onclick = async () => {
@@ -2473,7 +2567,7 @@ async function renderSettings() {
       llm_base_url: form.llm_base_url.value,
       llm_provider: form.llm_provider.value,
       search_enabled: form.search_enabled.checked,
-      reveal_tool_details: form.reveal_tool_details.checked,
+      reveal_tool_details: !!(form.reveal_tool_details && form.reveal_tool_details.checked),
       reduce_motion: form.reduce_motion.checked,
       local_only: form.local_only.checked,
       llm_temperature: Number(form.llm_temperature.value),
@@ -2483,7 +2577,14 @@ async function renderSettings() {
       hand_tracking: form.hand_tracking.checked,
       web_access: form.search_enabled.checked,
     };
-    if (form.llm_api_key.value.trim()) payload.llm_api_key = form.llm_api_key.value.trim();
+    if (form.llm_api_key.value.trim()) {
+      payload.llm_api_key = form.llm_api_key.value.trim();
+      try {
+        if (window.KryptonAndroid && window.KryptonAndroid.saveSecret) {
+          window.KryptonAndroid.saveSecret("llm_api_key", payload.llm_api_key);
+        }
+      } catch (_err) {}
+    }
     await api("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
     applyDeveloperMode(form.developer_mode.checked);
     state.voiceLanguage = form.voice_language.value;
@@ -2654,14 +2755,9 @@ function applyDeveloperMode(on) {
 function playStartup() {
   const overlay = document.getElementById("startup");
   const status = document.getElementById("startup-status");
-  const steps = ["Initializing", "Awakening KRYPTON", "Ready"];
-  let i = 0;
-  const tick = setInterval(() => {
-    i += 1;
-    if (status) status.textContent = steps[Math.min(i, steps.length - 1)];
-    if (i >= steps.length) clearInterval(tick);
-  }, 420);
-  setTimeout(() => overlay && overlay.classList.add("done"), 2200);
+  if (overlay) overlay.classList.add("play");
+  if (status) status.textContent = "READY";
+  setTimeout(() => overlay && overlay.classList.add("done"), 1500);
 }
 
 async function updateSystemWidget() {

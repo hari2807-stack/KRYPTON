@@ -6,14 +6,18 @@
     <meta name="description" content="KRYPTON personal AI assistant" />
     <title>KRYPTON</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/assets/styles.css?v=23.0.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=24.0.0" />
   </head>
   <body>
     <div id="startup" class="startup" role="dialog" aria-label="KRYPTON startup">
-      <div class="startup-mark">
-        <img src="/assets/logo.svg" alt="KRYPTON" />
+      <div class="startup-stage">
+        <div class="startup-energy" aria-hidden="true"></div>
+        <div class="startup-frame" aria-hidden="true"></div>
+        <img class="startup-logo" src="/assets/logo.svg" alt="KRYPTON" />
+        <p class="startup-word">KRYPTON</p>
+        <span class="startup-sweep" aria-hidden="true"></span>
       </div>
-      <p id="startup-status">Initializing</p>
+      <p id="startup-status">READY</p>
     </div>
 
     <div id="exit-modal" class="modal" hidden>
@@ -112,7 +116,7 @@
                   <span id="jarvis-avatar-state" class="avatar-state-text">ready</span>
                 </div>
                 <aside class="version-card glass">
-                  <div>VERSION 23.0.0</div>
+                  <div>VERSION 24.0.0</div>
                   <div>MODEL: <span id="model-name">KRYPTON CORE</span></div>
                   <div>STATUS: <b id="ai-status">LOCAL</b></div>
                 </aside>

@@ -47,7 +47,7 @@ class MainActivity : Activity() {
         val settings: WebSettings = webView.settings
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
-        settings.mediaPlaybackRequiresUserGesture = false
+        settings.mediaPlaybackRequiresUserGesture = true
         settings.allowContentAccess = true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
@@ -124,6 +124,11 @@ class MainActivity : Activity() {
     override fun onPause() {
         if (::voice.isInitialized) voice.onPause()
         super.onPause()
+    }
+
+    override fun onStop() {
+        if (::voice.isInitialized) voice.onPause()
+        super.onStop()
     }
 
     override fun onDestroy() {
@@ -237,6 +242,16 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun exitApp() {
             runOnUiThread { finish() }
+        }
+
+        @JavascriptInterface
+        fun saveSecret(name: String?, value: String?) {
+            val key = name?.trim().orEmpty()
+            if (key.isEmpty()) return
+            getSharedPreferences("krypton.secure", MODE_PRIVATE)
+                .edit()
+                .putString(key, value ?: "")
+                .apply()
         }
     }
 

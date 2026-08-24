@@ -246,6 +246,12 @@ def plan_device_steps(message: str) -> list[dict[str, Any]]:
         if domain_match:
             steps.append({"name": "open_url", "arguments": {"url": domain_match.group(1)}})
 
+    hindi_yt = re.search(r"\b(youtube|yt)\b", lower) and re.search(
+        r"\b(open|launch|start|kholo|khol|chalao|play)\b", lower
+    )
+    if hindi_yt and not re.search(r"\bfile\b", lower) and not any(step["name"] == "open_app" for step in steps):
+        steps.append({"name": "open_app", "arguments": {"name": "youtube"}})
+
     if not steps:
         open_match = re.search(r"\bopen\b\s+(?:the\s+)?(.+?)\s*$", lower)
         if open_match:

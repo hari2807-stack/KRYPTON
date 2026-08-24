@@ -63,8 +63,13 @@ class AgentService : Service() {
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(NotificationManager::class.java)
-        val channel = NotificationChannel(CHANNEL_ID, "KRYPTON agent", NotificationManager.IMPORTANCE_LOW)
+        val channel = NotificationChannel(CHANNEL_ID, "KRYPTON agent", NotificationManager.IMPORTANCE_MIN)
         channel.setShowBadge(false)
+        channel.setSound(null, null)
+        channel.enableVibration(false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            channel.setShowBadge(false)
+        }
         manager.createNotificationChannel(channel)
     }
 
@@ -80,6 +85,8 @@ class AgentService : Service() {
             .setContentText(text)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setOngoing(true)
+            .setSound(null)
+            .setOnlyAlertOnce(true)
             .build()
     }
 

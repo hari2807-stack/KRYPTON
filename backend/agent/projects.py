@@ -27,6 +27,8 @@ def detect_project_kind(message: str) -> str | None:
         return "webapp"
     if re.search(r"\b(api|backend)\b", lower) and re.search(r"\b(create|build|make|generate|scaffold)\b", lower):
         return "api"
+    if re.search(r"\bdark mode\b", lower):
+        return "dark_mode"
     return None
 
 
@@ -491,11 +493,48 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 '''
-    readme = "# Python calculator\n\nRun `python3 calc.py 12*8` in Coding Studio. Expressions stay inside a tiny AST sandbox.\n"
+    readme = "# Python calculator\n\nRun `python3 calculator.py 12*8` in Coding Studio. Expressions stay inside a tiny AST sandbox.\n"
     return {
+        "projects/python_calculator/calculator.py": calc.replace("calc.py", "calculator.py"),
         "projects/python_calculator/calc.py": calc,
         "projects/python_calculator/README.md": readme,
     }
+
+
+def apply_dark_mode(workspace: Any) -> dict[str, Any]:
+    snippet = "\n/* krypton-dark-mode */\nhtml,body{background:#070b12;color:#e8f6ff}\nbutton,input,select,textarea{background:#132433;color:#e8f6ff;border-color:#245}\n"
+    written: dict[str, str] = {}
+    files = []
+    try:
+        files = workspace.list_tree()
+    except Exception:
+        files = []
+    css_files = [item["path"] for item in files if item.get("kind") == "file" and str(item.get("path") or "").endswith(".css")]
+    html_files = [item["path"] for item in files if item.get("kind") == "file" and str(item.get("path") or "").endswith(".html")]
+    targets = css_files or []
+    if not targets and html_files:
+        targets = html_files[:1]
+    if not targets:
+        path = "projects/webapp/styles.css"
+        body = "body{font-family:sans-serif}" + snippet
+        written[path] = body
+        return {"kind": "dark_mode", "files": written, "entry": path, "preview": "", "backend": ""}
+    for path in targets[:6]:
+        try:
+            current = workspace.read_file(path).get("content") or ""
+        except Exception:
+            current = ""
+        if "krypton-dark-mode" in current:
+            written[path] = current
+            continue
+        if path.endswith(".html") and "</head>" in current:
+            body = current.replace("</head>", f"<style>{snippet}</style></head>")
+        else:
+            body = current + snippet
+        written[path] = body
+    entry = next(iter(written), "")
+    preview = next((path for path in written if path.endswith(".html")), next((item for item in html_files), entry))
+    return {"kind": "dark_mode", "files": written, "entry": entry, "preview": preview, "backend": ""}
 
 
 TEMPLATES = {

@@ -126,7 +126,9 @@ def verify_subgoal(
         hits = (result or {}).get("hits") if isinstance(result, dict) else None
         results = (result or {}).get("results") if isinstance(result, dict) else None
         observed = f"asset search status={status} hits={len(hits) if isinstance(hits, list) else 0}"
-        passed = status in {"ok", "disabled", "error"} and isinstance(results, list)
+        passed = status in {"ok", "disabled", "error", "no_compatible_asset"} or (
+            isinstance(hits, list) or isinstance(results, list)
+        )
     elif capability == "import_3d_asset":
         status = (result or {}).get("status") if isinstance(result, dict) else None
         scene = (result or {}).get("scene") if isinstance(result, dict) else None

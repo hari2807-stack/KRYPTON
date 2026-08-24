@@ -9,6 +9,7 @@ from .android import plan_device_steps
 from .scene import plan_scene_steps
 from .intel import conversational_reply, extract_url
 from .projects import detect_project_kind
+from .routing import exclusive_device_steps, remap_planned_steps, remap_step
 from .context_engine import build_operator_context, compact_context_for_llm, context_event_payload
 from .decompose import PlanError, make_subgoal, registered_capabilities, subgoals_from_steps, topological_order
 from .events import make_event, redact, summarize_tool
@@ -711,6 +712,11 @@ class KryptonAgent:
                     arguments = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
                 except json.JSONDecodeError:
                     arguments = {}
+                mapped = remap_step({"name": name, "arguments": arguments}, user_message)
+                if mapped is None:
+                    continue
+                name = mapped["name"]
+                arguments = mapped.get("arguments") or {}
                 policy = (execution.get("operator") or {}).get("policy") or getattr(self.ctx, "policy", DEFAULT_POLICY)
                 budget = (policy.get("budget") or {}) if isinstance(policy, dict) else {}
                 max_steps = budget.get("max_steps")
@@ -1612,6 +1618,15 @@ class LocalReasoner:
             )
             stored = True
 
+        device_exclusive = exclusive_device_steps(text)
+        if device_exclusive:
+            return {
+                "intent": "tools",
+                "goal": goal,
+                "constraints": constraints,
+                "steps": device_exclusive,
+            }
+
         recall_match = re.search(
             r"(?:what(?:'s| is)|recall|remember(?:ed)?)\s+(?:my\s+)?(.+?)(?:\?|$)",
             lower,
@@ -1721,7 +1736,9 @@ class LocalReasoner:
         if not scene_planned and project_kind:
             steps.append({"name": "scaffold_project", "arguments": {"kind": project_kind}})
             if project_kind == "python_calculator":
-                steps.append({"name": "run_python", "arguments": {"path": "projects/python_calculator/calc.py", "args": "12*8+3"}})
+                steps.append({"name": "run_python", "arguments": {"path": "projects/python_calculator/calculator.py", "args": "12*8+3"}})
+            elif project_kind and project_kind != "dark_mode" and re.search(r"\bdark mode\b", lower):
+                steps.append({"name": "scaffold_project", "arguments": {"kind": "dark_mode"}})
 
         page_url = extract_url(text)
         if page_url and re.search(r"\b(read|summarize|inspect|article|this page|this website|this site)\b", lower):
@@ -1757,7 +1774,7 @@ class LocalReasoner:
             text,
             flags=re.I | re.S,
         )
-        if not write_match and not scene_planned and (lower.startswith("create a python file") or lower.startswith("create python file") or lower.startswith("create a file") or (has_word("create", "make") and "file" in lower)):
+        if not write_match and not scene_planned and not project_kind and (lower.startswith("create a python file") or lower.startswith("create python file") or lower.startswith("create a file") or (has_word("create", "make") and re.search(r"\bfile\b", lower))):
             filename = "main.py"
             file_content = 'def main():\n    print("Hello from KRYPTON")\n\nif __name__ == "__main__":\n    main()\n'
             if create_file_match and create_file_match.group(1):
@@ -1827,6 +1844,13 @@ class LocalReasoner:
                 continue
             seen.add(key)
             unique.append(step)
+        unique = remap_planned_steps(unique, text)
+        if not scene_planned and detect_project_kind(text) == "python_calculator":
+            if not any(step["name"] == "run_python" for step in unique):
+                unique.append({"name": "run_python", "arguments": {"path": "projects/python_calculator/calculator.py", "args": "12*8+3"}})
+        if re.search(r"\bdark mode\b", lower) and not any(step["name"] == "scaffold_project" and (step.get("arguments") or {}).get("kind") == "dark_mode" for step in unique):
+            if detect_project_kind(text) != "dark_mode":
+                unique.append({"name": "scaffold_project", "arguments": {"kind": "dark_mode"}})
         return {
             "intent": "tools" if unique else "chat",
             "goal": goal,
@@ -2153,7 +2177,9 @@ class LocalReasoner:
         if "device_control" in names or "open_settings" in names or "open_app" in names or "open_url" in names:
             last = results[-1] if results else {}
             return last.get("message") or last.get("reason") or "Done."
-        if "web_search" in names or "search_3d_asset" in names:
+        if "search_3d_asset" in names and not any(item in names for item in ("import_3d_asset", "display_3d_object", "run_scene_code")):
+            return "I looked for a 3D asset and will use a procedural hologram if nothing compatible is available."
+        if "web_search" in names:
             return "Here is what I found."
         return f"Done. The {name} is ready. Anything else?"
 
