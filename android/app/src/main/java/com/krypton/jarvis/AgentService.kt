@@ -78,7 +78,7 @@ class AgentService : Service() {
         return builder
             .setContentTitle("KRYPTON")
             .setContentText(text)
-            .setSmallIcon(R.drawable.ic_launcher)
+            .setSmallIcon(R.mipmap.ic_launcher)
             .setOngoing(true)
             .build()
     }
