@@ -21,7 +21,7 @@ def detect_project_kind(message: str) -> str | None:
         if pythonish and not re.search(r"\b(web|website|html|frontend)\b", lower):
             return "python_calculator"
         return "calculator"
-    if pythonish and re.search(r"\b(calculat|calc)\b", lower) and not re.search(r"\b(web|website|html|frontend)\b", lower):
+    if pythonish and re.search(r"\b(calculating|calculator|calc)\b", lower) and not re.search(r"\b(web|website|html|frontend)\b", lower):
         return "python_calculator"
     if re.search(r"\b(web app|website|small web app)\b", lower):
         return "webapp"

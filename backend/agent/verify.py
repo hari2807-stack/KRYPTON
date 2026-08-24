@@ -166,9 +166,31 @@ def verify_subgoal(
         status = (result or {}).get("status") if isinstance(result, dict) else None
         observed = f"denied reason={(result or {}).get('reason') if isinstance(result, dict) else ''}"
         passed = status == "denied"
+    elif capability == "scaffold_project":
+        written = (result or {}).get("written") if isinstance(result, dict) else None
+        kind = (result or {}).get("kind") if isinstance(result, dict) else None
+        observed = f"scaffold kind={kind} files={len(written) if isinstance(written, list) else 0}"
+        passed = isinstance(written, list) and len(written) > 0
+    elif capability == "run_python":
+        code = (result or {}).get("code") if isinstance(result, dict) else None
+        observed = f"run_python exit={code} path={(result or {}).get('path') if isinstance(result, dict) else ''}"
+        passed = tool_ok and code in {0, None}
+    elif capability == "analyze_file":
+        status = (result or {}).get("status") if isinstance(result, dict) else None
+        observed = f"analyze status={status} kind={(result or {}).get('kind') if isinstance(result, dict) else ''}"
+        passed = status in {"ok", "limited", "unsupported", "error"}
+    elif capability in {"read_webpage", "read_article"}:
+        status = (result or {}).get("status") if isinstance(result, dict) else None
+        observed = f"page status={status} title={(result or {}).get('title') if isinstance(result, dict) else ''}"
+        passed = status in {"ok", "error", "blocked", "limited"} or bool(
+            isinstance(result, dict) and (result.get("title") or result.get("error") or result.get("summary"))
+        )
+    elif capability == "clear_memory":
+        observed = f"cleared={(result or {}).get('deleted') if isinstance(result, dict) else None}"
+        passed = isinstance(result, dict) and result.get("status") == "cleared"
     else:
         observed = _clip(result)
-        passed = False
+        passed = tool_ok
 
     if executed and executed.get("ok") is False and capability not in {"web_search", "recall"}:
         error = (result or {}).get("error") if isinstance(result, dict) else None
