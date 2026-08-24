@@ -155,52 +155,120 @@
         });
       }
     } else if (t.includes("car") || t.includes("vehicle")) {
-      // Procedural Car: chassis, roof, wheels
-      const chassis = [
-        [-s * 0.9, -s * 0.2, -s * 0.45], [s * 0.9, -s * 0.2, -s * 0.45], [s * 0.9, s * 0.1, -s * 0.45], [-s * 0.9, s * 0.1, -s * 0.45],
-        [-s * 0.9, -s * 0.2, s * 0.45], [s * 0.9, -s * 0.2, s * 0.45], [s * 0.9, s * 0.1, s * 0.45], [-s * 0.9, s * 0.1, s * 0.45],
-      ];
-      const edges = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
-      edges.forEach(([a, b]) => lines.push(...chassis[a], ...chassis[b]));
-      const roof = [
-        [-s * 0.4, s * 0.1, -s * 0.35], [s * 0.3, s * 0.1, -s * 0.35], [s * 0.2, s * 0.45, -s * 0.3], [-s * 0.3, s * 0.45, -s * 0.3],
-        [-s * 0.4, s * 0.1, s * 0.35], [s * 0.3, s * 0.1, s * 0.35], [s * 0.2, s * 0.45, s * 0.3], [-s * 0.3, s * 0.45, s * 0.3],
-      ];
-      edges.forEach(([a, b]) => lines.push(...roof[a], ...roof[b]));
-      // Wheels
-      [-0.55, 0.55].forEach((wx) => {
-        const wr = s * 0.16;
-        const wy = -s * 0.22;
-        [-s * 0.48, s * 0.48].forEach((wz) => {
-          for (let i = 0; i < 6; i++) {
-            const a1 = (i * Math.PI) / 3;
-            const a2 = ((i + 1) * Math.PI) / 3;
-            lines.push(wx * s + Math.cos(a1) * wr, wy + Math.sin(a1) * wr, wz, wx * s + Math.cos(a2) * wr, wy + Math.sin(a2) * wr, wz);
-          }
+      if (partOn("body")) {
+        pushBox(triangles, -s * 0.9, -s * 0.2, -s * 0.45, s * 0.9, s * 0.1, s * 0.45);
+        pushBoxEdges(lines, -s * 0.9, -s * 0.2, -s * 0.45, s * 0.9, s * 0.1, s * 0.45);
+      }
+      if (partOn("roof")) {
+        const rs = s * partScale("roof");
+        pushBox(triangles, -s * 0.4, s * 0.1, -s * 0.35, s * 0.3, s * 0.1 + rs * 0.35, s * 0.35);
+        pushBoxEdges(lines, -s * 0.4, s * 0.1, -s * 0.35, s * 0.3, s * 0.1 + rs * 0.35, s * 0.35);
+      }
+      if (partOn("engine")) {
+        pushBox(triangles, s * 0.55, -s * 0.18, -s * 0.22, s * 0.88, s * 0.08, s * 0.22);
+      }
+      if (partOn("wheels")) {
+        [-0.55, 0.55].forEach((wx) => {
+          const wr = s * 0.16;
+          const wy = -s * 0.22;
+          [-s * 0.48, s * 0.48].forEach((wz) => {
+            for (let i = 0; i < 6; i++) {
+              const a1 = (i * Math.PI) / 3;
+              const a2 = ((i + 1) * Math.PI) / 3;
+              lines.push(wx * s + Math.cos(a1) * wr, wy + Math.sin(a1) * wr, wz, wx * s + Math.cos(a2) * wr, wy + Math.sin(a2) * wr, wz);
+            }
+          });
         });
-      });
+      }
     } else if (t.includes("robot") || t.includes("avatar")) {
-      // Procedural Robot: head, torso, arms, legs
-      // Head
-      const head = [
-        [-s * 0.2, s * 0.4, -s * 0.2], [s * 0.2, s * 0.4, -s * 0.2], [s * 0.2, s * 0.7, -s * 0.2], [-s * 0.2, s * 0.7, -s * 0.2],
-        [-s * 0.2, s * 0.4, s * 0.2], [s * 0.2, s * 0.4, s * 0.2], [s * 0.2, s * 0.7, s * 0.2], [-s * 0.2, s * 0.7, s * 0.2],
-      ];
-      const edges = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
-      edges.forEach(([a, b]) => lines.push(...head[a], ...head[b]));
-      // Torso
-      const torso = [
-        [-s * 0.35, -s * 0.2, -s * 0.25], [s * 0.35, -s * 0.2, -s * 0.25], [s * 0.35, s * 0.35, -s * 0.25], [-s * 0.35, s * 0.35, -s * 0.25],
-        [-s * 0.35, -s * 0.2, s * 0.25], [s * 0.35, -s * 0.2, s * 0.25], [s * 0.35, s * 0.35, s * 0.25], [-s * 0.35, s * 0.35, s * 0.25],
-      ];
-      edges.forEach(([a, b]) => lines.push(...torso[a], ...torso[b]));
-      // Arms & legs
-      lines.push(-s * 0.45, s * 0.3, 0, -s * 0.55, -s * 0.15, 0);
-      lines.push(s * 0.45, s * 0.3, 0, s * 0.55, -s * 0.15, 0);
-      lines.push(-s * 0.2, -s * 0.2, 0, -s * 0.2, -s * 0.7, 0);
-      lines.push(s * 0.2, -s * 0.2, 0, s * 0.2, -s * 0.7, 0);
-      // Antenna
+      if (partOn("head")) {
+        pushBox(triangles, -s * 0.2, s * 0.4, -s * 0.2, s * 0.2, s * 0.7, s * 0.2);
+        pushBoxEdges(lines, -s * 0.2, s * 0.4, -s * 0.2, s * 0.2, s * 0.7, s * 0.2);
+      }
+      if (partOn("torso")) {
+        pushBox(triangles, -s * 0.35, -s * 0.2, -s * 0.25, s * 0.35, s * 0.35, s * 0.25);
+        pushBoxEdges(lines, -s * 0.35, -s * 0.2, -s * 0.25, s * 0.35, s * 0.35, s * 0.25);
+      }
+      if (partOn("arms")) {
+        const _armScale = s * partScale("arms");
+        pushBox(triangles, -s * 0.55, -s * 0.15, -s * 0.08, -s * 0.38, s * 0.3 * _armScale, s * 0.08);
+        pushBox(triangles, s * 0.38, -s * 0.15, -s * 0.08, s * 0.55, s * 0.3, s * 0.08);
+      }
+      if (partOn("legs")) {
+        pushBox(triangles, -s * 0.28, -s * 0.7, -s * 0.1, -s * 0.12, -s * 0.2, s * 0.1);
+        pushBox(triangles, s * 0.12, -s * 0.7, -s * 0.1, s * 0.28, -s * 0.2, s * 0.1);
+      }
       lines.push(0, s * 0.7, 0, 0, s * 0.9, 0);
+    } else if (t.includes("phone") || t.includes("smartphone")) {
+      if (partOn("body")) {
+        pushBox(triangles, -s * 0.28, -s * 0.55, -s * 0.05, s * 0.28, s * 0.55, s * 0.05);
+        pushBoxEdges(lines, -s * 0.28, -s * 0.55, -s * 0.05, s * 0.28, s * 0.55, s * 0.05);
+      }
+      if (partOn("screen")) {
+        const ss = s * partScale("screen");
+        pushBox(triangles, -ss * 0.22, -ss * 0.42, s * 0.05, ss * 0.22, ss * 0.42, s * 0.07);
+      }
+      if (partOn("camera")) {
+        pushBox(triangles, s * 0.12, s * 0.42, -s * 0.07, s * 0.2, s * 0.5, -s * 0.02);
+      }
+    } else if (t.includes("chair")) {
+      if (partOn("seat")) {
+        pushBox(triangles, -s * 0.4, s * 0.05, -s * 0.4, s * 0.4, s * 0.12, s * 0.4);
+        pushBoxEdges(lines, -s * 0.4, s * 0.05, -s * 0.4, s * 0.4, s * 0.12, s * 0.4);
+      }
+      if (partOn("back")) {
+        const bs = s * partScale("back");
+        pushBox(triangles, -s * 0.4, s * 0.12, -s * 0.4, s * 0.4, s * 0.12 + bs * 0.7, -s * 0.3);
+      }
+      if (partOn("legs")) {
+        [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([lx, lz]) => {
+          pushBox(triangles, lx * s * 0.32, -s * 0.5, lz * s * 0.32, lx * s * 0.32 + s * 0.08, s * 0.05, lz * s * 0.32 + s * 0.08);
+        });
+      }
+    } else if (t.includes("dinosaur") || t.includes("dino")) {
+      if (partOn("body")) {
+        pushBox(triangles, -s * 0.55, -s * 0.05, -s * 0.22, s * 0.35, s * 0.28, s * 0.22);
+        pushBoxEdges(lines, -s * 0.55, -s * 0.05, -s * 0.22, s * 0.35, s * 0.28, s * 0.22);
+      }
+      if (partOn("head")) {
+        const hs = s * partScale("head");
+        pushBox(triangles, s * 0.28, s * 0.15, -hs * 0.16, s * 0.7, s * 0.42, hs * 0.16);
+      }
+      if (partOn("tail")) {
+        const ts = s * partScale("tail");
+        pushBox(triangles, -s * 1.05, s * 0.0, -ts * 0.08, -s * 0.5, s * 0.18, ts * 0.08);
+      }
+      if (partOn("legs")) {
+        pushBox(triangles, -s * 0.35, -s * 0.55, -s * 0.18, -s * 0.12, -s * 0.05, s * 0.0);
+        pushBox(triangles, s * 0.0, -s * 0.55, -s * 0.18, s * 0.22, -s * 0.05, s * 0.0);
+      }
+    } else if (t.includes("spaceship") || t.includes("starship")) {
+      if (partOn("body")) {
+        pushBox(triangles, -s * 0.7, -s * 0.16, -s * 0.22, s * 0.7, s * 0.16, s * 0.22);
+        pushBoxEdges(lines, -s * 0.7, -s * 0.16, -s * 0.22, s * 0.7, s * 0.16, s * 0.22);
+      }
+      if (partOn("cockpit")) {
+        pushBox(triangles, s * 0.35, s * 0.04, -s * 0.14, s * 0.62, s * 0.28, s * 0.14);
+      }
+      if (partOn("wings")) {
+        const ws = s * partScale("wings");
+        pushBox(triangles, -s * 0.2, -s * 0.04, -ws * 0.85, s * 0.25, s * 0.04, ws * 0.85);
+      }
+      if (partOn("engine")) {
+        pushBox(triangles, -s * 0.85, -s * 0.12, -s * 0.12, -s * 0.68, s * 0.12, s * 0.12);
+      }
+    } else if (t.includes("machine") || t.includes("gadget") || t.includes("contraption")) {
+      if (partOn("body")) {
+        pushBox(triangles, -s * 0.45, -s * 0.25, -s * 0.35, s * 0.45, s * 0.35, s * 0.35);
+        pushBoxEdges(lines, -s * 0.45, -s * 0.25, -s * 0.35, s * 0.45, s * 0.35, s * 0.35);
+      }
+      if (partOn("engine")) {
+        pushBox(triangles, -s * 0.2, s * 0.35, -s * 0.2, s * 0.2, s * 0.65, s * 0.2);
+      }
+      if (partOn("arms")) {
+        pushBox(triangles, -s * 0.75, -s * 0.05, -s * 0.08, -s * 0.45, s * 0.22, s * 0.08);
+        pushBox(triangles, s * 0.45, -s * 0.05, -s * 0.08, s * 0.75, s * 0.22, s * 0.08);
+      }
     } else if (t.includes("sphere") || t.includes("orb") || t.includes("planet") || t.includes("earth") || t.includes("globe")) {
       // Wireframe sphere with latitude and longitude rings
       const rings = 6;
@@ -394,13 +462,8 @@
         lines.push(0, 0, -s * 0.7, 0, 0, s * 0.7);
       }
     } else {
-      // Default / Cube / Generic 3D Mesh
-      const cube = [
-        [-s, -s, -s], [s, -s, -s], [s, s, -s], [-s, s, -s],
-        [-s, -s, s], [s, -s, s], [s, s, s], [-s, s, s],
-      ];
-      const edges = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
-      edges.forEach(([a, b]) => lines.push(...cube[a], ...cube[b]));
+      pushBox(triangles, -s, -s, -s, s, s, s);
+      pushBoxEdges(lines, -s, -s, -s, s, s, s);
     }
 
     const lineCol = [];
@@ -467,7 +530,23 @@
   let downX = 0;
   let downY = 0;
   const mobile = Math.min(window.innerWidth, window.innerHeight) < 720 || window.matchMedia("(pointer: coarse)").matches;
-  const particleCount = mobile ? 36 : 90;
+  function detectQuality() {
+    const mem = Number(navigator.deviceMemory || (mobile ? 3 : 8));
+    const cores = Number(navigator.hardwareConcurrency || 4);
+    let gpu = "";
+    try {
+      if (gl) {
+        const info = gl.getExtension("WEBGL_debug_renderer_info");
+        if (info) gpu = String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL) || "");
+      }
+    } catch (_err) {}
+    const weakGpu = /mali-4|mali-t|adreno [1-4]\d\d([^0-9]|$)|powervr|swiftshader|llvmpipe|software/i.test(gpu);
+    if (weakGpu || mem <= 2 || (mobile && mem <= 3 && cores <= 4)) return "LOW";
+    if (mobile || mem <= 4 || cores <= 4) return "MEDIUM";
+    return "HIGH";
+  }
+  const RENDER_QUALITY = detectQuality();
+  const particleCount = RENDER_QUALITY === "LOW" ? 18 : RENDER_QUALITY === "MEDIUM" ? 36 : (mobile ? 48 : 90);
 
   let program = null;
   let posLoc = 0;
@@ -477,6 +556,7 @@
   let ambientLoc = null;
   let timeLoc = null;
   let alphaLoc = null;
+  let qualityLoc = null;
   let posBuf = null;
   let colBuf = null;
 
@@ -503,11 +583,14 @@
       varying vec3 vPos;
       uniform float uTime;
       uniform float uAlpha;
+      uniform float uQuality;
       void main() {
-        float scan = 0.86 + 0.14 * sin(vPos.y * 26.0 + uTime * 2.8);
-        float band = 0.92 + 0.08 * sin(vPos.x * 18.0 + uTime);
-        float rim = pow(1.0 - abs(normalize(vPos + vec3(0.001)).z) * 0.5, 1.8);
-        vec3 col = vCol * scan * band + vec3(0.28, 0.78, 1.0) * rim * 0.22;
+        float scan = uQuality < 0.5 ? 1.0 : (0.86 + 0.14 * sin(vPos.y * 26.0 + uTime * 2.8));
+        float band = uQuality < 0.5 ? 1.0 : (0.92 + 0.08 * sin(vPos.x * 18.0 + uTime));
+        float rim = uQuality < 0.5 ? 0.0 : pow(1.0 - abs(normalize(vPos + vec3(0.001)).z) * 0.5, 1.8);
+        float sweep = uQuality > 1.5 ? 0.16 * pow(max(0.0, 1.0 - abs(fract(vPos.y * 0.28 + uTime * 0.11) - 0.5) * 5.0), 2.0) : 0.0;
+        float bloom = uQuality > 1.5 ? 0.14 : (uQuality > 0.5 ? 0.07 : 0.0);
+        vec3 col = vCol * scan * band + vec3(0.28, 0.78, 1.0) * (rim * 0.28 + sweep) + vCol * bloom;
         gl_FragColor = vec4(col, uAlpha);
       }
     `;
@@ -532,6 +615,7 @@
       ambientLoc = gl.getUniformLocation(program, "uAmbient");
       timeLoc = gl.getUniformLocation(program, "uTime");
       alphaLoc = gl.getUniformLocation(program, "uAlpha");
+      qualityLoc = gl.getUniformLocation(program, "uQuality");
       posBuf = gl.createBuffer();
       colBuf = gl.createBuffer();
     }
@@ -631,7 +715,7 @@
     const mode = useGl ? "webgl" : "canvas";
     if (sceneState && (sceneState.objects || []).length) {
       const sel = sceneState.selected || sceneState.objects[sceneState.objects.length - 1];
-      hud.textContent = `Hologram: ${(sel.name || "object").toUpperCase()} · ${sel.material || "hologram"} · ${mode} · drag orbit · shift-drag pan · wheel zoom · click to select`;
+      hud.textContent = `Hologram: ${(sel.name || "object").toUpperCase()} · ${sel.material || "hologram"} · ${mode} · ${RENDER_QUALITY} · drag orbit · shift-drag pan · wheel zoom · click to select`;
       return;
     }
     if (activeModel) {
@@ -843,6 +927,7 @@
     if (lightDirLoc) gl.uniform3f(lightDirLoc, dir[0], dir[1], dir[2]);
     if (ambientLoc) gl.uniform1f(ambientLoc, Number(lighting.ambient ?? 0.32));
     if (timeLoc) gl.uniform1f(timeLoc, pulse);
+    if (qualityLoc) gl.uniform1f(qualityLoc, RENDER_QUALITY === "HIGH" ? 2.0 : RENDER_QUALITY === "MEDIUM" ? 1.0 : 0.0);
     function bind(pos, col) {
       gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(pos), gl.DYNAMIC_DRAW);
@@ -854,9 +939,15 @@
       gl.enableVertexAttribArray(colLoc);
     }
     if (geo.triPos && geo.triPos.length) {
-      if (alphaLoc) gl.uniform1f(alphaLoc, 0.72);
+      if (alphaLoc) gl.uniform1f(alphaLoc, RENDER_QUALITY === "LOW" ? 0.82 : 0.7);
       bind(geo.triPos, geo.triCol);
       gl.drawArrays(gl.TRIANGLES, 0, geo.triPos.length / 3);
+      if (RENDER_QUALITY === "HIGH") {
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+        if (alphaLoc) gl.uniform1f(alphaLoc, 0.16);
+        gl.drawArrays(gl.TRIANGLES, 0, geo.triPos.length / 3);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      }
     }
     if (alphaLoc) gl.uniform1f(alphaLoc, 0.95);
     bind(geo.linePos, geo.lineCol);
@@ -996,7 +1087,7 @@
   }
   window.addEventListener("resize", resize);
 
-  window.KryptonSignal = { resize, reload: loadNodes, set3DObject, applyScene, onPickObject: null };
+  window.KryptonSignal = { resize, reload: loadNodes, set3DObject, applyScene, onPickObject: null, quality: RENDER_QUALITY, QUALITY_LEVELS: ["HIGH", "MEDIUM", "LOW"] };
   seedParticles();
   resize();
   updateHud();

@@ -122,16 +122,20 @@ class AndroidDeviceBridge private constructor(private val app: Context) {
         }
         percent = percent.coerceIn(0, 100)
         val index = Math.round(percent * max / 100.0f)
-        audio.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0)
-        val applied = Math.round(audio.getStreamVolume(AudioManager.STREAM_MUSIC) * 100.0f / max)
-        return JSONObject()
-            .put("status", "executed")
-            .put("capability", "volume")
-            .put("direct", true)
-            .put("executed", true)
-            .put("stream", "STREAM_MUSIC")
-            .put("volume_percent", applied)
-            .put("message", "Media volume set to $applied percent.")
+        return try {
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0)
+            val applied = Math.round(audio.getStreamVolume(AudioManager.STREAM_MUSIC) * 100.0f / max)
+            JSONObject()
+                .put("status", "executed")
+                .put("capability", "volume")
+                .put("direct", true)
+                .put("executed", true)
+                .put("stream", "STREAM_MUSIC")
+                .put("volume_percent", applied)
+                .put("message", "Media volume set to $applied percent.")
+        } catch (exc: Exception) {
+            unavailable("volume", "AudioManager.setStreamVolume failed: ${exc.message}")
+        }
     }
 
     private fun brightness(command: JSONObject): JSONObject {

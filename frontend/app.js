@@ -16,6 +16,10 @@ const state = {
   silenceRetries: 0,
   listenTimer: null,
   avatarState: "idle",
+  lastHeard: "",
+  lastHeardAt: 0,
+  nativeVoice: false,
+  voicePaused: false,
 };
 
 const els = {
@@ -153,6 +157,139 @@ const VoiceProvider = {
   },
 };
 
+const NativeVoice = {
+  get bridge() {
+    return window.KryptonAndroidVoice || null;
+  },
+  available() {
+    try {
+      return !!(this.bridge && typeof this.bridge.available === "function" && this.bridge.available());
+    } catch (_err) {
+      return false;
+    }
+  },
+  startListening() {
+    if (this.bridge && this.bridge.startListening) this.bridge.startListening();
+  },
+  stopListening() {
+    if (this.bridge && this.bridge.stopListening) this.bridge.stopListening();
+  },
+  speak(text) {
+    if (this.bridge && this.bridge.speak) this.bridge.speak(text || "");
+  },
+  stopSpeaking() {
+    if (this.bridge && this.bridge.stopSpeaking) this.bridge.stopSpeaking();
+  },
+  setVoiceMode(on) {
+    if (this.bridge && this.bridge.setVoiceMode) this.bridge.setVoiceMode(!!on);
+  },
+  pause() {
+    if (this.bridge && this.bridge.pause) this.bridge.pause();
+  },
+};
+
+function nativeVoiceActive() {
+  return state.nativeVoice || NativeVoice.available();
+}
+
+window.KryptonNativeVoice = {
+  onTranscript(text) {
+    handleHeardTranscript(text, "android-native");
+  },
+  onState(label) {
+    const name = String(label || "").toUpperCase();
+    if (name === "LISTENING") {
+      state.listening = true;
+      state.speaking = false;
+      setVoiceChrome();
+      setAvatarState("listening");
+    } else if (name === "SPEAKING") {
+      state.speaking = true;
+      state.listening = false;
+      setVoiceChrome();
+      setAvatarState("speaking");
+    } else if (name === "PROCESSING") {
+      state.listening = false;
+      setVoiceChrome();
+      setAvatarState("thinking");
+    } else if (name === "PAUSED") {
+      state.listening = false;
+      state.speaking = false;
+      setVoiceChrome();
+      setAvatarState("idle");
+    } else if (name === "IDLE") {
+      state.listening = false;
+      if (!state.speaking && !state.sending) setAvatarState(state.voiceMode ? "idle" : "idle");
+      setVoiceChrome();
+    }
+  },
+  onError(payload) {
+    const err = payload && typeof payload === "object" ? payload : { error: String(payload || ""), message: "" };
+    const name = err.error || "";
+    if (name === "not-allowed" || name === "service-not-allowed") {
+      stopVoiceMode(err.message || "Microphone permission was denied. Voice mode is off. I am still available by text.");
+      return;
+    }
+    if (name === "aborted" || name === "busy") return;
+    if (state.voiceMode && !state.sending && !state.speaking) {
+      state.silenceRetries += 1;
+      scheduleListen(name === "no-speech" ? 500 : 900);
+    }
+  },
+  onSpeakDone() {
+    onVoiceTurnComplete();
+  },
+  onPermission(granted) {
+    if (!granted) {
+      stopVoiceMode("Microphone permission denied. Use the text composer.");
+    }
+  },
+  onEngine() {
+    state.nativeVoice = NativeVoice.available();
+  },
+};
+
+function handleHeardTranscript(text, source) {
+  const spoken = String(text || "").trim();
+  state.listening = false;
+  state.silenceRetries = 0;
+  setVoiceChrome();
+  if (!spoken) {
+    scheduleListen(400);
+    return;
+  }
+  const now = Date.now();
+  if (spoken.toLowerCase() === state.lastHeard && now - state.lastHeardAt < 1600) {
+    scheduleListen(400);
+    return;
+  }
+  state.lastHeard = spoken.toLowerCase();
+  state.lastHeardAt = now;
+  if (/^(stop listening|stop|that's all|thats all)[.!?]?$/i.test(spoken)) {
+    stopVoiceMode();
+    addMessage("assistant", "Voice mode off. I am still here if you type.", [], "info");
+    return;
+  }
+  if (/^(pause|be quiet|quiet)[.!?]?$/i.test(spoken)) {
+    state.voicePaused = true;
+    if (nativeVoiceActive()) NativeVoice.pause();
+    else VoiceProvider.stopListening();
+    state.listening = false;
+    setVoiceChrome();
+    setAvatarState("idle");
+    addMessage("assistant", "Voice paused. Tap the mic to resume, or type.", [], "info");
+    return;
+  }
+  if (state.speaking) {
+    if (nativeVoiceActive()) NativeVoice.stopSpeaking();
+    else VoiceProvider.stopSpeaking();
+  }
+  const target = state.voiceTarget || document.getElementById("omni-input") || els.prompt;
+  setAvatarState("thinking");
+  if (target) target.value = spoken;
+  sendMessage(spoken, source || "voice");
+}
+
 function jarvisSpeakText(reply) {
   const text = String(reply || "")
     .replace(/```[\s\S]*?```/g, " code block omitted ")
@@ -171,6 +308,13 @@ function speakAssistantReply(reply) {
     setAvatarState(state.voiceMode ? "listening" : "idle");
     return;
   }
+  if (nativeVoiceActive()) {
+    state.nativeVoice = true;
+    state.speaking = true;
+    setAvatarState("speaking");
+    NativeVoice.speak(jarvisSpeakText(reply));
+    return;
+  }
   VoiceProvider.speak(
     reply,
     null,
@@ -181,7 +325,7 @@ function speakAssistantReply(reply) {
 
 function onVoiceTurnComplete() {
   state.speaking = false;
-  if (state.voiceMode && !state.sending) {
+  if (state.voiceMode && !state.sending && !state.voicePaused) {
     scheduleListen(280);
   } else if (!state.listening) {
     setAvatarState("idle");
@@ -205,11 +349,17 @@ function setVoiceChrome() {
 
 function stopVoiceMode(message) {
   state.voiceMode = false;
+  state.voicePaused = false;
   state.listening = false;
   state.silenceRetries = 0;
   if (state.listenTimer) {
     clearTimeout(state.listenTimer);
     state.listenTimer = null;
+  }
+  if (nativeVoiceActive()) {
+    NativeVoice.setVoiceMode(false);
+    NativeVoice.stopListening();
+    NativeVoice.stopSpeaking();
   }
   VoiceProvider.stopListening();
   VoiceProvider.stopSpeaking();
@@ -219,33 +369,27 @@ function stopVoiceMode(message) {
 }
 
 function scheduleListen(delayMs) {
-  if (!state.voiceMode || state.sending) return;
+  if (!state.voiceMode || state.sending || state.voicePaused) return;
   if (state.listenTimer) clearTimeout(state.listenTimer);
   state.listenTimer = setTimeout(() => startVoiceListen(), delayMs || 0);
 }
 
 function startVoiceListen() {
-  if (!state.voiceMode || state.sending) return;
-  const target = state.voiceTarget || document.getElementById("omni-input") || els.prompt;
+  if (!state.voiceMode || state.sending || state.speaking || state.voicePaused) return;
+  if (nativeVoiceActive()) {
+    state.nativeVoice = true;
+    state.listening = true;
+    setVoiceChrome();
+    setAvatarState("listening");
+    NativeVoice.startListening();
+    return;
+  }
   try {
     state.listening = true;
     setVoiceChrome();
     setAvatarState("listening");
     VoiceProvider.startListening(
-      (text) => {
-        state.listening = false;
-        state.silenceRetries = 0;
-        setVoiceChrome();
-        if (state.speaking) VoiceProvider.stopSpeaking();
-        const spoken = String(text || "").trim();
-        if (!spoken) {
-          scheduleListen(400);
-          return;
-        }
-        setAvatarState("thinking");
-        if (target) target.value = spoken;
-        sendMessage(spoken, "voice");
-      },
+      (text) => handleHeardTranscript(text, "voice"),
       () => {
         state.listening = false;
         setVoiceChrome();
@@ -2104,20 +2248,35 @@ function updateVoiceButtons() {
 
 function toggleVoiceInput(targetInputEl) {
   state.voiceTarget = targetInputEl || document.getElementById("omni-input") || els.prompt;
+  if (state.voicePaused && state.voiceMode) {
+    state.voicePaused = false;
+    state.silenceRetries = 0;
+    setVoiceChrome();
+    if (nativeVoiceActive()) NativeVoice.setVoiceMode(true);
+    startVoiceListen();
+    return;
+  }
   if (state.voiceMode) {
     stopVoiceMode();
     return;
   }
   state.voiceMode = true;
+  state.voicePaused = false;
   state.voiceOutput = true;
+  state.nativeVoice = NativeVoice.available();
   localStorage.setItem("krypton.voiceOutput", "true");
   state.silenceRetries = 0;
   updateVoiceButtons();
   setVoiceChrome();
   if (state.speaking) {
-    VoiceProvider.stopSpeaking();
+    if (state.nativeVoice) NativeVoice.stopSpeaking();
+    else VoiceProvider.stopSpeaking();
   }
-  startVoiceListen();
+  if (state.nativeVoice) {
+    NativeVoice.setVoiceMode(true);
+  } else {
+    startVoiceListen();
+  }
 }
 
 if (els.voiceInputBtn) {

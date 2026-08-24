@@ -12,6 +12,7 @@ import json
 import re
 import threading
 import uuid
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -21,6 +22,7 @@ from .android import normalize_url
 
 
 MAX_ASSET_BYTES = 8 * 1024 * 1024
+MIN_ASSET_BYTES = 64
 GLB_MAGIC = b"glTF"
 ALLOWED_ASSET_SCHEMES = {"http", "https"}
 ALLOWED_ASSET_EXT = (".glb", ".gltf")
@@ -52,7 +54,8 @@ KIND_ALIASES = {
     "ship": "boat",
     "rocket": "rocket",
     "missile": "rocket",
-    "spaceship": "rocket",
+    "spaceship": "spaceship",
+    "starship": "spaceship",
     "house": "house",
     "home": "house",
     "cottage": "house",
@@ -61,6 +64,19 @@ KIND_ALIASES = {
     "bike": "motorcycle",
     "turbine": "turbine",
     "jet": "turbine",
+    "phone": "phone",
+    "smartphone": "phone",
+    "mobile": "phone",
+    "cellphone": "phone",
+    "chair": "chair",
+    "seat": "chair",
+    "dinosaur": "dinosaur",
+    "dino": "dinosaur",
+    "t rex": "dinosaur",
+    "trex": "dinosaur",
+    "machine": "machine",
+    "gadget": "machine",
+    "contraption": "machine",
 }
 
 SPAWN_KINDS = {
@@ -86,6 +102,11 @@ SPAWN_KINDS = {
     "house",
     "motorcycle",
     "turbine",
+    "spaceship",
+    "phone",
+    "chair",
+    "dinosaur",
+    "machine",
 }
 
 PART_NAMES = (
@@ -113,6 +134,11 @@ PART_NAMES = (
     "torso",
     "arms",
     "legs",
+    "screen",
+    "seat",
+    "back",
+    "cockpit",
+    "camera",
 )
 
 CAMERA_VIEWS = {
@@ -230,6 +256,38 @@ def default_parts(kind: str) -> dict[str, Any]:
             "walls": {"visible": True, "scale": 1.0},
             "windows": {"visible": True, "scale": 1.0},
         }
+    if kind == "spaceship":
+        return {
+            "body": {"visible": True, "scale": 1.0},
+            "wings": {"visible": True, "scale": 1.0},
+            "engine": {"visible": True, "scale": 1.0, "style": "classic"},
+            "cockpit": {"visible": True, "scale": 1.0},
+        }
+    if kind == "phone":
+        return {
+            "body": {"visible": True, "scale": 1.0},
+            "screen": {"visible": True, "scale": 1.0},
+            "camera": {"visible": True, "scale": 1.0},
+        }
+    if kind == "chair":
+        return {
+            "seat": {"visible": True, "scale": 1.0},
+            "back": {"visible": True, "scale": 1.0},
+            "legs": {"visible": True, "scale": 1.0},
+        }
+    if kind == "dinosaur":
+        return {
+            "head": {"visible": True, "scale": 1.0},
+            "body": {"visible": True, "scale": 1.0},
+            "tail": {"visible": True, "scale": 1.0},
+            "legs": {"visible": True, "scale": 1.0},
+        }
+    if kind == "machine":
+        return {
+            "body": {"visible": True, "scale": 1.0},
+            "engine": {"visible": True, "scale": 1.0, "style": "futuristic"},
+            "arms": {"visible": True, "scale": 1.0},
+        }
     return {}
 
 
@@ -270,7 +328,7 @@ def default_object(name: str, kind: str | None = None, **overrides: Any) -> dict
 class SceneGraph:
     """In-process holographic workspace. Not a new database table."""
 
-    def __init__(self) -> None:
+    def __init__(self, persist_path: str | Path | None = None) -> None:
         self._lock = threading.Lock()
         self.objects: dict[str, dict[str, Any]] = {}
         self.order: list[str] = []
@@ -281,12 +339,16 @@ class SceneGraph:
         self.last_search: dict[str, Any] | None = None
         self.last_code: str = ""
         self.revision: int = 0
+        self.previous_id: str | None = None
+        self.last_spawned_id: str | None = None
+        self.persist_path = Path(persist_path) if persist_path else None
         self.lighting: dict[str, Any] = {
             "ambient": 0.28,
             "key": 0.82,
             "fill": 0.22,
             "key_dir": [0.42, 0.85, 0.28],
         }
+        self._load_unlocked()
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -301,6 +363,8 @@ class SceneGraph:
             "selected_name": (selected or {}).get("name"),
             "selected_kind": (selected or {}).get("kind"),
             "selected_part": (selected or {}).get("isolate"),
+            "previous_id": snap.get("previous_id"),
+            "last_spawned_id": snap.get("last_spawned_id"),
             "kinds": [item.get("kind") for item in (snap.get("objects") or [])],
             "revision": snap.get("revision", 0),
             "camera_view": (snap.get("camera") or {}).get("view"),
@@ -330,10 +394,15 @@ class SceneGraph:
             **extra,
         )
         with self._lock:
+            previous = self.selected_id
             self.objects[obj["id"]] = obj
             self.order.append(obj["id"])
+            if previous and previous != obj["id"]:
+                self.previous_id = previous
+            self.last_spawned_id = obj["id"]
             self.selected_id = obj["id"]
             self.revision += 1
+            self._persist_unlocked()
             return self._decorate_unlocked(obj, status="displayed", op="spawn")
 
     def edit(self, op: str, **kwargs: Any) -> dict[str, Any]:
@@ -370,6 +439,7 @@ class SceneGraph:
                 }
             result = handler(**kwargs)
             self.revision += 1
+            self._persist_unlocked()
             result["scene"] = self._snapshot_unlocked()
             result.setdefault("op", op)
             result.setdefault("executed", result.get("status") not in {"error", "missing", "unsupported"})
@@ -555,6 +625,8 @@ class SceneGraph:
         return {
             "revision": self.revision,
             "selected_id": self.selected_id,
+            "previous_id": self.previous_id,
+            "last_spawned_id": self.last_spawned_id,
             "selected": json.loads(json.dumps(selected)) if selected else None,
             "objects": objects,
             "camera": dict(self.camera),
@@ -569,10 +641,19 @@ class SceneGraph:
         obj = None
         if target:
             needle = str(target).strip().lower()
-            if needle in self.objects:
+            if needle in {"it", "this", "that", "current"}:
+                obj = self.objects.get(self.selected_id) if self.selected_id else None
+            elif needle in {"previous", "prev", "the previous object", "previous object"}:
+                obj = self.objects.get(self.previous_id) if self.previous_id else None
+            elif needle in {"new", "newest", "the new object", "new object"}:
+                obj = self.objects.get(self.last_spawned_id) if self.last_spawned_id else None
+            elif needle in self.objects:
                 obj = self.objects[needle]
             else:
-                for item in self.objects.values():
+                for oid in reversed(self.order):
+                    item = self.objects.get(oid)
+                    if not item:
+                        continue
                     if item.get("name") == needle or item.get("kind") == needle or item.get("id") == needle:
                         obj = item
                         break
@@ -820,23 +901,39 @@ class SceneGraph:
         oid = obj["id"]
         self.objects.pop(oid, None)
         self.order = [item for item in self.order if item != oid]
+        if self.last_spawned_id == oid:
+            self.last_spawned_id = self.order[-1] if self.order else None
+        if self.previous_id == oid:
+            self.previous_id = self.order[-1] if self.order else None
         if self.selected_id == oid:
             self.selected_id = self.order[-1] if self.order else None
         return {"status": "deleted", "deleted": oid, "name": obj.get("name"), "message": f"Deleted {obj.get('name')}."}
 
-    def _place(self, target: str | None = None, beside: str | None = None, **_: Any) -> dict[str, Any]:
+    def _place(self, target: str | None = None, beside: str | None = None, relation: str = "beside", **_: Any) -> dict[str, Any]:
         obj, _ = self._resolve(target)
         if obj is None:
             return {"status": "missing", "error": "No object is selected."}
         other, _ = self._resolve(beside)
         if other is None or other["id"] == obj["id"]:
             return {"status": "missing", "error": "No second object to place beside."}
-        obj["position"] = [other["position"][0] + 1.15, other["position"][1], other["position"][2]]
+        rel = (relation or "beside").strip().lower()
+        if rel in {"behind", "back"}:
+            offset = (0.0, 0.0, 1.15)
+            label = "behind"
+        elif rel in {"front", "in_front", "in-front", "before"}:
+            offset = (0.0, 0.0, -1.15)
+            label = "in front of"
+        else:
+            offset = (1.15, 0.0, 0.0)
+            label = "beside"
+        obj["position"] = [other["position"][0] + offset[0], other["position"][1] + offset[1], other["position"][2] + offset[2]]
+        self.previous_id = other["id"]
         self.selected_id = obj["id"]
         return {
             "status": "edited",
             "object": json.loads(json.dumps(obj)),
-            "message": f"Placed {obj['name']} beside {other['name']}.",
+            "relation": label,
+            "message": f"Placed {obj['name']} {label} {other['name']}.",
         }
 
     def _hide(self, target: str | None = None, **_: Any) -> dict[str, Any]:
@@ -865,6 +962,9 @@ class SceneGraph:
         clone["position"] = [obj["position"][0] + 0.7, obj["position"][1], obj["position"][2]]
         self.objects[clone["id"]] = clone
         self.order.append(clone["id"])
+        if self.selected_id and self.selected_id != clone["id"]:
+            self.previous_id = self.selected_id
+        self.last_spawned_id = clone["id"]
         self.selected_id = clone["id"]
         return {"status": "edited", "object": json.loads(json.dumps(clone)), "message": f"Duplicated {obj['name']}."}
 
@@ -928,17 +1028,26 @@ class SceneGraph:
         self.selected_id = obj["id"]
         return {"status": "edited", "object": json.loads(json.dumps(obj)), "message": f"Added {anim} animation to {obj['name']}."}
 
-    def _camera(self, view: str = "orbit", **_: Any) -> dict[str, Any]:
+    def _camera(self, view: str = "orbit", zoom: str | None = None, **_: Any) -> dict[str, Any]:
         key = (view or "orbit").strip().lower()
         preset = CAMERA_VIEWS.get(key) or CAMERA_VIEWS["orbit"]
         self.camera.update(preset)
         self.camera["view"] = key if key in CAMERA_VIEWS else "orbit"
+        if zoom:
+            z = str(zoom).strip().lower()
+            dist = float(self.camera.get("distance") or 3.15)
+            if z in {"in", "closer", "near"}:
+                self.camera["distance"] = max(1.6, dist - 0.7)
+            elif z in {"out", "away", "far"}:
+                self.camera["distance"] = min(8.0, dist + 0.7)
         return {"status": "edited", "camera": dict(self.camera), "message": f"Camera set to {self.camera['view']} view."}
 
     def _select(self, target: str | None = None, **_: Any) -> dict[str, Any]:
         obj, _ = self._resolve(target)
         if obj is None:
             return {"status": "missing", "error": "No matching object."}
+        if self.selected_id and self.selected_id != obj["id"]:
+            self.previous_id = self.selected_id
         self.selected_id = obj["id"]
         return {"status": "edited", "object": json.loads(json.dumps(obj)), "message": f"Selected {obj['name']}."}
 
@@ -946,7 +1055,59 @@ class SceneGraph:
         self.objects.clear()
         self.order.clear()
         self.selected_id = None
+        self.previous_id = None
+        self.last_spawned_id = None
         return {"status": "edited", "message": "Cleared the 3D workspace."}
+
+    def _persist_unlocked(self) -> None:
+        if self.persist_path is None:
+            return
+        try:
+            self.persist_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "objects": [json.loads(json.dumps(self.objects[oid])) for oid in self.order if oid in self.objects],
+                "selected_id": self.selected_id,
+                "previous_id": self.previous_id,
+                "last_spawned_id": self.last_spawned_id,
+                "camera": dict(self.camera),
+                "revision": self.revision,
+                "lighting": json.loads(json.dumps(self.lighting)),
+                "last_code": self.last_code,
+            }
+            self.persist_path.write_text(json.dumps(payload), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _load_unlocked(self) -> None:
+        if self.persist_path is None or not self.persist_path.is_file():
+            return
+        try:
+            payload = json.loads(self.persist_path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        objects = payload.get("objects") or []
+        if not isinstance(objects, list):
+            return
+        self.objects = {}
+        self.order = []
+        for item in objects:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            oid = str(item["id"])
+            self.objects[oid] = item
+            self.order.append(oid)
+        selected = payload.get("selected_id")
+        self.selected_id = selected if selected in self.objects else (self.order[-1] if self.order else None)
+        previous = payload.get("previous_id")
+        self.previous_id = previous if previous in self.objects else None
+        spawned = payload.get("last_spawned_id")
+        self.last_spawned_id = spawned if spawned in self.objects else None
+        if isinstance(payload.get("camera"), dict):
+            self.camera.update(payload["camera"])
+        if isinstance(payload.get("lighting"), dict):
+            self.lighting.update(payload["lighting"])
+        self.revision = int(payload.get("revision") or 0)
+        self.last_code = str(payload.get("last_code") or "")
 
 
 def normalize_asset_url(raw: str) -> str:
@@ -970,7 +1131,14 @@ def fetch_model_asset(url: str, timeout: float = 8.0, client: Any | None = None)
         http = client or httpx.Client(timeout=timeout, follow_redirects=True, headers={"User-Agent": "KRYPTON/21"})
         response = http.get(url)
         response.raise_for_status()
+        content_type = str(response.headers.get("content-type") or "").lower()
         data = response.content or b""
+        if "text/html" in content_type or "text/plain" in content_type and data.lstrip()[:1] == b"<":
+            return {"ok": False, "reason": "invalid_file", "detail": "URL returned HTML, not a 3D model."}
+        if data.lstrip().startswith(b"<") or data.lstrip().lower().startswith(b"<!doctype"):
+            return {"ok": False, "reason": "invalid_file", "detail": "URL returned HTML, not a 3D model."}
+        if len(data) < MIN_ASSET_BYTES:
+            return {"ok": False, "reason": "invalid_file", "detail": "Asset is too small to be a valid GLB/GLTF file."}
         if len(data) > MAX_ASSET_BYTES:
             return {"ok": False, "reason": "too_large", "detail": "Asset exceeded the 8MB safety limit."}
         path = urlparse(url).path.lower()
@@ -1027,9 +1195,20 @@ def search_3d_assets(query: str, *, search_enabled: bool, web_search: Any | None
             "error": "Search tool unavailable.",
         }
     raw = web_search(query=f"{q} glb gltf 3d model", limit=6)
-    results = raw.get("results") or []
+    results = list(raw.get("results") or [])
     hits = extract_model_hits(results)
+    if not hits:
+        extra = web_search(query=f"{q} glTF binary .glb download", limit=6)
+        extra_results = list(extra.get("results") or [])
+        for item in extra_results:
+            if item not in results:
+                results.append(item)
+        hits = extract_model_hits(results)
+        if extra.get("status") and extra.get("status") != "ok" and not raw.get("status"):
+            raw = extra
     status = raw.get("status") or "ok"
+    if status == "ok" and not hits:
+        status = "no_compatible_asset"
     return {
         "status": status,
         "query": q,
@@ -1210,7 +1389,7 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
             if value is None or value == "":
                 continue
             args[key] = value
-        if target and op != "camera":
+        if target and op not in {"camera", "clear"}:
             args.setdefault("target", target)
         return {"name": "edit_3d_scene", "arguments": args}
 
@@ -1268,6 +1447,10 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
         return steps
 
     spawn_match = _spawn_request(lower)
+    if spawn_match and re.search(r"\b(put|place|move)\s+(?:the )?[a-z0-9_\-]+\s+(?:beside|next to|alongside|behind|in front)", lower):
+        kind = spawn_match[1]
+        if scene is not None and any(item.get("kind") == kind or item.get("name") == kind for item in scene.objects.values()):
+            spawn_match = None
     if spawn_match:
         name, kind = spawn_match
         args = {"name": name, "category": "model", "scale": 1.0, "color": _color_from_text(lower) or "#5fe0a5"}
@@ -1277,10 +1460,37 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
             steps.append({"name": "import_3d_asset", "arguments": {"name": name, "kind": kind}})
         else:
             steps.append({"name": "display_3d_object", "arguments": args})
-        if re.search(r"\brotat", lower):
+        if re.search(r"\brotat", lower) and not re.search(r"\b(beside|next to|behind|in front)\b", lower):
             steps.append({"name": "edit_3d_scene", "arguments": {"op": "animate", "animation": "rotate"}})
         if hologram_create or re.search(r"\bhologram|holographic\b", lower):
             steps.append({"name": "edit_3d_scene", "arguments": {"op": "glow", "glow": 0.9}})
+        relation = None
+        if re.search(r"\b(beside|next to|alongside)\b", lower):
+            relation = "beside"
+        elif re.search(r"\bbehind\b", lower):
+            relation = "behind"
+        elif re.search(r"\bin front\b", lower):
+            relation = "front"
+        if relation:
+            anchor = selected_id
+            named_anchor = re.search(
+                rf"\b(?:beside|next to|alongside|behind|in front of)\s+(?:the |this |that )?(it|this|that|[a-z0-9_\-]+)\b",
+                lower,
+            )
+            if named_anchor:
+                token = named_anchor.group(1)
+                if token in {"it", "this", "that"}:
+                    anchor = selected_id
+                else:
+                    resolved = _mentioned_target(token if token.startswith("the ") else f"the {token}", scene) or token
+                    anchor = resolved
+            if anchor:
+                steps.append(
+                    {
+                        "name": "edit_3d_scene",
+                        "arguments": {"op": "place", "target": kind, "beside": anchor, "relation": relation},
+                    }
+                )
         return steps
 
     if selected is None and scene is not None and not scene.order:
@@ -1321,11 +1531,23 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
         lower,
     )
     if beside:
-        steps.append(edit_step("place", target=beside.group(1), beside=beside.group(2)))
+        steps.append(edit_step("place", target=beside.group(1), beside=beside.group(2), relation="beside"))
+    behind = re.search(
+        r"\b(?:put|place|move) (?:the )?([a-z0-9_\-]+) behind (?:the )?([a-z0-9_\-]+)\b",
+        lower,
+    )
+    if behind:
+        steps.append(edit_step("place", target=behind.group(1), beside=behind.group(2), relation="behind"))
+    front = re.search(
+        r"\b(?:put|place|move) (?:the )?([a-z0-9_\-]+) in front of (?:the )?([a-z0-9_\-]+)\b",
+        lower,
+    )
+    if front:
+        steps.append(edit_step("place", target=front.group(1), beside=front.group(2), relation="front"))
 
     generic_part = None
     part_match = re.search(
-        r"\b(engine|wings?|roof|door|fins?|blades?|wheels?|cabin|nose|tail|windows?|handlebars|head|arms?|legs?)\b",
+        r"\b(engine|wings?|roof|door|fins?|blades?|wheels?|cabin|nose|tail|windows?|handlebars|head|arms?|legs?|screen|seat|cockpit|camera|torso)\b",
         lower,
     )
     if part_match:
@@ -1345,6 +1567,12 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
             "arms": "arms",
             "leg": "legs",
             "legs": "legs",
+            "screen": "screen",
+            "seat": "seat",
+            "cockpit": "cockpit",
+            "camera": "camera",
+            "torso": "torso",
+            "tail": "tail",
         }.get(token, token)
 
     if re.search(r"\b(replace|change).{0,24}\bengine\b", lower) or re.search(r"\bmake the engine\b", lower) or re.search(
@@ -1375,7 +1603,10 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
 
     if re.search(r"\btwice as large\b", lower) or re.search(r"\bmake it (twice as )?(large|larger|bigger)\b", lower) or re.search(
         r"\bmake (the )?(train|object|model|car|rocket|house) (twice as )?(large|larger|bigger)\b", lower
-    ) or re.search(r"\bmake it bigger\b", lower):
+    ) or re.search(r"\bmake it bigger\b", lower) or re.search(
+        r"\bmake (the )?(train|object|model|car|rocket|house|phone|chair|dinosaur|spaceship|machine|robot) (twice as )?(large|larger|bigger)\b",
+        lower,
+    ):
         if not any(step.get("arguments", {}).get("op") == "scale" for step in steps):
             factor = 2.0 if "twice" in lower else 1.5
             part = "engine" if re.search(r"\bengine\b", lower) else None
@@ -1388,7 +1619,14 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
     if re.search(r"\bmake it glow\b", lower) or re.search(r"\bglow\b", lower) and re.search(r"\b(make|add)\b", lower):
         steps.append(edit_step("glow", glow=1.0))
 
-    rotate_match = re.search(r"\brotate(?:\s+it)?(?:\s+(\d+)\s+degrees?)?", lower)
+    if re.search(r"\borbit\b", lower) and not re.search(r"\b(show|create|display|spawn)\b", lower):
+        steps.append(edit_step("camera", view="orbit"))
+    if re.search(r"\bzoom in\b", lower):
+        steps.append(edit_step("camera", zoom="in"))
+    elif re.search(r"\bzoom out\b", lower):
+        steps.append(edit_step("camera", zoom="out"))
+
+    rotate_match = re.search(r"\brotate(?:\s+(?:it|the [a-z0-9_\-]+))?(?:\s+(\d+)\s+degrees?)?", lower)
     if rotate_match and not re.search(r"\brotating holographic\b", lower):
         degrees = float(rotate_match.group(1) or 45)
         steps.append(edit_step("rotate", degrees=degrees, axis="y"))
@@ -1411,9 +1649,13 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
         steps.append(edit_step("duplicate"))
     if re.search(r"\bgroup\b", lower):
         steps.append(edit_step("group"))
-    if re.search(r"\b(hide|conceal) (it|this)\b", lower):
+    if re.search(r"\b(hide|conceal) (it|this|that)\b", lower) or re.search(r"\bmake (it|this) (invisible|hidden)\b", lower):
         steps.append(edit_step("hide"))
-    if re.search(r"\b(delete|remove) (it|this|the (train|object|model|car|rocket|house))\b", lower) and not removing_wheels and not (
+    if re.search(r"\bmake (it|this) visible\b", lower) or re.search(r"\bshow (it|this) again\b", lower):
+        steps.append(edit_step("show"))
+    if re.search(r"\b(delete|remove|clear)\b.{0,24}\b(everything|all objects|the scene)\b", lower):
+        steps.append({"name": "edit_3d_scene", "arguments": {"op": "clear"}})
+    elif re.search(r"\b(delete|remove) (it|this|that|the previous object|the new object|the [a-z0-9_\-]+)\b", lower) and not removing_wheels and not (
         generic_part and re.search(r"\b(remove|delete)\b.{0,16}\b" + re.escape(generic_part), lower)
     ):
         steps.append(edit_step("delete"))
@@ -1432,9 +1674,40 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
 _KIND_TOKEN_RE = re.compile(
     r"\b(train|locomotive|engine|earth|globe|planet|dna|helix|galaxy|solar(?:\s+system)?|"
     r"particle(?:s|\s+galaxy)?|rocket|house|home|motorcycle|motorbike|bike|turbine|"
-    r"car|cube|sphere|pyramid|cylinder|torus|robot|building|tree|airplane|boat|model|mesh|object)\b"
+    r"car|cube|sphere|pyramid|cylinder|torus|robot|building|tree|airplane|boat|model|mesh|object|"
+    r"phone|smartphone|chair|dinosaur|dino|spaceship|starship|machine)\b"
 )
 _GENERIC_KINDS = {"model", "mesh", "object"}
+_SUBJECT_STOPWORDS = {
+    "a",
+    "an",
+    "the",
+    "me",
+    "my",
+    "this",
+    "that",
+    "it",
+    "please",
+    "now",
+    "also",
+    "just",
+    "simple",
+    "holographic",
+    "hologram",
+    "3d",
+    "three",
+    "dimensional",
+    "new",
+    "another",
+    "some",
+    "any",
+    "futuristic",
+    "small",
+    "big",
+    "large",
+    "tiny",
+    "of",
+}
 
 
 def _kind_tokens(lower: str) -> list[str]:
@@ -1443,14 +1716,34 @@ def _kind_tokens(lower: str) -> list[str]:
 
 def _extract_subject(lower: str) -> str:
     kinds = _kind_tokens(lower)
-    if not kinds:
+    if kinds:
+        specific = [kind for kind in kinds if kind not in _GENERIC_KINDS]
+        return specific[-1] if specific else kinds[-1]
+    match = re.search(
+        r"\b(?:show(?: me)?|display|render|spawn|create|make|build|view|load|bring)\s+(?:me\s+)?(?:a|an|the)?\s+(.+)$",
+        lower,
+    )
+    if not match:
         return ""
-    specific = [kind for kind in kinds if kind not in _GENERIC_KINDS]
-    return specific[-1] if specific else kinds[-1]
+    phrase = re.split(r"\b(beside|next to|alongside|behind|in front|hologram)\b", match.group(1))[0]
+    words = [word for word in re.findall(r"[a-z0-9]+", phrase) if word not in _SUBJECT_STOPWORDS]
+    if not words:
+        return ""
+    if len(words) >= 2 and words[-1] in {"system", "machine", "ship"}:
+        candidate = "_".join(words[-2:])
+    else:
+        candidate = words[-1]
+    return normalize_kind(candidate)
 
 
 def _mentioned_target(lower: str, scene: SceneGraph | None) -> str:
     if scene is None:
+        return ""
+    if re.search(r"\b(the )?previous object\b", lower) or re.search(r"\bthe previous one\b", lower):
+        return scene.previous_id or ""
+    if re.search(r"\b(the )?new object\b", lower) or re.search(r"\bthe new one\b", lower):
+        return scene.last_spawned_id or ""
+    if re.search(r"\b(everything|all objects)\b", lower):
         return ""
     best_id = ""
     best_score = 0
@@ -1458,17 +1751,15 @@ def _mentioned_target(lower: str, scene: SceneGraph | None) -> str:
         score = 0
         name = str(obj.get("name") or "").strip().lower()
         kind = str(obj.get("kind") or "").strip().lower()
-        if name and re.search(rf"\b{re.escape(name)}\b", lower):
+        if name and re.search(rf"\bthe {re.escape(name)}\b", lower):
+            score += 5
+        elif name and re.search(rf"\b{re.escape(name)}\b", lower):
             score += 3
-        if kind and re.search(rf"\b{re.escape(kind)}\b", lower):
+        if kind and kind != name and re.search(rf"\bthe {re.escape(kind)}\b", lower):
+            score += 4
+        elif kind and kind != name and re.search(rf"\b{re.escape(kind)}\b", lower):
             score += 2
-        parts = obj.get("parts") or {}
-        if isinstance(parts, dict):
-            for part in parts:
-                token = str(part or "").strip().lower()
-                if token and re.search(rf"\b{re.escape(token)}\b", lower):
-                    score += 1
-        if score > best_score:
+        if score > best_score or (score == best_score and score and obj.get("id") == scene.selected_id):
             best_score = score
             best_id = str(obj.get("id") or "")
     return best_id if best_score else ""
@@ -1510,7 +1801,7 @@ def _spawn_request(lower: str) -> tuple[str, str] | None:
 def selected_edit_language(lower: str) -> bool:
     return bool(
         re.search(
-            r"\b(larger|bigger|smaller|futuristic|glow|metallic|wheels|carriage|rotate|move|engine|twice|red|blue|green|wings|roof|beside)\b",
+            r"\b(larger|bigger|smaller|futuristic|glow|metallic|wheels|carriage|rotate|move|engine|twice|red|blue|green|wings|roof|beside|behind)\b",
             lower,
         )
     )
@@ -1522,5 +1813,6 @@ __all__ = [
     "parse_scene_code",
     "plan_scene_steps",
     "search_3d_assets",
+    "fetch_model_asset",
     "normalize_kind",
 ]

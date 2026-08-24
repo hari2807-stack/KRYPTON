@@ -30,7 +30,7 @@ class AgentContext:
         self.resilience = SystemResilience()
         self.telemetry = DiagnosticTelemetry()
         self.android = AndroidController(platform=android_platform or select_platform(self.settings))
-        self.scene = SceneGraph()
+        self.scene = SceneGraph(persist_path=self.settings.data_dir / "scene.json")
         self._apply_saved_settings()
         self.tools = ToolRegistry()
         default_tools(self.tools, self)

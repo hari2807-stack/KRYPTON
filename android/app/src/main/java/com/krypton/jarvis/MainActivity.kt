@@ -18,6 +18,7 @@ import kotlin.concurrent.thread
 class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var webView: WebView
+    private lateinit var voice: VoiceController
     private var pendingWebPermission: PermissionRequest? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -30,10 +31,15 @@ class MainActivity : Activity() {
         app.bridge.hostActivity = WeakReference(this)
         status.text = getString(R.string.agent_starting)
 
+        voice = VoiceController(this)
+        voice.create()
+        voice.attach(webView)
+
         val settings: WebSettings = webView.settings
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.mediaPlaybackRequiresUserGesture = false
+        webView.addJavascriptInterface(voice.JsBridge(), "KryptonAndroidVoice")
         webView.webViewClient = WebViewClient()
         webView.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
@@ -53,6 +59,17 @@ class MainActivity : Activity() {
         super.onResume()
         val app = application as KryptonApp
         app.bridge.hostActivity = WeakReference(this)
+        if (::voice.isInitialized) voice.onResume()
+    }
+
+    override fun onPause() {
+        if (::voice.isInitialized) voice.onPause()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        if (::voice.isInitialized) voice.destroy()
+        super.onDestroy()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -61,11 +78,14 @@ class MainActivity : Activity() {
             val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
             val request = pendingWebPermission
             pendingWebPermission = null
+            if (::voice.isInitialized) voice.onPermissionResult(granted)
             if (granted && request != null) {
                 request.grant(request.resources)
             } else {
                 request?.deny()
-                status.text = getString(R.string.voice_permission_denied)
+                if (!granted) {
+                    status.text = getString(R.string.voice_permission_denied)
+                }
             }
         }
     }

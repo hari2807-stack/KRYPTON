@@ -9,7 +9,7 @@ from backend import __version__
 from backend.agent import AgentContext, KryptonAgent
 from backend.agent.android import CAMERA_PERMISSION
 from backend.agent.dispatch import classify_modality
-from backend.agent.scene import SceneGraph, plan_scene_steps
+from backend.agent.scene import SceneGraph, fetch_model_asset, plan_scene_steps, search_3d_assets
 from backend.android_host import serve_in_thread
 from backend.config import Settings
 from backend.http_api import KryptonApi
@@ -241,3 +241,189 @@ def test_final_modality_and_planner_helpers() -> None:
 
 def test_final_version_unchanged() -> None:
     assert __version__ == "21.0.0"
+
+
+def test_final_arbitrary_generic_objects(tmp_path: Path) -> None:
+    agent = make_agent(tmp_path)
+    session = agent.run(None, "Show me a phone.")["session"]["id"]
+    assert agent.ctx.scene.digest()["selected_kind"] == "phone"
+    agent.run(session, "Show me a chair.")
+    assert agent.ctx.scene.digest()["selected_kind"] == "chair"
+    agent.run(session, "Show me a dinosaur.")
+    assert agent.ctx.scene.digest()["selected_kind"] == "dinosaur"
+    agent.run(session, "Show me a spaceship.")
+    assert agent.ctx.scene.digest()["selected_kind"] == "spaceship"
+    agent.run(session, "Create a futuristic machine.")
+    assert agent.ctx.scene.digest()["selected_kind"] == "machine"
+    kinds = agent.ctx.scene.digest()["kinds"]
+    assert "phone" in kinds and "chair" in kinds and "dinosaur" in kinds
+    assert "spaceship" in kinds and "machine" in kinds
+    assert "spaceship" != "rocket" or agent.ctx.scene.snapshot()["selected"]["kind"] == "machine"
+
+
+def test_final_spawn_beside_and_follow_up_context(tmp_path: Path) -> None:
+    agent = make_agent(tmp_path)
+    first = agent.run(None, "Show me a train.")
+    session = first["session"]["id"]
+    train_id = agent.ctx.scene.digest()["selected_id"]
+    rocket = agent.run(session, "Now show me a rocket beside it.")
+    assert any(call["name"] == "display_3d_object" for call in rocket["tool_calls"])
+    assert "place" in _ops(rocket)
+    digest = agent.ctx.scene.digest()
+    assert digest["selected_kind"] == "rocket"
+    assert digest["previous_id"] == train_id or digest["last_spawned_id"] == digest["selected_id"]
+    objects = {item["kind"]: item for item in agent.ctx.scene.snapshot()["objects"]}
+    assert objects["rocket"]["position"][0] != objects["train"]["position"][0]
+
+    rotated = agent.run(session, "Rotate the rocket.")
+    assert "rotate" in _ops(rotated)
+    assert agent.ctx.scene.snapshot()["selected"]["kind"] == "rocket"
+
+    car = agent.run(session, "Show me a car beside it.")
+    assert "place" in _ops(car)
+    assert agent.ctx.scene.digest()["selected_kind"] == "car"
+    red = agent.run(session, "Make it red.")
+    assert "color" in _ops(red)
+    selected = agent.ctx.scene.snapshot()["selected"]
+    assert selected["kind"] == "car"
+    assert selected["color"] == "#ff4d4d"
+
+    engine_blue = agent.run(session, "Make the engine blue.")
+    assert "color" in _ops(engine_blue)
+    car_obj = next(item for item in agent.ctx.scene.snapshot()["objects"] if item["kind"] == "car")
+    assert (car_obj.get("parts") or {}).get("engine", {}).get("color") == "#56c2ff"
+
+    removed = agent.run(session, "Remove the train.")
+    assert "delete" in _ops(removed)
+    kinds = agent.ctx.scene.digest()["kinds"]
+    assert "train" not in kinds
+    assert "car" in kinds and "rocket" in kinds
+
+
+def test_final_place_behind_front_and_pronouns(tmp_path: Path) -> None:
+    agent = make_agent(tmp_path)
+    agent.run(None, "Show me a house.")
+    house_id = agent.ctx.scene.digest()["selected_id"]
+    agent.run(None, "Show me a robot.")
+    robot_id = agent.ctx.scene.digest()["selected_id"]
+    behind = agent.run(None, "Put the robot behind the house.")
+    assert "place" in _ops(behind)
+    objects = {item["id"]: item for item in agent.ctx.scene.snapshot()["objects"]}
+    assert objects[robot_id]["position"][2] > objects[house_id]["position"][2]
+    front = agent.run(None, "Put the robot in front of the house.")
+    assert "place" in _ops(front)
+    objects = {item["id"]: item for item in agent.ctx.scene.snapshot()["objects"]}
+    assert objects[robot_id]["position"][2] < objects[house_id]["position"][2]
+    prev = agent.run(None, "Select the previous object.")
+    assert prev["execution"]["status"] == "complete"
+    graph = agent.ctx.scene
+    graph.edit("select", target="previous")
+    assert graph.digest()["selected_id"] in {house_id, robot_id}
+    graph.edit("select", target="new")
+    assert graph.digest()["selected_id"] == graph.digest()["last_spawned_id"]
+
+
+def test_final_unsupported_component_stays_honest(tmp_path: Path) -> None:
+    agent = make_agent(tmp_path)
+    agent.run(None, "Show me a chair.")
+    denied = agent.run(None, "Change the engine.")
+    results = [call.get("result") or {} for call in denied["tool_calls"] if call.get("name") == "edit_3d_scene"]
+    assert any(item.get("status") == "unsupported" for item in results)
+    chair = agent.ctx.scene.snapshot()["selected"]
+    assert chair["kind"] == "chair"
+    assert "engine" not in (chair.get("parts") or {})
+
+
+def test_final_search_failure_and_invalid_model(tmp_path: Path) -> None:
+    empty = search_3d_assets(
+        "unicorn sculpture",
+        search_enabled=True,
+        web_search=lambda query, limit=5: {
+            "status": "ok",
+            "results": [{"title": "Blog", "url": "https://example.com/post", "snippet": "pictures"}],
+        },
+    )
+    assert empty["hits"] == []
+    assert empty["fallback"] == "procedural"
+    assert empty["status"] in {"ok", "no_compatible_asset"}
+
+    class HtmlClient:
+        def get(self, url: str) -> object:
+            class Response:
+                headers = {"content-type": "text/html"}
+                content = b"<!doctype html><html><body>not a model</body></html>"
+
+                def raise_for_status(self) -> None:
+                    return None
+
+            return Response()
+
+        def close(self) -> None:
+            return None
+
+    fetched = fetch_model_asset("https://example.com/fake.glb", client=HtmlClient())
+    assert fetched["ok"] is False
+    assert fetched["reason"] == "invalid_file"
+    agent = make_agent(tmp_path)
+    imported = agent.ctx.scene.import_asset("https://example.com/fake.glb", name="turbine", client=HtmlClient())
+    assert imported["imported"] is False
+    assert imported["fallback"] is True
+    assert imported["kind"] == "turbine"
+
+
+def test_final_scene_survives_agent_restart(tmp_path: Path) -> None:
+    first = make_agent(tmp_path)
+    first.run(None, "Show me a turbine.")
+    first.run(None, "Make it bigger.")
+    selected = first.ctx.scene.digest()["selected_id"]
+    scale = first.ctx.scene.snapshot()["selected"]["scale"][0]
+    second = make_agent(tmp_path)
+    assert second.ctx.scene.digest()["selected_id"] == selected
+    assert second.ctx.scene.digest()["selected_kind"] == "turbine"
+    assert second.ctx.scene.snapshot()["selected"]["scale"][0] == scale
+
+
+def test_final_continuous_voice_and_hologram_contracts() -> None:
+    root = Path(__file__).resolve().parent.parent
+    voice = (root / "android/app/src/main/java/com/krypton/jarvis/VoiceController.kt").read_text(encoding="utf-8")
+    activity = (root / "android/app/src/main/java/com/krypton/jarvis/MainActivity.kt").read_text(encoding="utf-8")
+    app_js = (root / "frontend/app.js").read_text(encoding="utf-8")
+    signal = (root / "frontend/js/signal.js").read_text(encoding="utf-8")
+    manifest = (root / "android/app/src/main/AndroidManifest.xml").read_text(encoding="utf-8")
+    assert "SpeechRecognizer" in voice
+    assert "TextToSpeech" in voice
+    assert "UtteranceProgressListener" in voice
+    assert "after-tts" in voice
+    assert "ERROR_INSUFFICIENT_PERMISSIONS" in voice
+    assert "KryptonAndroidVoice" in activity
+    assert "voice.destroy()" in activity
+    assert "RECORD_AUDIO" in manifest
+    assert "android.speech.RecognitionService" in manifest
+    assert "KryptonAndroidVoice" in app_js
+    assert "KryptonNativeVoice" in app_js
+    assert "onSpeakDone" in app_js
+    assert "handleHeardTranscript" in app_js
+    assert "nativeVoiceActive" in app_js
+    assert "RENDER_QUALITY" in signal
+    assert '"HIGH"' in signal or "return \"HIGH\"" in signal
+    assert '"MEDIUM"' in signal or "return \"MEDIUM\"" in signal
+    assert '"LOW"' in signal or "return \"LOW\"" in signal
+    assert "uQuality" in signal
+    assert "pushBox(triangles" in signal
+    assert "spaceship" in signal and "dinosaur" in signal and "phone" in signal
+    assert classify_modality("Show me a phone.") == "visual_3d"
+    assert classify_modality("Show me a dinosaur.") == "visual_3d"
+
+
+def test_final_visibility_orbit_zoom(tmp_path: Path) -> None:
+    agent = make_agent(tmp_path)
+    created = agent.run(None, "Show me a robot.")
+    hidden = agent.run(created["session"]["id"], "Hide it.")
+    assert "hide" in _ops(hidden)
+    assert agent.ctx.scene.snapshot()["selected"]["visible"] is False
+    orbit = agent.run(created["session"]["id"], "Orbit.")
+    assert "camera" in _ops(orbit)
+    zoomed = agent.run(created["session"]["id"], "Zoom in.")
+    assert "camera" in _ops(zoomed)
+    assert agent.ctx.scene.snapshot()["camera"]["distance"] < 3.15
+

@@ -1,0 +1,501 @@
+package com.krypton.jarvis
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import org.json.JSONObject
+import java.lang.ref.WeakReference
+import java.util.Locale
+import java.util.UUID
+
+/**
+ * Android-native continuous voice: SpeechRecognizer + TextToSpeech.
+ * Primary voice path on device. Web Speech is only a desktop fallback.
+ */
+class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
+
+    private val activityRef = WeakReference(activity)
+    private val main = Handler(Looper.getMainLooper())
+    private var tts: TextToSpeech? = null
+    private var recognizer: SpeechRecognizer? = null
+    private var webView: WeakReference<WebView>? = null
+
+    @Volatile var voiceMode: Boolean = false
+        private set
+    @Volatile var paused: Boolean = false
+        private set
+    @Volatile var permissionDenied: Boolean = false
+        private set
+    @Volatile var ttsReady: Boolean = false
+        private set
+
+    private var destroyed = false
+    private var listening = false
+    private var speaking = false
+    private var processing = false
+    private var pendingListen = false
+    private var lastTranscript = ""
+    private var lastTranscriptAt = 0L
+    private var lastUtteranceId = ""
+    private var restartAttempts = 0
+
+    fun attach(view: WebView) {
+        webView = WeakReference(view)
+    }
+
+    fun create() {
+        val act = activityRef.get() ?: return
+        tts = TextToSpeech(act.applicationContext, this)
+        rebuildRecognizer()
+    }
+
+    fun onResume() {
+        if (destroyed) return
+        if (voiceMode && !paused && !speaking && !processing) {
+            main.postDelayed({ startListeningInternal("resume") }, 280)
+        }
+    }
+
+    fun onPause() {
+        stopListeningInternal()
+        pendingListen = false
+    }
+
+    fun destroy() {
+        destroyed = true
+        voiceMode = false
+        pendingListen = false
+        main.removeCallbacksAndMessages(null)
+        stopListeningInternal()
+        try {
+            tts?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            tts?.shutdown()
+        } catch (_: Exception) {
+        }
+        tts = null
+        destroyRecognizer()
+        webView = null
+    }
+
+    override fun onInit(status: Int) {
+        ttsReady = status == TextToSpeech.SUCCESS
+        if (ttsReady) {
+            tts?.language = Locale.US
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {
+                    main.post {
+                        speaking = true
+                        emitState("SPEAKING")
+                    }
+                }
+
+                override fun onDone(utteranceId: String?) {
+                    main.post { finishSpeaking(utteranceId) }
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    main.post { finishSpeaking(utteranceId) }
+                }
+
+                override fun onError(utteranceId: String?, errorCode: Int) {
+                    main.post { finishSpeaking(utteranceId) }
+                }
+            })
+        }
+        emitState(currentState())
+        emitEngine()
+    }
+
+    fun available(): Boolean {
+        val act = activityRef.get() ?: return false
+        return !destroyed && SpeechRecognizer.isRecognitionAvailable(act)
+    }
+
+    fun requestPermissionIfNeeded(): Boolean {
+        val act = activityRef.get() ?: return false
+        if (act.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            permissionDenied = false
+            return true
+        }
+        act.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MainActivity.VOICE_REQUEST)
+        return false
+    }
+
+    fun onPermissionResult(granted: Boolean) {
+        permissionDenied = !granted
+        if (granted) {
+            rebuildRecognizer()
+            emit("onPermission", "true")
+            if (voiceMode && !paused) startListeningInternal("permission")
+        } else {
+            voiceMode = false
+            stopListeningInternal()
+            emit("onPermission", "false")
+            emitError("not-allowed", "Microphone permission denied. Use the text composer.")
+            emitState("IDLE")
+        }
+    }
+
+    fun setVoiceMode(on: Boolean) {
+        main.post {
+            voiceMode = on
+            paused = false
+            processing = false
+            if (!on) {
+                pendingListen = false
+                stopListeningInternal()
+                stopSpeakingInternal()
+                emitState("IDLE")
+            } else {
+                if (!requestPermissionIfNeeded()) {
+                    emitState("IDLE")
+                    return@post
+                }
+                if (!available()) {
+                    emitError("service-not-allowed", "Android speech recognition is not available. Use the text composer.")
+                    voiceMode = false
+                    emitState("IDLE")
+                    return@post
+                }
+                startListeningInternal("voice-mode")
+            }
+        }
+    }
+
+    fun startListeningFromJs() {
+        main.post { startListeningInternal("js") }
+    }
+
+    fun stopListeningFromJs() {
+        main.post { stopListeningInternal() }
+    }
+
+    fun pauseFromJs() {
+        main.post {
+            paused = true
+            pendingListen = false
+            stopListeningInternal()
+            stopSpeakingInternal()
+            emitState("PAUSED")
+        }
+    }
+
+    fun speakFromJs(text: String) {
+        main.post { speakInternal(text) }
+    }
+
+    fun stopSpeakingFromJs() {
+        main.post { stopSpeakingInternal() }
+    }
+
+    private fun startListeningInternal(reason: String) {
+        if (destroyed || !voiceMode || paused || speaking || processing) return
+        val act = activityRef.get() ?: return
+        if (act.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissionIfNeeded()
+            return
+        }
+        if (!available()) {
+            emitError("service-not-allowed", "Speech recognition is unavailable.")
+            return
+        }
+        if (recognizer == null) rebuildRecognizer()
+        val rec = recognizer ?: return
+        if (listening) return
+        stopSpeakingInternal()
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.US.toString())
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, act.packageName)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 400L)
+        }
+        try {
+            listening = true
+            rec.startListening(intent)
+            emitState("LISTENING")
+        } catch (_: Exception) {
+            listening = false
+            scheduleRecover(500)
+        }
+    }
+
+    private fun stopListeningInternal() {
+        listening = false
+        try {
+            recognizer?.stopListening()
+        } catch (_: Exception) {
+        }
+        try {
+            recognizer?.cancel()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun speakInternal(text: String) {
+        val clean = text.trim()
+        processing = false
+        stopListeningInternal()
+        if (clean.isEmpty()) {
+            speaking = false
+            emit("onSpeakDone", "true")
+            autoListenAfterTts()
+            return
+        }
+        val engine = tts
+        if (engine == null || !ttsReady) {
+            speaking = false
+            emitError("tts-unavailable", "Android TTS is not ready.")
+            emit("onSpeakDone", "true")
+            autoListenAfterTts()
+            return
+        }
+        lastUtteranceId = UUID.randomUUID().toString()
+        speaking = true
+        emitState("SPEAKING")
+        val params = Bundle()
+        val ok = engine.speak(clean, TextToSpeech.QUEUE_FLUSH, params, lastUtteranceId)
+        if (ok != TextToSpeech.SUCCESS) {
+            speaking = false
+            emit("onSpeakDone", "true")
+            autoListenAfterTts()
+        }
+    }
+
+    private fun stopSpeakingInternal() {
+        speaking = false
+        try {
+            tts?.stop()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun finishSpeaking(utteranceId: String?) {
+        if (utteranceId != null && lastUtteranceId.isNotEmpty() && utteranceId != lastUtteranceId) return
+        speaking = false
+        emit("onSpeakDone", "true")
+        autoListenAfterTts()
+    }
+
+    private fun autoListenAfterTts() {
+        if (destroyed || !voiceMode || paused || speaking || processing) {
+            if (!voiceMode || paused) emitState(if (paused) "PAUSED" else "IDLE")
+            return
+        }
+        emitState("IDLE")
+        main.postDelayed({ startListeningInternal("after-tts") }, 280)
+    }
+
+    private fun rebuildRecognizer() {
+        destroyRecognizer()
+        val act = activityRef.get() ?: return
+        if (!SpeechRecognizer.isRecognitionAvailable(act)) return
+        recognizer = SpeechRecognizer.createSpeechRecognizer(act).also {
+            it.setRecognitionListener(listener)
+        }
+    }
+
+    private fun destroyRecognizer() {
+        listening = false
+        try {
+            recognizer?.destroy()
+        } catch (_: Exception) {
+        }
+        recognizer = null
+    }
+
+    private fun scheduleRecover(delayMs: Long) {
+        if (!voiceMode || paused || destroyed || speaking || processing) return
+        restartAttempts += 1
+        val wait = if (restartAttempts > 4) delayMs.coerceAtLeast(1600) else delayMs
+        pendingListen = true
+        main.postDelayed({
+            pendingListen = false
+            startListeningInternal("recover")
+        }, wait)
+    }
+
+    private fun currentState(): String {
+        return when {
+            paused -> "PAUSED"
+            speaking -> "SPEAKING"
+            processing -> "PROCESSING"
+            listening -> "LISTENING"
+            voiceMode -> "IDLE"
+            else -> "IDLE"
+        }
+    }
+
+    private fun emitState(state: String) {
+        emit("onState", JSONObject.quote(state))
+    }
+
+    private fun emitEngine() {
+        val payload = JSONObject()
+            .put("engine", "android-native")
+            .put("stt", available())
+            .put("tts", ttsReady)
+            .put("permissionDenied", permissionDenied)
+            .toString()
+        emit("onEngine", payload)
+    }
+
+    private fun emitError(code: String, message: String) {
+        val payload = JSONObject()
+            .put("error", code)
+            .put("message", message)
+            .toString()
+        emit("onError", payload)
+    }
+
+    private fun emit(fn: String, args: String) {
+        val view = webView?.get() ?: return
+        val js = "window.KryptonNativeVoice&&window.KryptonNativeVoice.$fn($args)"
+        view.post {
+            try {
+                view.evaluateJavascript(js, null)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private val listener = object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) {
+            restartAttempts = 0
+            emitState("LISTENING")
+        }
+
+        override fun onBeginningOfSpeech() {}
+
+        override fun onRmsChanged(rmsdB: Float) {}
+
+        override fun onBufferReceived(buffer: ByteArray?) {}
+
+        override fun onEndOfSpeech() {}
+
+        override fun onError(error: Int) {
+            listening = false
+            if (!voiceMode || paused || speaking) return
+            val code = when (error) {
+                SpeechRecognizer.ERROR_AUDIO -> "audio"
+                SpeechRecognizer.ERROR_CLIENT -> "aborted"
+                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "not-allowed"
+                SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "network"
+                SpeechRecognizer.ERROR_NO_MATCH -> "no-speech"
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "busy"
+                SpeechRecognizer.ERROR_SERVER -> "server"
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "no-speech"
+                else -> "error"
+            }
+            if (code == "not-allowed") {
+                permissionDenied = true
+                voiceMode = false
+                emitError("not-allowed", "Microphone permission denied. Use the text composer.")
+                emitState("IDLE")
+                return
+            }
+            emitError(code, "Recognition error $error")
+            val delay = when (code) {
+                "no-speech" -> 450L
+                "busy" -> 700L
+                "network" -> 900L
+                else -> 600L
+            }
+            scheduleRecover(delay)
+        }
+
+        override fun onResults(results: Bundle?) {
+            listening = false
+            val spoken = results
+                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.firstOrNull()
+                ?.trim()
+                .orEmpty()
+            if (spoken.isEmpty()) {
+                scheduleRecover(400)
+                return
+            }
+            val now = System.currentTimeMillis()
+            if (spoken.equals(lastTranscript, ignoreCase = true) && now - lastTranscriptAt < 1600) {
+                scheduleRecover(400)
+                return
+            }
+            lastTranscript = spoken
+            lastTranscriptAt = now
+            processing = true
+            emitState("PROCESSING")
+            emit("onTranscript", JSONObject.quote(spoken))
+        }
+
+        override fun onPartialResults(partialResults: Bundle?) {}
+
+        override fun onEvent(eventType: Int, params: Bundle?) {}
+    }
+
+    inner class JsBridge {
+        @JavascriptInterface
+        fun available(): Boolean = this@VoiceController.available()
+
+        @JavascriptInterface
+        fun engine(): String = "android-native"
+
+        @JavascriptInterface
+        fun ttsReady(): Boolean = ttsReady
+
+        @JavascriptInterface
+        fun permissionDenied(): Boolean = permissionDenied
+
+        @JavascriptInterface
+        fun startListening() {
+            startListeningFromJs()
+        }
+
+        @JavascriptInterface
+        fun stopListening() {
+            stopListeningFromJs()
+        }
+
+        @JavascriptInterface
+        fun speak(text: String?) {
+            speakFromJs(text ?: "")
+        }
+
+        @JavascriptInterface
+        fun stopSpeaking() {
+            stopSpeakingFromJs()
+        }
+
+        @JavascriptInterface
+        fun setVoiceMode(on: Boolean) {
+            this@VoiceController.setVoiceMode(on)
+        }
+
+        @JavascriptInterface
+        fun pause() {
+            pauseFromJs()
+        }
+
+        @JavascriptInterface
+        fun requestPermission() {
+            main.post { requestPermissionIfNeeded() }
+        }
+    }
+}

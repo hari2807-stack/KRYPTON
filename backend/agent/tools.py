@@ -480,6 +480,8 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
         animated: bool | None = None,
         count: int | None = None,
         beside: str = "",
+        relation: str = "",
+        zoom: str = "",
     ) -> dict[str, Any]:
         scene = getattr(ctx, "scene", None)
         if scene is None:
@@ -521,6 +523,10 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             kwargs["count"] = count
         if beside:
             kwargs["beside"] = beside
+        if relation:
+            kwargs["relation"] = relation
+        if zoom:
+            kwargs["zoom"] = zoom
         result = scene.edit(op, **kwargs)
         scene.remember_into(getattr(ctx, "memory", None))
         result["rendered_in"] = "3D Workspace / Signal"
@@ -616,6 +622,8 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
                     "animated": {"type": "boolean"},
                     "count": {"type": "integer"},
                     "beside": {"type": "string"},
+                    "relation": {"type": "string"},
+                    "zoom": {"type": "string"},
                 },
                 "required": ["op"],
             },
