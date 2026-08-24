@@ -1773,7 +1773,9 @@ def _extract_subject(lower: str) -> str:
     )
     if not match:
         return ""
-    phrase = re.split(r"\b(beside|next to|alongside|behind|in front|hologram)\b", match.group(1))[0]
+    phrase = match.group(1)
+    phrase = re.sub(r"\b(hologram|holographic)\s+(of\s+)?", " ", phrase)
+    phrase = re.split(r"\b(beside|next to|alongside|behind|in front)\b", phrase)[0]
     words = [word for word in re.findall(r"[a-z0-9]+", phrase) if word not in _SUBJECT_STOPWORDS]
     if not words:
         return ""

@@ -1059,7 +1059,7 @@ class KryptonAgent:
             except Exception:
                 pass
             execution["reply"] = (
-                "I've noted that, but I will not run it in the background. "
+                "I've noted that, but I will not run it in the background and it is not autonomous. "
                 "Ask me when you want me to actually do the work."
             )
             execution["steps"].append({"stage": "job", "job_id": job["id"], "kind": job["kind"], "status": "recorded"})
@@ -1859,10 +1859,13 @@ class LocalReasoner:
     def compose(self, message: str, plan: dict[str, Any], tool_trace: list[dict[str, Any]]) -> str:
         lower = message.lower()
         if not tool_trace:
-            if plan.get("intent") == "job" or plan.get("job"):
-                return "I've noted that, but I will not run it in the background. Ask me when you want the work done."
             if plan.get("constraints") and "approval_required" in (plan.get("constraints") or []):
                 return "That previous change is still waiting for your approval. I will not skip it."
+            if plan.get("intent") == "job" or plan.get("job"):
+                return (
+                    "I've noted that, but I will not run it in the background and it is not autonomous. "
+                    "Ask me when you want the work done."
+                )
             return self._chat(message)
 
         simple = len(tool_trace) == 1 and tool_trace[0].get("name") in {"calculate", "current_time"}
