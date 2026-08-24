@@ -121,7 +121,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache, no-transform")
-        self.send_header("Connection", "keep-alive")
+        self.send_header("Connection", "close")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
@@ -324,6 +324,13 @@ class _Handler(BaseHTTPRequestHandler):
             return True
         if method == "POST" and path == "/api/scene/select":
             self._send_json(200, api.scene_select(self._read_json().get("target") or ""))
+            return True
+        if method == "POST" and path == "/api/scene/edit":
+            body = self._read_json()
+            self._send_json(200, api.scene_edit(body.get("op") or "", body))
+            return True
+        if method == "GET" and path == "/api/live":
+            self._send_json(200, api.host_live())
             return True
         if method == "POST" and path == "/api/chat":
             body = self._read_json()

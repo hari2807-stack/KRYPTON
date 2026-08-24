@@ -9,4 +9,8 @@
     <string name="agent_start_timeout">Local agent did not become ready. Voice and 3D stay on-device when the agent starts.</string>
     <string name="voice_permission_denied">Microphone permission denied. Voice mode stays off. Use the text composer.</string>
     <string name="voice_unavailable">Android speech recognition is unavailable. Use the text composer.</string>
+    <string name="exit_title">Do you want to exit KRYPTON?</string>
+    <string name="exit_cancel">CANCEL</string>
+    <string name="exit_confirm">EXIT</string>
+    <string name="splash_ready">Initializing KRYPTON core</string>
 </resources>

@@ -11,10 +11,13 @@ from __future__ import annotations
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from typing import TYPE_CHECKING, Any, Callable
 
 from .events import sanitize_secret_content
 from .resilience import retry_call, subsystem_for_tool
+
+DISPATCH_TIMEOUT_SECONDS = 90.0
 
 if TYPE_CHECKING:
     from .core import KryptonAgent
@@ -103,8 +106,28 @@ class MultimodalDispatcher:
         def _run() -> dict[str, Any]:
             return self.agent.run(session_id, message, on_event=on_event, policy=policy)
 
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="krypton-dispatch")
         try:
-            result = retry_call(_run, attempts=max(1, int(retry_attempts)), retry_on=(TimeoutError, ConnectionError))
+            future = pool.submit(
+                retry_call, _run, attempts=max(1, int(retry_attempts)), retry_on=(TimeoutError, ConnectionError)
+            )
+            result = future.result(timeout=DISPATCH_TIMEOUT_SECONDS)
+        except FutureTimeoutError as exc:
+            timeout = TimeoutError(
+                f"KRYPTON timed out after {int(DISPATCH_TIMEOUT_SECONDS)} seconds while thinking. "
+                "The request was cancelled instead of staying in THINKING."
+            )
+            timeout.__cause__ = exc
+            record = self._failure_record(message, source, modality, timeout)
+            return {
+                "reply": sanitize_secret_content(str(timeout)),
+                "mode": "error",
+                "tool_calls": [],
+                "error": str(timeout),
+                "execution": None,
+                "session": None,
+                "dispatch": record,
+            }
         except Exception as exc:
             record = self._failure_record(message, source, modality, exc)
             return {
@@ -116,6 +139,8 @@ class MultimodalDispatcher:
                 "session": None,
                 "dispatch": record,
             }
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
         return result
 
     def observe(

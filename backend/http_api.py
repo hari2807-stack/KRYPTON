@@ -97,6 +97,8 @@ class KryptonApi:
             "local_first": True,
             "creator_workspace": True,
             "jarvis_pipeline": True,
+            "thinking_watchdog": True,
+            "dispatch_timeout_seconds": 90,
             "modules": [
                 "command",
                 "chat",
@@ -545,6 +547,58 @@ class KryptonApi:
         payload["select"] = result
         return payload
 
+    def scene_edit(self, op: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        scene = getattr(self.ctx, "scene", None)
+        if scene is None:
+            raise ApiError(404, "3D workspace is not available")
+        arguments = dict(payload or {})
+        name = (op or arguments.pop("op", "") or "").strip()
+        if not name:
+            raise ApiError(400, "Scene operation is required")
+        result = scene.edit(name, **arguments)
+        if result.get("status") in {"missing", "error"}:
+            raise ApiError(400, result.get("error") or result.get("message") or "Scene edit failed")
+        scene.remember_into(getattr(self.ctx, "memory", None))
+        snapshot = scene.snapshot()
+        snapshot["digest"] = scene.digest()
+        snapshot["edit"] = result
+        return snapshot
+
+    def host_live(self) -> dict[str, Any]:
+        import os
+        import resource
+
+        usage = resource.getrusage(resource.RUSAGE_SELF)
+        memory_kb = float(usage.ru_maxrss or 0)
+        android = None
+        try:
+            android = self.android_status()
+        except Exception:
+            android = None
+        bound = bool(android and android.get("android_bound"))
+        live_device = bound
+        return {
+            "krypton_core": "online",
+            "embedded_runtime": self.embedded,
+            "android_bound": bound,
+            "android_runtime": (android or {}).get("runtime") or "unavailable",
+            "device": {
+                "battery": (android or {}).get("battery_percent") if live_device else None,
+                "charging": (android or {}).get("charging") if live_device else None,
+                "model": (android or {}).get("model") if live_device else None,
+                "manufacturer": (android or {}).get("manufacturer") if live_device else None,
+                "wifi": (android or {}).get("wifi_connected") if live_device else None,
+                "network": (android or {}).get("network_type") if live_device else None,
+                "memory_available_mb": (android or {}).get("memory_available_mb") if live_device else None,
+                "cpu_cores": (android or {}).get("cpu_cores") if live_device else None,
+            },
+            "process": {
+                "pid": os.getpid(),
+                "cpu_cores": os.cpu_count(),
+                "memory_mb": round(memory_kb / 1024.0, 1) if memory_kb else None,
+            },
+        }
+
     def chat(self, message: str, session_id: str | None = None, policy: dict[str, Any] | None = None, source: str | None = None, modality: str | None = None) -> dict[str, Any]:
         text = (message or "").strip()
         if not text:
@@ -596,6 +650,7 @@ class KryptonApi:
             "telemetry": telemetry,
             "policy_audit_count": len(getattr(ctx, "policy_audit", [])),
             "memory_audit_count": len(getattr(ctx, "memory_audit", [])),
+            "host_live": self.host_live(),
         }
 
     def resilience_status(self) -> dict[str, Any]:

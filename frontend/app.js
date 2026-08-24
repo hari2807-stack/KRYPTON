@@ -1,7 +1,10 @@
+const REQUEST_TIMEOUT_MS = 90000;
+const REQUEST_WATCHDOG_MS = 90000;
+
 const state = {
   sessionId: localStorage.getItem("krypton.sessionId") || null,
   sending: false,
-  view: localStorage.getItem("krypton.view") || "command",
+  view: localStorage.getItem("krypton.view") || "chat",
   filePath: "main.py",
   tabs: ["main.py"],
   dirty: {},
@@ -20,6 +23,12 @@ const state = {
   lastHeardAt: 0,
   nativeVoice: false,
   voicePaused: false,
+  pipeline: "ready",
+  attachment: null,
+  lastUserMessage: "",
+  activeAbort: null,
+  activeExecutionId: null,
+  requestWatchdog: null,
 };
 
 const els = {
@@ -54,6 +63,12 @@ const els = {
   voiceInputBtn: document.getElementById("voice-input-btn"),
   voiceOutputBtn: document.getElementById("voice-output-btn"),
   chatVoiceBtn: document.getElementById("chat-voice-btn"),
+  pipeline: document.getElementById("pipeline-status"),
+  pipelineLabel: document.getElementById("pipeline-label"),
+  devicePanel: document.getElementById("device-panel-body"),
+  attachBtn: document.getElementById("attach-btn"),
+  attachInput: document.getElementById("attach-input"),
+  stopSpeakBtn: document.getElementById("stop-speak-btn"),
 };
 
 /* Phase 17 Voice & Avatar Subsystems */
@@ -124,6 +139,7 @@ const VoiceProvider = {
     utterance.pitch = 1.0;
     utterance.onstart = () => {
       state.speaking = true;
+      setPipeline("speaking");
       setAvatarState("speaking");
       if (onStart) onStart();
     };
@@ -186,6 +202,9 @@ const NativeVoice = {
   pause() {
     if (this.bridge && this.bridge.pause) this.bridge.pause();
   },
+  setProcessing(on) {
+    if (this.bridge && this.bridge.setProcessing) this.bridge.setProcessing(!!on);
+  },
 };
 
 function nativeVoiceActive() {
@@ -211,6 +230,7 @@ window.KryptonNativeVoice = {
     } else if (name === "PROCESSING") {
       state.listening = false;
       setVoiceChrome();
+      setPipeline("thinking");
       setAvatarState("thinking");
     } else if (name === "PAUSED") {
       state.listening = false;
@@ -286,6 +306,7 @@ function handleHeardTranscript(text, source) {
   }
   const target = state.voiceTarget || document.getElementById("omni-input") || els.prompt;
   setAvatarState("thinking");
+  setPipeline("thinking");
   if (target) target.value = spoken;
   sendMessage(spoken, source || "voice");
 }
@@ -311,6 +332,7 @@ function speakAssistantReply(reply) {
   if (nativeVoiceActive()) {
     state.nativeVoice = true;
     state.speaking = true;
+    setPipeline("speaking");
     setAvatarState("speaking");
     NativeVoice.speak(jarvisSpeakText(reply));
     return;
@@ -428,19 +450,61 @@ function startVoiceListen() {
 }
 
 function setAvatarState(st) {
-  state.avatarState = st;
+  const mapped = st === "working" ? "executing" : st;
+  state.avatarState = mapped;
   if (!els.avatar) return;
-  els.avatar.className = `avatar avatar-${st}`;
-  if (els.avatarState) els.avatarState.textContent = st;
+  els.avatar.className = `avatar avatar-${mapped}` + (st === "working" ? " avatar-working" : "");
+  if (els.avatarState) els.avatarState.textContent = mapped === "idle" ? "ready" : mapped;
+  if (mapped === "listening") setPipeline("listening");
+  else if (mapped === "thinking") setPipeline("thinking");
+  else if (mapped === "executing" || mapped === "working") setPipeline("executing");
+  else if (mapped === "speaking") setPipeline("speaking");
+  else if (mapped === "error") setPipeline("error");
+  else if (!state.sending && !state.listening && !state.speaking) setPipeline("ready");
+}
+
+function setPipeline(step) {
+  state.pipeline = step;
+  const labels = {
+    ready: "READY",
+    listening: "LISTENING",
+    thinking: "THINKING",
+    executing: "EXECUTING TOOL",
+    speaking: "SPEAKING",
+    error: "ERROR",
+  };
+  if (els.pipelineLabel) els.pipelineLabel.textContent = labels[step] || String(step).toUpperCase();
+  if (!els.pipeline) return;
+  const order = ["listening", "thinking", "executing", "speaking"];
+  const idx = order.indexOf(step);
+  els.pipeline.querySelectorAll("[data-step]").forEach((item) => {
+    const name = item.getAttribute("data-step");
+    item.classList.toggle("active", name === step);
+    item.classList.toggle("done", idx >= 0 && order.indexOf(name) < idx);
+  });
+}
+
+function liveValue(value) {
+  if (value == null || value === "" || value === false && value !== 0) {
+    if (value === 0) return "0";
+    if (value === false) return "Unavailable";
+  }
+  if (value == null || value === "") return "Unavailable";
+  return String(value);
+}
+
+function formatClockTime(date) {
+  const d = date instanceof Date ? date : new Date();
+  return d.toISOString().replace("T", " ").slice(11, 19);
 }
 
 const TITLES = {
-  command: "Command Center",
-  chat: "Console",
-  workspace: "Workspace",
-  code: "Code",
-  signal: "3D Creator",
-  pulse: "Pulse",
+  command: "Agents",
+  chat: "KRYPTON",
+  workspace: "Data / Analysis",
+  code: "Coding Agent",
+  signal: "3D Workspace",
+  pulse: "Web / News",
   memory: "Memory",
   plans: "Plans",
   systems: "Systems",
@@ -463,13 +527,29 @@ function errorMessage(data, fallback) {
 }
 
 async function api(path, options = {}) {
-  const response = await fetch(path, {
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-    ...options,
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(errorMessage(data, response.statusText || "Request failed"));
-  return data;
+  const timeoutMs = options.timeoutMs == null ? REQUEST_TIMEOUT_MS : options.timeoutMs;
+  const controller = options.signal ? null : new AbortController();
+  const timer = setTimeout(() => {
+    if (controller) controller.abort();
+  }, timeoutMs);
+  try {
+    const { timeoutMs: _ignored, signal, headers, ...rest } = options;
+    const response = await fetch(path, {
+      ...rest,
+      headers: { "Content-Type": "application/json", ...(headers || {}) },
+      signal: signal || (controller && controller.signal),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(errorMessage(data, response.statusText || "Request failed"));
+    return data;
+  } catch (error) {
+    if (error && (error.name === "AbortError" || error.name === "TimeoutError")) {
+      throw new Error("Request timed out. THINKING was cancelled so the interface could recover.");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function escapeHtml(value) {
@@ -529,8 +609,8 @@ function setView(name, fromHash) {
 function renderEmpty() {
   els.log.innerHTML = `
     <div class="empty">
-      <h3>KRYPTON console</h3>
-      <p>Local-first operator channel. Tools, memory, and workspace stay on this machine.</p>
+      <h3>Hello. I'm Krypton.</h3>
+      <p>Local-first AI assistant. Chat, tools, holograms, code, and device control stay on this machine.</p>
       <div id="chat-suggestions" class="suggestions"></div>
     </div>`;
   loadSuggestionButtons(document.getElementById("chat-suggestions"));
@@ -541,29 +621,72 @@ function addMessage(role, content, toolCalls, extraClass) {
   if (empty) empty.remove();
   const div = document.createElement("article");
   div.className = `msg ${role}${extraClass ? ` ${extraClass}` : ""}`;
+  const whoRow = document.createElement("div");
+  whoRow.className = "who-meta";
   const who = document.createElement("div");
   who.className = "who";
   who.textContent = role === "user" ? "You" : role === "tool" ? "Tool" : "KRYPTON";
+  const time = document.createElement("div");
+  time.className = "time";
+  time.textContent = formatClockTime(new Date());
+  whoRow.append(who, time);
   const body = document.createElement("div");
   body.className = "body";
   body.textContent = content;
-  div.append(who, body);
+  div.append(whoRow, body);
   if (toolCalls && toolCalls.length) {
     const meta = document.createElement("div");
     meta.className = "meta";
     toolCalls.forEach((tool) => {
       const pill = document.createElement("span");
       pill.className = "tool-pill" + (tool && tool.ok === false ? " bad" : "");
-      pill.textContent = `${(tool && tool.name) || tool}${tool && tool.ok === false ? " failed" : tool && tool.ok ? " done" : ""}`;
+      const label = `${(tool && tool.name) || tool}${tool && tool.ok === false ? " failed" : tool && tool.ok ? " done" : ""}`;
+      pill.textContent = label;
       meta.appendChild(pill);
     });
     div.appendChild(meta);
+    const card = document.createElement("div");
+    card.className = "tool-card";
+    card.textContent = toolCalls.map((tool) => {
+      const name = (tool && tool.name) || "tool";
+      if (tool && tool.ok === false) return `${name}: failed${tool.result && tool.result.error ? ` · ${tool.result.error}` : ""}`;
+      if (isSceneTool(name)) return `${name}: ${tool.result && tool.result.name ? tool.result.name : "scene updated"}`;
+      return `${name}: ${tool && tool.ok ? "complete" : (tool.status || "queued")}`;
+    }).join("\n");
+    div.appendChild(card);
     if (state.revealTools) {
       const details = document.createElement("details");
       details.className = "tool-details";
       details.innerHTML = `<summary>Tool payload</summary><pre>${escapeHtml(JSON.stringify(toolCalls, null, 2))}</pre>`;
       div.appendChild(details);
     }
+  }
+  if (role === "assistant" && content) {
+    const actions = document.createElement("div");
+    actions.className = "msg-actions";
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "tiny ghost";
+    copy.textContent = "Copy";
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(content);
+        copy.textContent = "Copied";
+        setTimeout(() => { copy.textContent = "Copy"; }, 1200);
+      } catch (_err) {
+        copy.textContent = "Unavailable";
+      }
+    };
+    actions.appendChild(copy);
+    if (extraClass === "error" && state.lastUserMessage) {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "tiny";
+      retry.textContent = "Retry";
+      retry.onclick = () => sendMessage(state.lastUserMessage, "retry");
+      actions.appendChild(retry);
+    }
+    div.appendChild(actions);
   }
   els.log.appendChild(div);
   els.log.scrollTop = els.log.scrollHeight;
@@ -653,7 +776,7 @@ async function refreshScene(switchView) {
     if (inspector) {
       const selected = scene.selected;
       if (!selected) {
-        inspector.innerHTML = '<p class="muted">No holographic object yet. Say “create a hologram of a train.”</p>';
+        inspector.innerHTML = '<p class="muted">Workspace is empty. Ask KRYPTON to create a hologram of a train.</p>';
       } else {
         const parts = selected.parts ? Object.keys(selected.parts).join(", ") : "—";
         const light = scene.lighting || {};
@@ -1136,19 +1259,31 @@ async function retryExecution(executionId, failedStep, live) {
 }
 
 async function readSSE(response, onEvent) {
+  const finishEvent = (event) => {
+    onEvent(event);
+    return event && (event.type === "stream_end");
+  };
   if (!response.body || !response.body.getReader) {
     const text = await response.text();
+    let ended = false;
     text.split("\n\n").forEach((block) => {
       block.split("\n").forEach((line) => {
-        if (line.startsWith("data:")) onEvent(JSON.parse(line.slice(5).trim()));
+        if (!line.startsWith("data:")) return;
+        try {
+          ended = finishEvent(JSON.parse(line.slice(5).trim())) || ended;
+        } catch (error) {
+          console.warn("KRYPTON SSE parse failed", error);
+        }
       });
     });
+    if (!ended) onEvent({ type: "stream_end" });
     return;
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-  while (true) {
+  let ended = false;
+  while (!ended) {
     const chunk = await reader.read();
     if (chunk.done) break;
     buffer += decoder.decode(chunk.value, { stream: true });
@@ -1158,28 +1293,65 @@ async function readSSE(response, onEvent) {
       buffer = buffer.slice(split + 2);
       block.split("\n").forEach((line) => {
         if (!line.startsWith("data:")) return;
-        onEvent(JSON.parse(line.slice(5).trim()));
+        try {
+          if (finishEvent(JSON.parse(line.slice(5).trim()))) ended = true;
+        } catch (error) {
+          console.warn("KRYPTON SSE parse failed", error);
+        }
       });
     }
   }
+  if (buffer.trim()) {
+    buffer.split("\n").forEach((line) => {
+      if (!line.startsWith("data:")) return;
+      try {
+        onEvent(JSON.parse(line.slice(5).trim()));
+      } catch (_error) {}
+    });
+  }
+  try {
+    reader.cancel();
+  } catch (_error) {}
 }
 
-async function streamRequest(path, payload, live) {
-  const response = await fetch(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-    body: JSON.stringify(payload),
-  });
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({}));
-    throw new Error(errorMessage(data, response.statusText || "Stream failed"));
+async function streamRequest(path, payload, live, extra = {}) {
+  const controller = extra.controller || new AbortController();
+  state.activeAbort = controller;
+  const timeout = setTimeout(() => controller.abort(), extra.timeoutMs || REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(errorMessage(data, response.statusText || "Stream failed"));
+    }
+    extra.connected = true;
+    let result = null;
+    await readSSE(response, (event) => {
+      live.applyEvent(event);
+      if (event.execution_id) state.activeExecutionId = event.execution_id;
+      if (event.type === "execution_started") extra.started = true;
+      if (event.type === "result") result = event;
+      if (event.type === "tool_started" || event.type === "tool_progress") setPipeline("executing");
+    });
+    return result;
+  } catch (error) {
+    if (error && error.name === "AbortError") {
+      const timeoutError = new Error("Request timed out. THINKING was cancelled so the interface could recover.");
+      timeoutError.code = "timeout";
+      timeoutError.started = extra.started;
+      throw timeoutError;
+    }
+    error.started = extra.started;
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+    if (state.activeAbort === controller) state.activeAbort = null;
   }
-  let result = null;
-  await readSSE(response, (event) => {
-    live.applyEvent(event);
-    if (event.type === "result") result = event;
-  });
-  return result;
 }
 
 async function resolveExecution(executionId, approved, live) {
@@ -1460,34 +1632,67 @@ async function loadMemoryLayers() {
 async function loadSessions() {
   try {
     const data = await api("/api/sessions");
-    els.sessions.innerHTML = data.sessions.length ? "" : '<div class="fact">No conversations yet.</div>';
-    data.sessions.forEach((session) => {
-      const item = document.createElement("div");
-      item.className = "session-item" + (session.id === state.sessionId ? " active" : "");
-      const label = document.createElement("span");
-      label.textContent = session.title;
-      const remove = document.createElement("button");
-      remove.className = "danger tiny";
-      remove.type = "button";
-      remove.textContent = "✕";
-      remove.onclick = async (event) => {
-        event.stopPropagation();
-        await api(`/api/sessions/${session.id}`, { method: "DELETE" });
-        if (state.sessionId === session.id) {
-          state.sessionId = null;
-          localStorage.removeItem("krypton.sessionId");
-          els.title.textContent = TITLES[state.view];
-          renderEmpty();
-        }
-        await loadSessions();
-      };
-      item.onclick = () => {
-        setView("chat");
-        selectSession(session.id);
-      };
-      item.append(label, remove);
-      els.sessions.appendChild(item);
+    const sessions = data.sessions || [];
+    if (!sessions.length) {
+      els.sessions.innerHTML = '<div class="fact">No conversations yet.</div>';
+      return;
+    }
+    const now = Date.now();
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const startOfYesterday = new Date(startOfToday.getTime() - 86400000);
+    const groups = { today: [], yesterday: [], saved: [] };
+    sessions.forEach((session) => {
+      const stamp = Date.parse(session.updated_at || session.created_at || "") || 0;
+      if (stamp >= startOfToday.getTime()) groups.today.push(session);
+      else if (stamp >= startOfYesterday.getTime()) groups.yesterday.push(session);
+      else groups.saved.push(session);
     });
+    els.sessions.innerHTML = "";
+    const renderGroup = (label, items) => {
+      const heading = document.createElement("div");
+      heading.className = "history-label";
+      heading.textContent = label;
+      els.sessions.appendChild(heading);
+      if (!items.length) {
+        const empty = document.createElement("div");
+        empty.className = "fact muted";
+        empty.textContent = "None";
+        els.sessions.appendChild(empty);
+        return;
+      }
+      items.forEach((session) => {
+        const item = document.createElement("div");
+        item.className = "session-item" + (session.id === state.sessionId ? " active" : "");
+        const labelEl = document.createElement("span");
+        labelEl.textContent = session.title;
+        const remove = document.createElement("button");
+        remove.className = "danger tiny";
+        remove.type = "button";
+        remove.textContent = "✕";
+        remove.onclick = async (event) => {
+          event.stopPropagation();
+          await api(`/api/sessions/${session.id}`, { method: "DELETE" });
+          if (state.sessionId === session.id) {
+            state.sessionId = null;
+            localStorage.removeItem("krypton.sessionId");
+            els.title.textContent = TITLES[state.view];
+            renderEmpty();
+          }
+          await loadSessions();
+        };
+        item.onclick = () => {
+          setView("chat");
+          selectSession(session.id);
+        };
+        item.append(labelEl, remove);
+        els.sessions.appendChild(item);
+      });
+    };
+    renderGroup("Today", groups.today);
+    renderGroup("Yesterday", groups.yesterday);
+    renderGroup("Saved Chats", groups.saved);
+    void now;
   } catch (error) {
     els.sessions.innerHTML = `<div class="fact">${escapeHtml(error.message)}</div>`;
   }
@@ -1591,24 +1796,52 @@ async function sendMessage(raw, source = "typed") {
   setView("chat");
   setSending(true);
   setAvatarState("thinking");
+  setPipeline("thinking");
   VoiceProvider.stopSpeaking();
+  if (nativeVoiceActive()) NativeVoice.setProcessing(true);
   els.prompt.value = "";
+  state.lastUserMessage = message;
+  let outbound = message;
+  if (state.attachment && state.attachment.content) {
+    outbound = `${message}\n\n[Attached file ${state.attachment.name}]\n${state.attachment.content}`;
+    state.attachment = null;
+    if (els.context) els.context.textContent = "No attachment";
+  }
   addMessage("user", message);
   const live = createLiveTimeline();
+  const meta = { started: false, connected: false, controller: new AbortController() };
+  if (state.requestWatchdog) clearTimeout(state.requestWatchdog);
+  state.requestWatchdog = setTimeout(() => {
+    if (state.sending && meta.controller) meta.controller.abort();
+  }, REQUEST_WATCHDOG_MS);
   try {
     let data = null;
     try {
-      data = await streamRequest("/api/chat/stream", { message, session_id: state.sessionId, source }, live);
-    } catch (_error) {
+      data = await streamRequest("/api/chat/stream", { message: outbound, session_id: state.sessionId, source }, live, meta);
+    } catch (streamError) {
+      console.warn("KRYPTON stream failed", streamError);
+      if (state.activeExecutionId) {
+        try {
+          await api(`/api/executions/${state.activeExecutionId}/cancel`, { method: "POST", timeoutMs: 8000 });
+        } catch (_cancelErr) {}
+      }
+      if (meta.started || streamError.code === "timeout") {
+        throw streamError;
+      }
       data = await api("/api/chat", {
         method: "POST",
-        body: JSON.stringify({ message, session_id: state.sessionId, source }),
+        body: JSON.stringify({ message: outbound, session_id: state.sessionId, source }),
       });
       hydrateTimelineFromExecution(live, data.execution);
     }
     if (!data) throw new Error("No execution result");
-    state.sessionId = data.session.id;
-    localStorage.setItem("krypton.sessionId", state.sessionId);
+    if (data.error && !data.reply) {
+      throw new Error(data.error);
+    }
+    if (data.session && data.session.id) {
+      state.sessionId = data.session.id;
+      localStorage.setItem("krypton.sessionId", state.sessionId);
+    }
     if (data.tool_calls && data.tool_calls.length) {
       addMessage("tool", data.tool_calls.map((t) => `${t.name}: ${t.ok === false ? "failed" : t.ok ? "ok" : (t.status || "queued")}`).join(" · "), data.tool_calls);
     }
@@ -1627,15 +1860,33 @@ async function sendMessage(raw, source = "typed") {
         tool: (data.execution.pending && data.execution.pending.name) || "",
       });
     }
-    const shown = addMessage("assistant", "", data.tool_calls || []);
-    shown.body.textContent = data.reply || "";
-    els.title.textContent = data.session.title;
-    els.context.textContent = `Session · ${data.session.title}`;
+    const reply = data.reply || (data.error ? `Error: ${data.error}` : "No reply was returned.");
+    const shown = addMessage("assistant", "", data.tool_calls || [], data.mode === "error" || data.error ? "error" : "");
+    shown.body.textContent = reply;
+    if (shown.wrap.querySelector(".msg-actions") == null && reply) {
+      const actions = document.createElement("div");
+      actions.className = "msg-actions";
+      const copy = document.createElement("button");
+      copy.type = "button";
+      copy.className = "tiny ghost";
+      copy.textContent = "Copy";
+      copy.onclick = async () => {
+        try { await navigator.clipboard.writeText(reply); } catch (_err) {}
+      };
+      actions.appendChild(copy);
+      shown.wrap.appendChild(actions);
+    }
+    if (data.session && data.session.title) {
+      els.title.textContent = data.session.title;
+      els.context.textContent = `Session · ${data.session.title}`;
+    }
 
-    if ((state.voiceOutput || state.voiceMode) && data.reply) {
-      speakAssistantReply(data.reply);
+    if ((state.voiceOutput || state.voiceMode) && reply) {
+      setPipeline("speaking");
+      speakAssistantReply(reply);
     } else {
       onVoiceTurnComplete();
+      setPipeline("ready");
     }
 
     await loadSessions();
@@ -1645,17 +1896,32 @@ async function sendMessage(raw, source = "typed") {
     await loadOperatorPresence();
     await loadApprovalQueue();
     await loadJobs();
-    if (window.KryptonSignal) window.KryptonSignal.reload();
     const usedScene = (data.tool_calls || []).some((call) => isSceneTool(call.name) && call.ok !== false);
-    if (usedScene) await refreshScene(true);
+    if (usedScene) {
+      setSceneLoadState("Rendering hologram");
+      if (window.KryptonSignal) window.KryptonSignal.reload();
+      await refreshScene(true);
+      setSceneLoadState("Ready");
+    }
   } catch (error) {
     live.applyEvent({ type: "error", message: error.message });
     els.prompt.value = message;
     setAvatarState("error");
+    setPipeline("error");
     addMessage("assistant", `Error: ${error.message}`, [], "error");
     if (state.voiceMode) scheduleListen(700);
   } finally {
+    if (state.requestWatchdog) {
+      clearTimeout(state.requestWatchdog);
+      state.requestWatchdog = null;
+    }
+    state.activeExecutionId = null;
     setSending(false);
+    if (nativeVoiceActive()) NativeVoice.setProcessing(false);
+    if (state.pipeline === "thinking" || state.pipeline === "executing") {
+      setPipeline(state.speaking ? "speaking" : state.listening ? "listening" : "ready");
+      if (!state.speaking && !state.listening) setAvatarState("idle");
+    }
     els.prompt.focus();
   }
 }
@@ -2292,14 +2558,148 @@ if (els.voiceOutputBtn) {
     updateVoiceButtons();
     if (!state.voiceOutput) {
       VoiceProvider.stopSpeaking();
+      if (nativeVoiceActive()) NativeVoice.stopSpeaking();
     }
   };
 }
 
+function setSceneLoadState(text) {
+  const el = document.getElementById("scene-load-state");
+  if (el) el.textContent = text || "Idle";
+}
+
+function showExitDialog() {
+  const dialog = document.getElementById("exit-dialog");
+  if (dialog) dialog.hidden = false;
+}
+
+function hideExitDialog() {
+  const dialog = document.getElementById("exit-dialog");
+  if (dialog) dialog.hidden = true;
+}
+
+function exitKrypton() {
+  hideExitDialog();
+  if (window.KryptonAndroidShell && typeof window.KryptonAndroidShell.confirmExit === "function") {
+    window.KryptonAndroidShell.confirmExit();
+    return;
+  }
+  window.close();
+}
+
+function bindShellChrome() {
+  const overlay = document.getElementById("boot-overlay");
+  const finishBoot = () => {
+    if (overlay) overlay.classList.add("done");
+  };
+  window.setTimeout(finishBoot, state.reduceMotion ? 200 : 1600);
+  const cancel = document.getElementById("exit-cancel");
+  const confirm = document.getElementById("exit-confirm");
+  if (cancel) cancel.onclick = hideExitDialog;
+  if (confirm) confirm.onclick = exitKrypton;
+  if (els.attachBtn && els.attachInput) {
+    els.attachBtn.onclick = () => els.attachInput.click();
+    els.attachInput.onchange = async () => {
+      const file = els.attachInput.files && els.attachInput.files[0];
+      els.attachInput.value = "";
+      if (!file) return;
+      try {
+        const content = (await file.text()).slice(0, 8000);
+        state.attachment = { name: file.name, content };
+        if (els.context) els.context.textContent = `Attachment · ${file.name}`;
+      } catch (error) {
+        addMessage("assistant", `Could not read that file: ${error.message}`, [], "error");
+      }
+    };
+  }
+  if (els.stopSpeakBtn) {
+    els.stopSpeakBtn.onclick = () => {
+      VoiceProvider.stopSpeaking();
+      if (nativeVoiceActive()) NativeVoice.stopSpeaking();
+      state.speaking = false;
+      setPipeline(state.listening ? "listening" : "ready");
+      setAvatarState(state.listening ? "listening" : "idle");
+    };
+  }
+  const sceneReset = document.getElementById("scene-reset");
+  const sceneClear = document.getElementById("scene-clear");
+  if (sceneReset) {
+    sceneReset.onclick = async () => {
+      setSceneLoadState("Resetting camera");
+      try {
+        await api("/api/scene/edit", { method: "POST", body: JSON.stringify({ op: "camera", view: "orbit" }) });
+        await refreshScene(false);
+        setSceneLoadState("Ready");
+      } catch (error) {
+        setSceneLoadState("Unavailable");
+        addMessage("assistant", `Camera reset failed: ${error.message}`, [], "error");
+      }
+    };
+  }
+  if (sceneClear) {
+    sceneClear.onclick = async () => {
+      setSceneLoadState("Clearing scene");
+      try {
+        await api("/api/scene/edit", { method: "POST", body: JSON.stringify({ op: "clear" }) });
+        await refreshScene(false);
+        setSceneLoadState("Empty");
+      } catch (error) {
+        setSceneLoadState("Unavailable");
+        addMessage("assistant", `Clear scene failed: ${error.message}`, [], "error");
+      }
+    };
+  }
+  const deviceToggle = document.getElementById("device-toggle");
+  if (deviceToggle) {
+    deviceToggle.onclick = () => document.querySelector(".os").classList.toggle("show-inspector");
+  }
+}
+
+async function loadDevicePanel() {
+  if (!els.devicePanel) return;
+  try {
+    const live = await api("/api/live");
+    const device = live.device || {};
+    const processInfo = live.process || {};
+    const row = (label, value) => `<span>${escapeHtml(label)}</span><span>${escapeHtml(value)}</span>`;
+    const wifi = device.wifi == null ? "Unavailable" : device.wifi === true || device.wifi === "wifi" ? "Connected" : device.wifi === false ? "Not connected" : String(device.wifi);
+    const network = device.network == null ? "Unavailable" : String(device.network);
+    const battery = device.battery == null ? "Unavailable" : `${device.battery}%`;
+    const model = device.model || "Unavailable";
+    const memory = device.memory_available_mb == null
+      ? (processInfo.memory_mb == null ? "Unavailable" : `${processInfo.memory_mb} MB process`)
+      : `${device.memory_available_mb} MB free`;
+    const cpu = device.cpu_cores == null
+      ? (processInfo.cpu_cores == null ? "Unavailable" : `${processInfo.cpu_cores} cores`)
+      : `${device.cpu_cores} cores`;
+    els.devicePanel.classList.remove("muted");
+    els.devicePanel.innerHTML = `<div class="kv">
+      ${row("BATTERY", battery)}
+      ${row("DEVICE", model)}
+      ${row("WI-FI", wifi)}
+      ${row("NETWORK", network)}
+      ${row("MEMORY", memory)}
+      ${row("CPU", cpu)}
+      ${row("CORE", live.krypton_core || "Unavailable")}
+    </div>`;
+  } catch (_error) {
+    els.devicePanel.classList.add("muted");
+    els.devicePanel.textContent = "Unavailable";
+  }
+}
+
+function syncSpeakButton() {
+  if (!els.stopSpeakBtn) return;
+  els.stopSpeakBtn.hidden = !state.speaking;
+}
+
 async function boot() {
+  bindShellChrome();
   updateVoiceButtons();
   bindScenePicker();
+  setPipeline("ready");
   await loadHealth();
+  await loadDevicePanel();
   const settings = await api("/api/settings").catch(() => ({}));
   state.revealTools = settings.reveal_tool_details !== false;
   state.reduceMotion = !!settings.reduce_motion;
@@ -2318,5 +2718,13 @@ window.addEventListener("hashchange", () => {
   if (name && name !== state.view) setView(name, true);
 });
 
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && state.sending && state.activeAbort) {
+    /* keep the request running; do not cancel on background */
+  }
+});
+
 boot();
 setInterval(loadHealth, 20000);
+setInterval(loadDevicePanel, 20000);
+setInterval(syncSpeakButton, 400);

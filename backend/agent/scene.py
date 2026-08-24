@@ -1656,8 +1656,13 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
         steps.append(edit_step("hide"))
     if re.search(r"\bmake (it|this) visible\b", lower) or re.search(r"\bshow (it|this) again\b", lower):
         steps.append(edit_step("show"))
-    if re.search(r"\b(delete|remove|clear)\b.{0,24}\b(everything|all objects|the scene)\b", lower):
+    if re.search(
+        r"\b(delete|remove|clear)\b.{0,24}\b(everything|all objects|the scene|the hologram|current workspace|the workspace)\b",
+        lower,
+    ) or re.search(r"\bclear (the )?(current )?(workspace|scene|hologram)\b", lower):
         steps.append({"name": "edit_3d_scene", "arguments": {"op": "clear"}})
+    if re.search(r"\breset (the )?(camera|view|scene)\b", lower) or re.search(r"\breset camera\b", lower):
+        steps.append({"name": "edit_3d_scene", "arguments": {"op": "camera", "view": "orbit"}})
     elif re.search(r"\b(delete|remove) (it|this|that|the previous object|the new object|the [a-z0-9_\-]+)\b", lower) and not removing_wheels and not (
         generic_part and re.search(r"\b(remove|delete)\b.{0,16}\b" + re.escape(generic_part), lower)
     ):
