@@ -14,6 +14,7 @@ ALLOWED_BINARIES = {
     "cat",
     "head",
     "wc",
+    "python",
     "python3",
     "pytest",
     "git",
@@ -92,6 +93,14 @@ class Workspace:
         if target.stat().st_size > 400_000:
             raise WorkspaceError("File is too large to edit")
         return {"path": rel, "content": target.read_text(encoding="utf-8", errors="replace")}
+
+    def read_bytes(self, rel: str, limit: int = 4_000_000) -> dict[str, Any]:
+        target = self.resolve(rel)
+        if not target.exists() or not target.is_file():
+            raise WorkspaceError("File not found")
+        size = target.stat().st_size
+        payload = target.read_bytes()[: max(1, int(limit))]
+        return {"path": rel, "bytes": payload, "size": size}
 
     def write_file(self, rel: str, content: str) -> dict[str, Any]:
         target = self.resolve(rel)

@@ -16,8 +16,13 @@ def detect_project_kind(message: str) -> str | None:
         return "portfolio"
     if re.search(r"\bdashboard\b", lower):
         return "dashboard"
+    pythonish = bool(re.search(r"\b(python|phyton)\b", lower))
     if re.search(r"\bcalculator\b", lower):
+        if pythonish and not re.search(r"\b(web|website|html|frontend)\b", lower):
+            return "python_calculator"
         return "calculator"
+    if pythonish and re.search(r"\b(calculating|calculator|calc)\b", lower) and not re.search(r"\b(web|website|html|frontend)\b", lower):
+        return "python_calculator"
     if re.search(r"\b(web app|website|small web app)\b", lower):
         return "webapp"
     if re.search(r"\b(api|backend)\b", lower) and re.search(r"\b(create|build|make|generate|scaffold)\b", lower):
@@ -441,7 +446,60 @@ document.getElementById("load").onclick=async()=>{
     }
 
 
+def _python_calculator() -> dict[str, str]:
+    calc = '''"""Sandbox calculator. Run: python3 calc.py 12*8"""
+
+from __future__ import annotations
+
+import ast
+import operator
+import sys
+
+OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.Pow: operator.pow,
+    ast.USub: operator.neg,
+    ast.Mod: operator.mod,
+}
+
+
+def _eval(node):
+    if isinstance(node, ast.Expression):
+        return _eval(node.body)
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        return node.value
+    if isinstance(node, ast.BinOp) and type(node.op) in OPS:
+        return OPS[type(node.op)](_eval(node.left), _eval(node.right))
+    if isinstance(node, ast.UnaryOp) and type(node.op) in OPS:
+        return OPS[type(node.op)](_eval(node.operand))
+    raise ValueError("unsupported expression")
+
+
+def calculate(expr: str) -> float:
+    tree = ast.parse(expr, mode="eval")
+    return _eval(tree)
+
+
+def main() -> None:
+    expr = " ".join(sys.argv[1:]) or "12 * 8 + 3"
+    print(f"{expr} = {calculate(expr)}")
+
+
+if __name__ == "__main__":
+    main()
+'''
+    readme = "# Python calculator\n\nRun `python3 calc.py 12*8` in Coding Studio. Expressions stay inside a tiny AST sandbox.\n"
+    return {
+        "projects/python_calculator/calc.py": calc,
+        "projects/python_calculator/README.md": readme,
+    }
+
+
 TEMPLATES = {
+    "python_calculator": _python_calculator,
     "calculator": _calculator,
     "landing": _landing,
     "portfolio": _portfolio,

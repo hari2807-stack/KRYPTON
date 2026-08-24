@@ -39,6 +39,8 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         private set
     @Volatile var ttsReady: Boolean = false
         private set
+    @Volatile var ttsEnabled: Boolean = false
+        private set
 
     private var destroyed = false
     private var listening = false
@@ -203,6 +205,15 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         main.post { speakInternal(text) }
     }
 
+    fun setTtsEnabled(on: Boolean) {
+        main.post {
+            ttsEnabled = on
+            if (!on && !voiceMode) {
+                stopSpeakingInternal()
+            }
+        }
+    }
+
     fun stopSpeakingFromJs() {
         main.post { stopSpeakingInternal() }
     }
@@ -259,7 +270,7 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         val clean = text.trim()
         processing = false
         stopListeningInternal()
-        if (clean.isEmpty()) {
+        if (clean.isEmpty() || (!ttsEnabled && !voiceMode)) {
             speaking = false
             emit("onSpeakDone", "true")
             autoListenAfterTts()
@@ -502,6 +513,11 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         @JavascriptInterface
         fun pause() {
             pauseFromJs()
+        }
+
+        @JavascriptInterface
+        fun setTtsEnabled(on: Boolean) {
+            this@VoiceController.setTtsEnabled(on)
         }
 
         @JavascriptInterface

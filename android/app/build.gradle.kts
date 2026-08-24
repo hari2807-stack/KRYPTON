@@ -42,8 +42,8 @@ android {
         applicationId = "com.krypton.jarvis"
         minSdk = 26
         targetSdk = 34
-        versionCode = 22
-        versionName = "22.0.0"
+        versionCode = 23
+        versionName = "23.0.0"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }

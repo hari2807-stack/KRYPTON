@@ -432,15 +432,48 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
     def analyze_file(path: str = "", filename: str = "", content: str = "") -> dict[str, Any]:
         if path:
             try:
-                file_info = ctx.workspace.read_file(path)
+                info = ctx.workspace.read_bytes(path)
             except Exception as exc:
-                return {"status": "error", "path": path, "error": str(exc)}
-            payload = (file_info.get("content") or "").encode("utf-8", errors="ignore")
-            result = analyze_bytes(file_info.get("path") or path, payload, "text/plain")
+                try:
+                    file_info = ctx.workspace.read_file(path)
+                except Exception:
+                    return {"status": "error", "path": path, "error": str(exc)}
+                payload = (file_info.get("content") or "").encode("utf-8", errors="ignore")
+                result = analyze_bytes(file_info.get("path") or path, payload, "text/plain")
+                result["path"] = path
+                return result
+            mime = ""
+            lower = path.lower()
+            if lower.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
+                mime = "image/" + ("jpeg" if lower.endswith((".jpg", ".jpeg")) else lower.rsplit(".", 1)[-1])
+            result = analyze_bytes(filename or path, info.get("bytes") or b"", mime)
             result["path"] = path
             return result
         raw = (content or "").encode("utf-8", errors="ignore")
         return analyze_bytes(filename or "attachment.txt", raw, "")
+
+    def run_python(path: str = "main.py", args: str = "") -> dict[str, Any]:
+        import shlex
+
+        rel = (path or "main.py").strip().lstrip("/")
+        tokens = [rel]
+        extra = (args or "").strip()
+        if extra:
+            try:
+                tokens.extend(shlex.split(extra))
+            except ValueError:
+                tokens.append(extra)
+        command = " ".join(shlex.quote(token) for token in tokens)
+        binary = "python3"
+        try:
+            result = ctx.workspace.run(f"python3 {command}".strip(), timeout=8.0)
+        except Exception:
+            binary = "python"
+            result = ctx.workspace.run(f"python {command}".strip(), timeout=8.0)
+        result["path"] = rel
+        result["binary"] = binary
+        result["ok"] = result.get("code") == 0
+        return result
 
     def scaffold_project(kind: str = "webapp") -> dict[str, Any]:
         payload = build_project(kind)
@@ -884,6 +917,21 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
                 "required": ["kind"],
             },
             handler=scaffold_project,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="run_python",
+            description="Run a Python file inside the sandboxed workspace. No device filesystem access.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "args": {"type": "string"},
+                },
+            },
+            handler=run_python,
+            timeout_seconds=10.0,
         )
     )
     registry.register(
