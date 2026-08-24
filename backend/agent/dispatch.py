@@ -87,18 +87,6 @@ class MultimodalDispatcher:
         modality = modality if modality in MODALITIES else classify_modality(message, source)
         self.agent._dispatch_source = source
         self.agent._dispatch_modality = modality
-        if on_event:
-            try:
-                on_event(
-                    {
-                        "type": "dispatch_started",
-                        "source": source,
-                        "modality": modality,
-                        "message": (message or "")[:120],
-                    }
-                )
-            except Exception:
-                pass
 
         def _run() -> dict[str, Any]:
             return self.agent.run(session_id, message, on_event=on_event, policy=policy)
