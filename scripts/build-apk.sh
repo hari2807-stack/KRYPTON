@@ -16,14 +16,17 @@ export ANDROID_HOME="$SDK_DIR"
 if [ ! -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
   echo "Installing Android command-line tools..."
   tmp="$(mktemp -d)"
-  curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-${CMDLINE_VERSION}_latest.zip" -o "$tmp/cmdline.zip"
+  curl --retry 4 --retry-delay 4 -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-${CMDLINE_VERSION}_latest.zip" -o "$tmp/cmdline.zip"
   unzip -q "$tmp/cmdline.zip" -d "$tmp"
   mkdir -p "$SDK_DIR/cmdline-tools/latest"
   cp -R "$tmp/cmdline-tools/"* "$SDK_DIR/cmdline-tools/latest/"
   rm -rf "$tmp"
 fi
 
+set +o pipefail
 yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" --licenses >/dev/null
+set -o pipefail
+
 "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" \
   "platform-tools" \
   "platforms;$PLATFORM" \
@@ -36,7 +39,7 @@ if [ ! -x "$GRADLE_DIR/bin/gradle" ]; then
   echo "Installing Gradle $GRADLE_VERSION..."
   mkdir -p "$ROOT/.gradle-dist"
   tmp="$(mktemp -d)"
-  curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o "$tmp/gradle.zip"
+  curl --retry 4 --retry-delay 4 -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o "$tmp/gradle.zip"
   unzip -q "$tmp/gradle.zip" -d "$ROOT/.gradle-dist"
   rm -rf "$tmp"
 fi

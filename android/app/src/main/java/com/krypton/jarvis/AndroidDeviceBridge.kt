@@ -36,7 +36,7 @@ class AndroidDeviceBridge private constructor(private val app: Context) {
         val command = try {
             JSONObject(raw)
         } catch (_: Exception) {
-            return errorJson("device", "Invalid JSON command.")
+            return errorJson("device", "Invalid JSON command.").toString()
         }
         return execute(command).toString()
     }
