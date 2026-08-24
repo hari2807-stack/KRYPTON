@@ -328,6 +328,7 @@
     updateHud();
   }
   let particles = [];
+  let nodes = [];
   let selected = 0;
   let yaw = 0.55;
   let pitch = 0.32;

@@ -337,3 +337,11 @@ def test_phase21_scene_select_api(tmp_path: Path) -> None:
     body = selected.json()
     assert body["selected_id"] == train_id
     assert body["selected"]["kind"] == "train"
+
+
+def test_phase21_edit_accepts_part_animation_kwargs(tmp_path: Path) -> None:
+    agent = make_agent(tmp_path)
+    agent.run(None, "show me a 3D train")
+    result = agent.ctx.tools.run("edit_3d_scene", {"op": "part", "part": "wheels", "visible": True, "animated": True})
+    assert result["status"] == "edited"
+    assert agent.ctx.scene.snapshot()["selected"]["parts"]["wheels"]["animated"] is True

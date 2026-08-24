@@ -374,9 +374,12 @@ async function refreshScene(switchView) {
       } else {
         const parts = selected.parts ? Object.keys(selected.parts).join(", ") : "—";
         const light = scene.lighting || {};
+        const engine = selected.parts && selected.parts.engine;
+        const engineScale = engine && engine.scale != null ? Number(engine.scale).toFixed(2) : "";
         inspector.innerHTML = `<div><b>${escapeHtml(selected.name)}</b> · ${escapeHtml(selected.kind || "model")}</div>
           <div class="muted">source ${escapeHtml(selected.source || "procedural")} · material ${escapeHtml(selected.material || "hologram")}</div>
-          <div class="muted">scale ${escapeHtml((selected.scale || []).map((n) => Number(n).toFixed(2)).join(" × ") || "1")} · glow ${escapeHtml(String(selected.glow ?? 0))}</div>
+          <div class="muted">scale ${escapeHtml((selected.scale || []).map((n) => Number(n).toFixed(2)).join(" × ") || "1")}${engineScale ? ` · engine ${escapeHtml(engineScale)}` : ""} · glow ${escapeHtml(String(selected.glow ?? 0))}</div>
+          <div class="muted">rot ${escapeHtml((selected.rotation || []).map((n) => `${Number(n).toFixed(0)}°`).join(" ") || "0°")}</div>
           <div class="muted">parts ${escapeHtml(parts)}</div>
           <div class="muted">${(selected.animations || []).length ? "anim " + escapeHtml((selected.animations || []).map((a) => a.name).join(", ")) : "no animation"} · view ${escapeHtml((scene.camera && scene.camera.view) || "orbit")}</div>
           <div class="muted">light key ${escapeHtml(String(light.key ?? 0.82))} · ambient ${escapeHtml(String(light.ambient ?? 0.28))}</div>`;
