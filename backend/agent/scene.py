@@ -185,6 +185,12 @@ class SceneGraph:
         self.last_search: dict[str, Any] | None = None
         self.last_code: str = ""
         self.revision: int = 0
+        self.lighting: dict[str, Any] = {
+            "ambient": 0.28,
+            "key": 0.82,
+            "fill": 0.22,
+            "key_dir": [0.42, 0.85, 0.28],
+        }
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -344,6 +350,9 @@ class SceneGraph:
         normalized = normalize_asset_url(url)
         failure: dict[str, Any] | None = None
         if not normalized:
+            confirmed = self._confirm_existing(target_name, target_kind)
+            if confirmed is not None:
+                return confirmed
             failure = {"reason": "invalid_url", "detail": "Only http(s) model URLs can be imported."}
         elif not looks_like_model_url(normalized):
             failure = {"reason": "unsupported_format", "detail": "Only GLB/GLTF assets can be imported."}
@@ -400,6 +409,36 @@ class SceneGraph:
         )
         return obj
 
+    def _confirm_existing(self, name: str, kind: str) -> dict[str, Any] | None:
+        """Reuse an on-scene object instead of spawning a duplicate fallback."""
+        with self._lock:
+            needle_name = (name or "").strip().lower()
+            needle_kind = (kind or "").strip().lower()
+            match = None
+            for oid in reversed(self.order):
+                item = self.objects.get(oid)
+                if not item:
+                    continue
+                if needle_name and item.get("name") == needle_name:
+                    match = item
+                    break
+                if needle_kind and item.get("kind") == needle_kind:
+                    match = item
+                    break
+            if match is None and self.selected_id and self.selected_id in self.objects and needle_name in {"", "model", "object", "mesh"}:
+                match = self.objects[self.selected_id]
+            if match is None:
+                return None
+            self.selected_id = match["id"]
+            return self._decorate_unlocked(
+                match,
+                status="confirmed",
+                imported=False,
+                confirmed=True,
+                fallback=False,
+                message=f"Using the existing {match.get('name')} already in the holographic workspace.",
+            )
+
     def remember_into(self, memory: Any) -> None:
         digest = self.digest()
         if memory is None:
@@ -424,6 +463,7 @@ class SceneGraph:
             "object_count": len(objects),
             "last_search": json.loads(json.dumps(self.last_search)) if self.last_search else None,
             "last_code": self.last_code,
+            "lighting": json.loads(json.dumps(self.lighting)),
         }
 
     def _resolve(self, target: str | None = None, part: str | None = None) -> tuple[dict[str, Any] | None, str | None]:
@@ -566,6 +606,9 @@ class SceneGraph:
         if part in {"carriage", "carriages"} and add:
             parts["carriages"] = int(parts.get("carriages") or 1) + 1
             message = f"Added a carriage. {obj['name']} now has {parts['carriages']}."
+        elif part == "particles" and kwargs.get("count") is not None:
+            parts["particles"] = int(kwargs["count"])
+            message = f"Set {obj['name']} particle count to {parts['particles']}."
         elif part:
             slot = parts.get(part)
             if not isinstance(slot, dict):
@@ -863,7 +906,10 @@ def parse_scene_code(code: str, kind_hint: str | None = None) -> list[dict[str, 
             elif cmd == "camera":
                 ops.append({"op": "camera", "view": args.get("view") or args.get("0") or "orbit"})
             elif cmd == "particles":
-                ops.append({"op": "spawn", "name": "galaxy", "kind": "galaxy"})
+                count = int(float(args.get("count") or args.get("0") or 180))
+                if not any(item.get("op") == "spawn" for item in ops):
+                    ops.append({"op": "spawn", "name": "galaxy", "kind": "galaxy", "holographic": True})
+                ops.append({"op": "part", "part": "particles", "count": count})
             continue
         if re.search(r"\b(galaxy|dna|solar|earth|train|engine|particle)\b", line, flags=re.I) and re.search(r"\b(create|spawn|build)\b", line, flags=re.I):
             kind = normalize_kind(kind_hint or line)
@@ -942,9 +988,23 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
         return []
 
     selected = None
+    snap = None
     if scene is not None:
         snap = scene.snapshot()
         selected = snap.get("selected")
+    named = _mentioned_target(lower, scene)
+    selected_id = (selected or {}).get("id") if isinstance(selected, dict) else ""
+    target = named or selected_id or ""
+
+    def edit_step(op: str, **kwargs: Any) -> dict[str, Any]:
+        args: dict[str, Any] = {"op": op}
+        for key, value in kwargs.items():
+            if value is None or value == "":
+                continue
+            args[key] = value
+        if target and op != "camera":
+            args.setdefault("target", target)
+        return {"name": "edit_3d_scene", "arguments": args}
 
     steps: list[dict[str, Any]] = []
 
@@ -964,7 +1024,12 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
             hits = scene.last_search.get("hits") or []
             if hits:
                 url = hits[0].get("url") or ""
-        steps.append({"name": "import_3d_asset", "arguments": {"name": name, "url": url}})
+        if url:
+            steps.append({"name": "import_3d_asset", "arguments": {"name": name, "url": url}})
+        elif scene is not None and (scene.order or selected_id):
+            steps.append(edit_step("select", target=target or selected_id or name))
+        else:
+            steps.append({"name": "import_3d_asset", "arguments": {"name": name, "url": ""}})
         return steps
 
     code_request = bool(re.search(r"\b(write|generate|create)\b.{0,24}\bcode\b", lower) or re.search(
@@ -1016,46 +1081,50 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
 
     # Follow-up editing of the current object / part.
     if re.search(r"\bshow (me )?(the )?front view\b", lower) or re.search(r"\bfront view\b", lower):
-        steps.append({"name": "edit_3d_scene", "arguments": {"op": "camera", "view": "front"}})
+        steps.append(edit_step("camera", view="front"))
     elif re.search(r"\b(top|side|back|left) view\b", lower):
         view = re.search(r"\b(top|side|back|left) view\b", lower).group(1)
-        steps.append({"name": "edit_3d_scene", "arguments": {"op": "camera", "view": view}})
+        steps.append(edit_step("camera", view=view))
 
     if re.search(r"\bshow (the )?engine separately\b", lower) or re.search(r"\bengine separately\b", lower):
-        steps.append({"name": "edit_3d_scene", "arguments": {"op": "isolate", "part": "engine"}})
+        steps.append(edit_step("isolate", part="engine"))
 
-    if re.search(r"\b(add )?(moving )?wheels\b", lower) or re.search(r"\banimate the wheels\b", lower):
-        steps.append({"name": "edit_3d_scene", "arguments": {"op": "animate", "animation": "wheels"}})
+    removing_wheels = bool(re.search(r"\b(remove|delete).{0,20}\bwheels\b", lower))
+    adding_wheels = bool(
+        re.search(r"\b(add|animate).{0,20}\bwheels\b", lower) or re.search(r"\bmoving wheels\b", lower)
+    )
+    if adding_wheels and not removing_wheels:
+        steps.append(edit_step("animate", animation="wheels"))
         if re.search(r"\badd\b", lower):
-            steps.append({"name": "edit_3d_scene", "arguments": {"op": "part", "part": "wheels", "visible": True, "animated": True}})
+            steps.append(edit_step("part", part="wheels", visible=True, animated=True))
 
     if re.search(r"\bmake the train move\b", lower) or re.search(r"\bmake it move\b", lower):
-        steps.append({"name": "edit_3d_scene", "arguments": {"op": "animate", "animation": "move"}})
+        steps.append(edit_step("animate", animation="move"))
 
     if re.search(r"\badd (another |a )?carriage\b", lower):
-        steps.append({"name": "edit_3d_scene", "arguments": {"op": "part", "part": "carriages", "add": True}})
+        steps.append(edit_step("part", part="carriages", add=True))
 
-    if re.search(r"\bremove (the )?(front )?wheels\b", lower):
+    if removing_wheels:
         part = "front_wheels" if "front" in lower else "wheels"
-        steps.append({"name": "edit_3d_scene", "arguments": {"op": "delete", "part": part}})
+        steps.append(edit_step("delete", part=part))
 
-    if re.search(r"\b(replace|change) (the )?engine\b", lower) or re.search(r"\bmake the engine\b", lower) or re.search(
+    if re.search(r"\b(replace|change).{0,24}\bengine\b", lower) or re.search(r"\bmake the engine\b", lower) or re.search(
         r"\bengine (futuristic|larger|bigger|red)\b", lower
     ):
         if re.search(r"\bfuturistic\b", lower):
-            steps.append({"name": "edit_3d_scene", "arguments": {"op": "style", "style": "futuristic", "part": "engine"}})
+            steps.append(edit_step("style", style="futuristic", part="engine"))
         if re.search(r"\b(twice as large|larger|bigger|2x)\b", lower):
             factor = 2.0 if re.search(r"\btwice\b", lower) else 1.4
-            steps.append({"name": "edit_3d_scene", "arguments": {"op": "scale", "factor": factor, "part": "engine"}})
+            steps.append(edit_step("scale", factor=factor, part="engine"))
         color = _color_from_text(lower)
         if color:
-            steps.append({"name": "edit_3d_scene", "arguments": {"op": "color", "color": color, "part": "engine"}})
+            steps.append(edit_step("color", color=color, part="engine"))
         if not any(step["arguments"].get("op") in {"style", "scale", "color"} for step in steps if step["name"] == "edit_3d_scene"):
-            steps.append({"name": "edit_3d_scene", "arguments": {"op": "style", "style": "futuristic", "part": "engine"}})
+            steps.append(edit_step("style", style="futuristic", part="engine"))
 
     if re.search(r"\bfuturistic\b", lower) and not any(step.get("arguments", {}).get("op") == "style" for step in steps):
         part = "engine" if "engine" in lower else None
-        steps.append({"name": "edit_3d_scene", "arguments": {"op": "style", "style": "futuristic", "part": part}})
+        steps.append(edit_step("style", style="futuristic", part=part))
 
     if re.search(r"\btwice as large\b", lower) or re.search(r"\bmake it (twice as )?(large|larger|bigger)\b", lower) or re.search(
         r"\bmake (the )?(train|object|model) (twice as )?(large|larger|bigger)\b", lower
@@ -1063,38 +1132,38 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
         if not any(step.get("arguments", {}).get("op") == "scale" for step in steps):
             factor = 2.0 if "twice" in lower else 1.5
             part = "engine" if "engine" in lower else None
-            steps.append({"name": "edit_3d_scene", "arguments": {"op": "scale", "factor": factor, "part": part}})
+            steps.append(edit_step("scale", factor=factor, part=part))
 
     if re.search(r"\bmetallic\b", lower) or re.search(r"\bchange the material\b", lower):
         material = "metallic" if "metallic" in lower else "hologram"
-        steps.append({"name": "edit_3d_scene", "arguments": {"op": "material", "material": material}})
+        steps.append(edit_step("material", material=material))
 
     if re.search(r"\bmake it glow\b", lower) or re.search(r"\bglow\b", lower) and re.search(r"\b(make|add)\b", lower):
-        steps.append({"name": "edit_3d_scene", "arguments": {"op": "glow", "glow": 1.0}})
+        steps.append(edit_step("glow", glow=1.0))
 
     rotate_match = re.search(r"\brotate(?:\s+it)?(?:\s+(\d+)\s+degrees?)?", lower)
     if rotate_match and not re.search(r"\brotating holographic\b", lower):
         degrees = float(rotate_match.group(1) or 45)
-        steps.append({"name": "edit_3d_scene", "arguments": {"op": "rotate", "degrees": degrees, "axis": "y"}})
+        steps.append(edit_step("rotate", degrees=degrees, axis="y"))
 
     if re.search(r"\bmove it to the left\b", lower) or re.search(r"\bmove (it|the \w+) left\b", lower):
-        steps.append({"name": "edit_3d_scene", "arguments": {"op": "move", "direction": "left"}})
+        steps.append(edit_step("move", direction="left"))
     elif re.search(r"\bmove it to the right\b", lower):
-        steps.append({"name": "edit_3d_scene", "arguments": {"op": "move", "direction": "right"}})
+        steps.append(edit_step("move", direction="right"))
 
     color = _color_from_text(lower)
     if color and re.search(r"\b(make|paint|color|colour)\b", lower) and not any(
         step.get("arguments", {}).get("op") == "color" for step in steps
     ):
         part = "engine" if "engine" in lower else None
-        steps.append({"name": "edit_3d_scene", "arguments": {"op": "color", "color": color, "part": part}})
+        steps.append(edit_step("color", color=color, part=part))
 
     if re.search(r"\bduplicate\b", lower):
-        steps.append({"name": "edit_3d_scene", "arguments": {"op": "duplicate"}})
+        steps.append(edit_step("duplicate"))
     if re.search(r"\bgroup\b", lower):
-        steps.append({"name": "edit_3d_scene", "arguments": {"op": "group"}})
+        steps.append(edit_step("group"))
     if re.search(r"\b(delete|remove) (it|the (train|object|model))\b", lower):
-        steps.append({"name": "edit_3d_scene", "arguments": {"op": "delete"}})
+        steps.append(edit_step("delete"))
 
     unique: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
@@ -1107,14 +1176,49 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
     return unique
 
 
+_KIND_TOKEN_RE = re.compile(
+    r"\b(train|locomotive|engine|earth|globe|planet|dna|helix|galaxy|solar(?:\s+system)?|"
+    r"particle(?:s|\s+galaxy)?|car|cube|sphere|pyramid|cylinder|torus|robot|building|tree|"
+    r"airplane|boat|model|mesh|object)\b"
+)
+_GENERIC_KINDS = {"model", "mesh", "object"}
+
+
+def _kind_tokens(lower: str) -> list[str]:
+    return [normalize_kind(match) for match in _KIND_TOKEN_RE.findall(lower)]
+
+
 def _extract_subject(lower: str) -> str:
-    match = re.search(
-        r"\b(train|car|cube|sphere|pyramid|cylinder|torus|robot|building|tree|airplane|boat|earth|dna|galaxy|engine|solar(?: system)?|model|object|mesh)\b",
-        lower,
-    )
-    if not match:
+    kinds = _kind_tokens(lower)
+    if not kinds:
         return ""
-    return normalize_kind(match.group(1))
+    specific = [kind for kind in kinds if kind not in _GENERIC_KINDS]
+    return specific[-1] if specific else kinds[-1]
+
+
+def _mentioned_target(lower: str, scene: SceneGraph | None) -> str:
+    if scene is None:
+        return ""
+    best_id = ""
+    best_score = 0
+    for obj in scene.objects.values():
+        score = 0
+        name = str(obj.get("name") or "").strip().lower()
+        kind = str(obj.get("kind") or "").strip().lower()
+        if name and re.search(rf"\b{re.escape(name)}\b", lower):
+            score += 3
+        if kind and re.search(rf"\b{re.escape(kind)}\b", lower):
+            score += 2
+        parts = obj.get("parts") or {}
+        if isinstance(parts, dict):
+            for part in parts:
+                token = str(part or "").strip().lower()
+                if token and re.search(rf"\b{re.escape(token)}\b", lower):
+                    score += 1
+        if score > best_score:
+            best_score = score
+            best_id = str(obj.get("id") or "")
+    return best_id if best_score else ""
 
 
 def _spawn_request(lower: str) -> tuple[str, str] | None:
@@ -1125,14 +1229,10 @@ def _spawn_request(lower: str) -> tuple[str, str] | None:
     if re.search(r"\b(separately|front view|moving wheels)\b", lower):
         return None
     hologram = bool(re.search(r"\b(hologram|holographic)\b", lower))
-    kind_match = re.search(
-        r"\b(train|locomotive|car|cube|sphere|pyramid|cylinder|torus|robot|building|tree|airplane|boat|earth|globe|planet|dna|helix|galaxy|engine|solar(?:\s+system)?|particle(?:s| galaxy)?|model|mesh|object)\b",
-        lower,
-    )
-    if hologram and kind_match:
-        kind = normalize_kind(kind_match.group(1))
+    kind = _extract_subject(lower)
+    if hologram and kind:
         return kind, kind
-    if kind_match and (
+    if kind and (
         "3d" in lower
         or hologram
         or re.search(r"\b(show|display|render|spawn|create|view|load|place|bring)\b", lower)
@@ -1140,7 +1240,6 @@ def _spawn_request(lower: str) -> tuple[str, str] | None:
         # Avoid treating generic "make it larger" as spawn.
         if re.search(r"\b(make it|make the|change the|remove the|add another|show the)\b", lower) and selected_edit_language(lower):
             return None
-        kind = normalize_kind(kind_match.group(1))
         if kind in {"model"} and not ("3d" in lower or hologram):
             return None
         return kind, kind

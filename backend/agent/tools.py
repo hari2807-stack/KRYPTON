@@ -488,7 +488,7 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             kwargs["part"] = part
         if degrees is not None:
             kwargs["degrees"] = degrees
-        if axis:
+        if axis and op in {"rotate", "animate"}:
             kwargs["axis"] = axis
         if direction:
             kwargs["direction"] = direction
@@ -504,7 +504,7 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             kwargs["style"] = style
         if animation:
             kwargs["animation"] = animation
-        if speed is not None:
+        if speed is not None and op == "animate":
             kwargs["speed"] = speed
         if view:
             kwargs["view"] = view

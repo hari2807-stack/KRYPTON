@@ -136,6 +136,10 @@ class AndroidPermissionRequest(BaseModel):
     granted: bool = True
 
 
+class SceneSelectRequest(BaseModel):
+    target: str = Field(min_length=1)
+
+
 def job_dispatch_message(title: str, notes: str = "") -> str:
     """Build the operator message for a user-started job. Does not execute it."""
     text = (title or "").strip()
@@ -717,6 +721,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="3D workspace is not available")
         payload = scene.snapshot()
         payload["digest"] = scene.digest()
+        return payload
+
+    @app.post("/api/scene/select")
+    def scene_select(body: SceneSelectRequest) -> dict[str, Any]:
+        scene = getattr(ctx, "scene", None)
+        if scene is None:
+            raise HTTPException(status_code=404, detail="3D workspace is not available")
+        result = scene.edit("select", target=body.target)
+        if result.get("status") in {"missing", "error"}:
+            raise HTTPException(status_code=404, detail=result.get("error") or "Object not found")
+        scene.remember_into(getattr(ctx, "memory", None))
+        payload = scene.snapshot()
+        payload["digest"] = scene.digest()
+        payload["select"] = result
         return payload
 
     @app.post("/api/chat")

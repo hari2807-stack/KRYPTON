@@ -262,3 +262,78 @@ def test_phase21_scene_api_and_planner_helpers() -> None:
     assert snap["selected"]["isolate"] == "engine"
     steps = plan_scene_steps("Make the engine futuristic and twice as large.", graph)
     assert {item["arguments"]["op"] for item in steps} >= {"style", "scale"}
+    assert snap["lighting"]["key"] > 0
+    assert "ambient" in snap["lighting"]
+
+
+def test_phase21_named_object_edits_and_honest_fallbacks(tmp_path: Path) -> None:
+    agent = make_agent(tmp_path)
+    engine = agent.run(None, "Bring a 3D model of an engine.")
+    assert agent.ctx.scene.digest()["selected_kind"] == "engine"
+    assert any(call["name"] in {"import_3d_asset", "display_3d_object"} for call in engine["tool_calls"])
+
+    train = agent.run(None, "Create a hologram of a train.")
+    assert agent.ctx.scene.digest()["selected_kind"] == "train"
+    agent.run(train["session"]["id"], "show me a 3D cube")
+    assert agent.ctx.scene.digest()["selected_kind"] == "cube"
+
+    changed = agent.run(train["session"]["id"], "Change the train engine.")
+    assert any(call["name"] == "edit_3d_scene" for call in changed["tool_calls"])
+    train_obj = next(item for item in agent.ctx.scene.snapshot()["objects"] if item["kind"] == "train")
+    assert (train_obj.get("parts") or {}).get("engine", {}).get("style") == "futuristic"
+
+    metallic = agent.run(train["session"]["id"], "Make the train metallic.")
+    assert any(call["result"].get("op") == "material" for call in metallic["tool_calls"] if call["name"] == "edit_3d_scene")
+    train_obj = next(item for item in agent.ctx.scene.snapshot()["objects"] if item["kind"] == "train")
+    cube_obj = next(item for item in agent.ctx.scene.snapshot()["objects"] if item["kind"] == "cube")
+    assert train_obj["material"] == "metallic"
+    assert cube_obj["material"] != "metallic"
+
+    removed = agent.run(train["session"]["id"], "Remove the wheels.")
+    ops = [call["result"].get("op") for call in removed["tool_calls"] if call["name"] == "edit_3d_scene"]
+    assert "delete" in ops
+    assert "animate" not in ops
+    assert train_obj["id"]  # scene still has the train
+    train_obj = next(item for item in agent.ctx.scene.snapshot()["objects"] if item["kind"] == "train")
+    assert train_obj["parts"]["wheels"]["visible"] is False
+
+
+def test_phase21_particle_code_search_and_workspace_confirm(tmp_path: Path) -> None:
+    agent = make_agent(tmp_path)
+    coded = agent.run(None, "Write code for a particle simulation.")
+    kinds = agent.ctx.scene.digest()["kinds"]
+    assert kinds.count("galaxy") == 1
+    parsed = parse_scene_code(next(call["result"]["code"] for call in coded["tool_calls"] if call["name"] == "run_scene_code"))
+    spawn_ops = [item for item in parsed if item.get("op") == "spawn"]
+    assert len(spawn_ops) == 1
+    assert any(item.get("op") == "part" and item.get("part") == "particles" for item in parsed)
+
+    searched = agent.run(None, "Search for a suitable 3D model.")
+    names = [call["name"] for call in searched["tool_calls"]]
+    assert "search_3d_asset" in names
+    assert "web_search" not in names
+
+    before = agent.ctx.scene.digest()["object_count"]
+    placed = agent.run(None, "Put this object into the workspace.")
+    assert agent.ctx.scene.digest()["object_count"] == before
+    assert any(call["name"] == "edit_3d_scene" and call["result"].get("op") == "select" for call in placed["tool_calls"]) or any(
+        call["result"].get("confirmed") for call in placed["tool_calls"]
+    )
+
+
+def test_phase21_scene_select_api(tmp_path: Path) -> None:
+    client = make_client(tmp_path)
+    created = client.post("/api/chat", json={"message": "show me a 3D train"})
+    assert created.status_code == 200
+    scene = client.get("/api/scene").json()
+    assert scene["lighting"]["key"] > 0
+    train_id = scene["selected"]["id"]
+    client.post("/api/chat", json={"message": "show me a 3D cube", "session_id": created.json()["session"]["id"]})
+    scene = client.get("/api/scene").json()
+    cube_id = scene["selected"]["id"]
+    assert cube_id != train_id
+    selected = client.post("/api/scene/select", json={"target": train_id})
+    assert selected.status_code == 200
+    body = selected.json()
+    assert body["selected_id"] == train_id
+    assert body["selected"]["kind"] == "train"

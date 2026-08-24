@@ -338,6 +338,11 @@
   let lastMvp = new Float32Array(16);
   let pulse = 0;
   let activityLevel = 0.25;
+  let panX = 0;
+  let panY = 0;
+  let panning = false;
+  let downX = 0;
+  let downY = 0;
   const mobile = Math.min(window.innerWidth, window.innerHeight) < 720 || window.matchMedia("(pointer: coarse)").matches;
   const particleCount = mobile ? 36 : 90;
 
@@ -434,6 +439,8 @@
 
   function translation(z) {
     const m = matIdentity();
+    m[12] = panX;
+    m[13] = panY;
     m[14] = z;
     return m;
   }
@@ -480,7 +487,7 @@
     const mode = useGl ? "webgl" : "canvas";
     if (sceneState && (sceneState.objects || []).length) {
       const sel = sceneState.selected || sceneState.objects[sceneState.objects.length - 1];
-      hud.textContent = `Hologram: ${(sel.name || "object").toUpperCase()} · ${sel.material || "hologram"} · ${mode} · drag orbit / wheel zoom / voice edits the same scene`;
+      hud.textContent = `Hologram: ${(sel.name || "object").toUpperCase()} · ${sel.material || "hologram"} · ${mode} · drag orbit · shift-drag pan · wheel zoom · click to select`;
       return;
     }
     if (activeModel) {
@@ -492,7 +499,7 @@
       hud.textContent = `Signal space · ${mode} · drag to orbit`;
       return;
     }
-    hud.textContent = `${node.label} · ${node.detail || "live"} · ${mode} · drag orbit · click a node`;
+    hud.textContent = `${node.label} · ${node.detail || "live"} · ${mode} · drag orbit · shift-drag pan · click a node`;
   }
 
   async function loadNodes() {
@@ -527,6 +534,36 @@
     } catch (error) {
       hud.textContent = `Signal feed unavailable: ${error.message}`;
     }
+  }
+
+  function sceneLighting() {
+    return (sceneState && sceneState.lighting) || {
+      ambient: 0.28,
+      key: 0.82,
+      fill: 0.22,
+      key_dir: [0.42, 0.85, 0.28],
+    };
+  }
+
+  function lightColor(col, x, y, z, extraGlow, metallic) {
+    const lighting = sceneLighting();
+    const len = Math.hypot(x, y, z) || 1;
+    const nx = x / len;
+    const ny = y / len;
+    const nz = z / len;
+    const dir = lighting.key_dir || [0.42, 0.85, 0.28];
+    const llen = Math.hypot(dir[0], dir[1], dir[2]) || 1;
+    const ndl = Math.max(0, nx * dir[0] / llen + ny * dir[1] / llen + nz * dir[2] / llen);
+    const ambient = Number(lighting.ambient ?? 0.28);
+    const key = Number(lighting.key ?? 0.82);
+    const fill = Number(lighting.fill ?? 0.22);
+    const spec = metallic ? Math.pow(ndl, 6) * 0.45 : 0;
+    const weight = ambient + key * ndl + fill * (1 - ndl) * 0.45 + spec + (extraGlow || 0) * 0.14;
+    return [
+      Math.min(1, col[0] * weight),
+      Math.min(1, col[1] * weight),
+      Math.min(1, col[2] * weight),
+    ];
   }
 
   function sceneGeometry() {
@@ -575,13 +612,33 @@
       });
     });
     if (sceneState && (sceneState.objects || []).length) {
+      const lighting = sceneLighting();
+      const dir = lighting.key_dir || [0.42, 0.85, 0.28];
+      const llen = Math.hypot(dir[0], dir[1], dir[2]) || 1;
+      const lx = (dir[0] / llen) * 1.65;
+      const ly = (dir[1] / llen) * 1.65;
+      const lz = (dir[2] / llen) * 1.65;
+      const grid = 1.35;
+      for (let g = -2; g <= 2; g += 1) {
+        const t = g * 0.45;
+        linePos.push(-grid, -0.72, t, grid, -0.72, t);
+        lineCol.push(0.08, 0.18, 0.22, 0.08, 0.18, 0.22);
+        linePos.push(t, -0.72, -grid, t, -0.72, grid);
+        lineCol.push(0.08, 0.18, 0.22, 0.08, 0.18, 0.22);
+      }
+      linePos.push(lx, ly, lz, 0, 0.2, 0);
+      lineCol.push(1, 0.92, 0.62, 0.35, 0.28, 0.12);
+      linePos.push(lx - 0.08, ly, lz, lx + 0.08, ly, lz, lx, ly - 0.08, lz, lx, ly + 0.08, lz);
+      lineCol.push(1, 0.95, 0.7, 1, 0.95, 0.7, 1, 0.95, 0.7, 1, 0.95, 0.7);
       sceneState.objects.forEach((obj) => {
         if (obj.visible === false) return;
         const col = hexToRgb(obj.color || "#5fe0a5");
         const glow = Math.min(1.4, Math.max(0.35, Number(obj.glow) || 0.65));
-        const lit = [Math.min(1, col[0] * (0.55 + glow)), Math.min(1, col[1] * (0.55 + glow)), Math.min(1, col[2] * (0.55 + glow))];
+        const selectedObj = obj.id === sceneState.selected_id;
+        const base = selectedObj ? [Math.min(1, col[0] + 0.18), Math.min(1, col[1] + 0.12), Math.min(1, col[2] + 0.08)] : col;
+        const metallic = obj.material === "metallic" || Number(obj.metallic || 0) > 0.4;
         const wheelAnim = (obj.animations || []).some((item) => item.type === "wheels" || item.name === "wheels");
-        const geo = getProceduralModelGeometry(obj.kind || obj.name, 1.0, lit, {
+        const geo = getProceduralModelGeometry(obj.kind || obj.name, 1.0, base, {
           parts: obj.parts || {},
           isolate: obj.isolate,
           wheelSpin: wheelAnim ? pulse * 6 * ((obj.animations || []).find((item) => item.type === "wheels") || {}).speed || 1 : 0,
@@ -593,7 +650,25 @@
         }
         const xformed = transformPoints(geo.lines, moved, spin);
         linePos.push(...xformed);
-        for (let i = 0; i < xformed.length / 3; i += 1) lineCol.push(lit[0], lit[1], lit[2]);
+        for (let i = 0; i < xformed.length; i += 3) {
+          const lit = lightColor(base, xformed[i], xformed[i + 1], xformed[i + 2], glow, metallic);
+          lineCol.push(lit[0], lit[1], lit[2]);
+        }
+        if (selectedObj) {
+          const pos = moved.position || [0, 0, 0];
+          const s = 0.12;
+          const ring = [
+            [pos[0], pos[1] + 0.55, pos[2]],
+            [pos[0] + s, pos[1] + 0.48, pos[2]],
+            [pos[0], pos[1] + 0.55, pos[2]],
+            [pos[0] - s, pos[1] + 0.48, pos[2]],
+          ];
+          ring.forEach((pt, idx) => {
+            if (idx % 2 === 0) return;
+            linePos.push(ring[idx - 1][0], ring[idx - 1][1], ring[idx - 1][2], pt[0], pt[1], pt[2]);
+            lineCol.push(0.95, 0.95, 0.55, 0.95, 0.95, 0.55);
+          });
+        }
       });
     } else if (activeModel) {
       const modelGeo = getProceduralModelGeometry(activeModel.name, activeModel.scale, activeModel.color);
@@ -677,6 +752,33 @@
     const rect = canvas.getBoundingClientRect();
     const x = ((event.clientX - rect.left) / rect.width) * canvas.width;
     const y = ((event.clientY - rect.top) / rect.height) * canvas.height;
+    const objects = (sceneState && sceneState.objects) || [];
+    if (objects.length) {
+      let bestId = "";
+      let bestD = 52 * (canvas.width / Math.max(rect.width, 1));
+      objects.forEach((obj) => {
+        if (obj.visible === false) return;
+        const pos = obj.position || [0, 0, 0];
+        const p = project(pos[0], pos[1], pos[2], lastMvp, canvas.width, canvas.height);
+        if (!p) return;
+        const d = Math.hypot(p[0] - x, p[1] - y);
+        if (d < bestD) {
+          bestD = d;
+          bestId = obj.id;
+        }
+      });
+      if (bestId) {
+        if (sceneState) {
+          sceneState.selected_id = bestId;
+          sceneState.selected = objects.find((item) => item.id === bestId) || sceneState.selected;
+        }
+        updateHud();
+        if (typeof window.KryptonSignal !== "undefined" && typeof window.KryptonSignal.onPickObject === "function") {
+          window.KryptonSignal.onPickObject(bestId);
+        }
+        return;
+      }
+    }
     let best = -1;
     let bestD = 36 * (canvas.width / Math.max(rect.width, 1));
     nodes.forEach((node, index) => {
@@ -696,23 +798,31 @@
 
   canvas.addEventListener("pointerdown", (event) => {
     dragging = true;
-    lastX = event.clientX;
-    lastY = event.clientY;
+    panning = event.shiftKey || event.button === 1 || event.button === 2 || event.altKey;
+    downX = lastX = event.clientX;
+    downY = lastY = event.clientY;
     canvas.setPointerCapture(event.pointerId);
   });
   canvas.addEventListener("pointerup", (event) => {
-    const dx = Math.abs(event.clientX - lastX);
-    const dy = Math.abs(event.clientY - lastY);
+    const dx = Math.abs(event.clientX - downX);
+    const dy = Math.abs(event.clientY - downY);
     dragging = false;
+    panning = false;
     if (dx < 6 && dy < 6) pick(event);
   });
   canvas.addEventListener("pointermove", (event) => {
     if (!dragging) return;
-    yaw += (event.clientX - lastX) * 0.01;
-    pitch = Math.max(-1.1, Math.min(1.1, pitch + (event.clientY - lastY) * 0.01));
+    if (panning || event.shiftKey) {
+      panX += (event.clientX - lastX) * 0.004;
+      panY -= (event.clientY - lastY) * 0.004;
+    } else {
+      yaw += (event.clientX - lastX) * 0.01;
+      pitch = Math.max(-1.1, Math.min(1.1, pitch + (event.clientY - lastY) * 0.01));
+    }
     lastX = event.clientX;
     lastY = event.clientY;
   });
+  canvas.addEventListener("contextmenu", (event) => event.preventDefault());
   canvas.addEventListener("wheel", (event) => {
     event.preventDefault();
     distance = Math.min(7.5, Math.max(1.7, distance + event.deltaY * 0.003));
@@ -723,7 +833,7 @@
   }
   window.addEventListener("resize", resize);
 
-  window.KryptonSignal = { resize, reload: loadNodes, set3DObject, applyScene };
+  window.KryptonSignal = { resize, reload: loadNodes, set3DObject, applyScene, onPickObject: null };
   seedParticles();
   resize();
   updateHud();

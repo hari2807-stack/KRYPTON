@@ -1740,7 +1740,7 @@ class LocalReasoner:
             # Read the workspace code file to provide explanation
             steps.append({"name": "read_file", "arguments": {"path": "main.py"}})
 
-        if has_word("search") or "look up" in lower or "find online" in lower or "web search" in lower:
+        if not scene_planned and (has_word("search") or "look up" in lower or "find online" in lower or "web search" in lower):
             query = re.sub(
                 r"^(please\s+)?(search|look up|find online|web search)\s+(for\s+)?",
                 "",
