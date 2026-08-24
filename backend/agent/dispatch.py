@@ -26,14 +26,14 @@ _JOB_RE = re.compile(r"\b(remind me|continue later|watch)\b", re.I)
 _NEWS_RE = re.compile(r"\b(news|headlines)\b", re.I)
 _VISUAL_RE = re.compile(
     r"\b(3d|three[- ]dimensional|hologram|holographic|glb|gltf)\b|"
-    r"\b(show|display|render|spawn|view|bring|create|make|build)\b.{0,40}\b(train|car|cube|sphere|pyramid|cylinder|torus|robot|building|tree|airplane|boat|model|mesh|object|earth|dna|galaxy|engine|solar|rocket|house|motorcycle|turbine|jet|phone|chair|dinosaur|spaceship|machine|dino|turbine)\b|"
+    r"\b(show|display|render|spawn|view|bring|create|make|build)\b.{0,40}\b(train|car|cube|sphere|pyramid|cylinder|torus|robot|building|tree|airplane|boat|model|mesh|object|earth|dna|galaxy|engine|solar|rocket|house|motorcycle|turbine|jet|phone|chair|dinosaur|spaceship|machine|dino|pen|heart|brain|satellite|atom|city|human)\b|"
     r"\b(rotate it|move it|make it glow|make it metallic|twice as large|front view|moving wheels|engine separately|current simulation)\b|"
     r"\b(particle simulation|particle galaxy|solar system|dna model)\b",
     re.I,
 )
 _CODE_RE = re.compile(
-    r"\b(create|make|generate|modify|update|edit|explain|fix)\b.{0,40}\b(file|code|python|javascript|error|bug)\b|"
-    r"\b(write|save|create file|read file|delete file|open file|list files|list workspace)\b|"
+    r"\b(create|make|generate|modify|update|edit|explain|fix|build)\b.{0,40}\b(file|code|python|javascript|error|bug|website|frontend|backend|api)\b|"
+    r"\b(write|save|create file|read file|delete file|open file|list files|list workspace|calculator website)\b|"
     r"\b\w+\.(py|js|ts|md|json|html|css|txt|sh)\b",
     re.I,
 )

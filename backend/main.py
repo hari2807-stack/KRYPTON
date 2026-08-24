@@ -30,11 +30,12 @@ FRONTEND_DIR = frontend_dir()
 
 
 class ChatRequest(BaseModel):
-    message: str = Field(min_length=1)
+    message: str = ""
     session_id: str | None = None
     policy: dict[str, Any] | None = None
     source: str | None = None
     modality: str | None = None
+    attachments: list[dict[str, Any]] | None = None
 
 
 class DispatchRequest(BaseModel):
@@ -225,16 +226,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "creator_workspace": True,
             "jarvis_pipeline": True,
             "modules": [
-                "command",
                 "chat",
-                "workspace",
                 "code",
                 "signal",
                 "pulse",
                 "memory",
-                "plans",
-                "systems",
+                "files",
                 "settings",
+                "developer",
             ],
         }
 
@@ -355,6 +354,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not deleted:
             raise HTTPException(status_code=404, detail="Session not found")
         return {"deleted": session_id}
+
+    @app.patch("/api/sessions/{session_id}")
+    def rename_session(session_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        session = ctx.memory.rename_session(session_id, str(body.get("title") or ""))
+        if not session:
+            raise HTTPException(status_code=404, detail="Session not found")
+        return {"session": session}
 
     @app.get("/api/memory")
     def list_memory(
@@ -627,7 +633,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         elif data.get("items"):
             ctx.resilience.record_success("news")
         ctx.telemetry.record("news_fetch", query=q, status=data.get("status"), count=len(data.get("items") or []))
+        ctx._last_news = data
         return data
+
+    @app.post("/api/news/read")
+    def news_read(body: dict[str, Any]) -> dict[str, Any]:
+        from .agent.articles import fetch_article
+
+        url = str(body.get("url") or "")
+        index = body.get("index")
+        if not url and index is not None:
+            items = (getattr(ctx, "_last_news", None) or {}).get("items") or []
+            try:
+                url = str(items[int(index)].get("url") or "")
+            except Exception:
+                url = ""
+        if not url:
+            raise HTTPException(status_code=400, detail="Article URL is required")
+        return fetch_article(url, timeout=settings.request_timeout_seconds)
+
+    @app.post("/api/attachments")
+    def attachments(body: dict[str, Any]) -> dict[str, Any]:
+        from .agent.attachments import process_attachment
+
+        return process_attachment(name=str(body.get("name") or "attachment"), mime=str(body.get("mime") or "text/plain"), content=body.get("content"))
+
+    @app.get("/api/workspace/preview")
+    def workspace_preview(path: str) -> dict[str, Any]:
+        try:
+            data = ctx.workspace.read_file(path)
+        except WorkspaceError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"path": data["path"], "content": data["content"], "html": path.endswith(".html")}
 
     @app.get("/api/settings")
     def get_settings() -> dict[str, Any]:
@@ -727,30 +764,69 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         payload["select"] = result
         return payload
 
+    @app.post("/api/scene/clear")
+    def scene_clear() -> dict[str, Any]:
+        scene = getattr(ctx, "scene", None)
+        if scene is None:
+            raise HTTPException(status_code=404, detail="3D workspace is not available")
+        result = scene.edit("clear")
+        scene.remember_into(getattr(ctx, "memory", None))
+        payload = scene.snapshot()
+        payload["digest"] = scene.digest()
+        payload["clear"] = result
+        return payload
+
     @app.post("/api/chat")
     def chat(body: ChatRequest) -> dict[str, Any]:
-        message = body.message.strip()
-        if not message:
-            raise HTTPException(status_code=400, detail="Message is required")
+        from .http_api import KryptonApi
+
+        helper = KryptonApi.__new__(KryptonApi)
+        helper.settings = settings
+        helper.ctx = ctx
+        helper.agent = agent
+        helper.embedded = False
         try:
-            return agent.dispatcher.dispatch(
-                message,
-                source=body.source or "typed",
+            return helper.chat(
+                body.message,
                 session_id=body.session_id,
                 policy=body.policy,
+                source=body.source,
                 modality=body.modality,
+                attachments=body.attachments,
             )
         except Exception as exc:
+            from .http_api import ApiError
+
+            if isinstance(exc, ApiError):
+                raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     @app.post("/api/chat/stream")
     def chat_stream(body: ChatRequest):
-        message = body.message.strip()
-        if not message:
+        from .http_api import ApiError, KryptonApi
+
+        helper = KryptonApi.__new__(KryptonApi)
+        helper.settings = settings
+        helper.ctx = ctx
+        helper.agent = agent
+        helper.embedded = False
+        text = (body.message or "").strip()
+        extras = []
+        for item in body.attachments or []:
+            from .agent.attachments import from_client
+
+            parsed = from_client(item)
+            if parsed.get("text"):
+                extras.append(f"[Attached {parsed.get('name')}]\n{parsed.get('text')[:6000]}")
+            elif parsed.get("message"):
+                extras.append(parsed["message"])
+        if extras:
+            text = (text + "\n\n" + "\n\n".join(extras)).strip()
+        if not text:
             raise HTTPException(status_code=400, detail="Message is required")
         return sse_response(
             lambda emit: agent.dispatcher.dispatch(
-                message,
+                text,
                 source=body.source or "typed",
                 session_id=body.session_id,
                 policy=body.policy,

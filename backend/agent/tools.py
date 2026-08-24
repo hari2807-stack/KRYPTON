@@ -16,6 +16,9 @@ from urllib.parse import unquote
 import httpx
 
 from ..news import fetch_research
+from .articles import fetch_article
+from .attachments import process_attachment
+from .coding import build_project as scaffold_project
 from .events import sanitize_secret_content
 from .scene import generate_scene_code, search_3d_assets
 
@@ -413,13 +416,35 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
         data = fetch_research(query, timeout=ctx.settings.request_timeout_seconds)
         items = data.get("items") or []
         limit = max(1, min(int(limit or 5), 10))
-        return {
+        payload = {
             "query": query,
             "status": data.get("status", "ok"),
             "items": items[:limit],
             "count": len(items[:limit]),
             "errors": data.get("errors", []),
         }
+        ctx._last_news = payload
+        return payload
+
+    def read_article(url: str = "", index: int | None = None) -> dict[str, Any]:
+        target = (url or "").strip()
+        if not target and index is not None:
+            recent = getattr(ctx, "_last_news", None) or {}
+            items = recent.get("items") or []
+            try:
+                item = items[int(index)]
+                target = str(item.get("url") or "")
+            except Exception:
+                target = ""
+        if not target:
+            raise ToolError("No article URL is available to read.")
+        return fetch_article(target, timeout=ctx.settings.request_timeout_seconds)
+
+    def build_project(kind: str = "calculator", name: str = "") -> dict[str, Any]:
+        return scaffold_project(ctx.workspace, kind=kind or "calculator", name=name or kind)
+
+    def read_attachment(name: str = "", mime: str = "text/plain", content: str = "") -> dict[str, Any]:
+        return process_attachment(name=name, mime=mime, content=content)
 
     def display_3d_object(name: str, category: str = "model", scale: float = 1.0, color: str = "#5fe0a5") -> dict[str, Any]:
         clean_name = (name or "object").strip().lower()
@@ -577,6 +602,50 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
                 "required": ["query"],
             },
             handler=get_news,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="read_article",
+            description="Retrieve readable article content from a public URL and summarize it conversationally. Does not invent inaccessible pages.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "index": {"type": "integer", "description": "Index from the last news search"},
+                },
+            },
+            handler=read_article,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="build_project",
+            description="Scaffold a working sandboxed web project with frontend, backend API, tests, and live preview files.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string"},
+                    "name": {"type": "string"},
+                },
+            },
+            handler=build_project,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="read_attachment",
+            description="Read the actual content of an attached TXT, CSV, JSON, or PDF file.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "mime": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["name"],
+            },
+            handler=read_attachment,
         )
     )
     registry.register(

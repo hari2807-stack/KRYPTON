@@ -234,6 +234,19 @@ class MemoryStore:
             conn.commit()
         return {"id": session_id, "title": title, "created_at": now, "updated_at": now}
 
+    def rename_session(self, session_id: str, title: str) -> dict[str, Any] | None:
+        clean = (title or "").strip()[:72]
+        if not clean:
+            return None
+        now = _utc_now()
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT id FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            if not row:
+                return None
+            conn.execute("UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?", (clean, now, session_id))
+            conn.commit()
+        return self.get_session(session_id)
+
     def list_sessions(self) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
