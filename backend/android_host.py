@@ -41,7 +41,7 @@ def _query_opt(params: dict[str, list[str]], name: str) -> str | None:
 
 
 class _Handler(BaseHTTPRequestHandler):
-    server_version = "KryptonEmbedded/21"
+    server_version = "KryptonEmbedded/22"
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt: str, *args: Any) -> None:
@@ -311,6 +311,16 @@ class _Handler(BaseHTTPRequestHandler):
             return True
         if method == "PUT" and path == "/api/settings":
             self._send_json(200, api.update_settings(self._read_json()))
+            return True
+        if method == "POST" and path == "/api/settings/test":
+            self._send_json(200, api.test_provider())
+            return True
+        if method == "POST" and path == "/api/attachments":
+            self._send_json(200, api.ingest_attachment(self._read_json()))
+            return True
+        if method == "POST" and path == "/api/web/read":
+            body = self._read_json()
+            self._send_json(200, api.ctx.tools.run("read_webpage", {"url": body.get("url") or ""}))
             return True
         if method == "GET" and path == "/api/android":
             self._send_json(200, api.android_status())

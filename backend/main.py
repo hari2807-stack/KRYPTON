@@ -24,7 +24,7 @@ from .agent.resilience import SUBSYSTEMS
 from .config import Settings, load_settings
 from .news import fetch_research
 from .workspace import WorkspaceError
-from .http_api import frontend_dir, job_dispatch_message as _shared_job_dispatch_message
+from .http_api import KryptonApi, frontend_dir, job_dispatch_message as _shared_job_dispatch_message
 
 FRONTEND_DIR = frontend_dir()
 
@@ -154,6 +154,12 @@ class SettingsUpdateRequest(BaseModel):
     reveal_tool_details: bool | None = None
     local_only: bool | None = None
     llm_provider: str | None = None
+    llm_temperature: float | None = None
+    cloud_ai_enabled: bool | None = None
+    developer_mode: bool | None = None
+    voice_language: str | None = None
+    hand_tracking: bool | None = None
+    web_access: bool | None = None
 
 
 class FileWriteRequest(BaseModel):
@@ -642,9 +648,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "search_enabled": settings.search_enabled,
             "appearance": saved.get("appearance", "command-dark"),
             "reduce_motion": bool(saved.get("reduce_motion", False)),
-            "reveal_tool_details": bool(saved.get("reveal_tool_details", True)),
+            "reveal_tool_details": bool(saved.get("reveal_tool_details", False)),
             "local_only": bool(saved.get("local_only", True)),
             "llm_provider": saved.get("llm_provider") or settings.llm_provider,
+            "llm_temperature": float(saved.get("llm_temperature", getattr(settings, "llm_temperature", 0.6))),
+            "cloud_ai_enabled": bool(saved.get("cloud_ai_enabled", getattr(settings, "cloud_ai_enabled", True))),
+            "developer_mode": bool(saved.get("developer_mode", False)),
+            "voice_language": saved.get("voice_language", "auto"),
+            "hand_tracking": bool(saved.get("hand_tracking", False)),
+            "web_access": bool(saved.get("web_access", settings.search_enabled)),
             "provider": "openai-compatible" if settings.llm_configured else "krypton-local-reasoner",
             "local_inference": local_inference_status(settings),
             **android_health_flags(),
@@ -680,10 +692,45 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if body.llm_provider is not None:
             settings.llm_provider = body.llm_provider.strip() or settings.llm_provider
             saved["llm_provider"] = settings.llm_provider
+        if body.llm_temperature is not None:
+            settings.llm_temperature = float(body.llm_temperature)
+            saved["llm_temperature"] = settings.llm_temperature
+        if body.cloud_ai_enabled is not None:
+            settings.cloud_ai_enabled = bool(body.cloud_ai_enabled)
+            saved["cloud_ai_enabled"] = settings.cloud_ai_enabled
+        if body.developer_mode is not None:
+            saved["developer_mode"] = bool(body.developer_mode)
+        if body.voice_language is not None:
+            saved["voice_language"] = body.voice_language
+        if body.hand_tracking is not None:
+            saved["hand_tracking"] = bool(body.hand_tracking)
+        if body.web_access is not None:
+            saved["web_access"] = bool(body.web_access)
         ctx.settings_file.save(saved)
         agent.llm = LLMClient(settings)
         ctx.memory.log_activity("settings", "Updated model configuration", ok=True)
         return get_settings()
+
+    @app.post("/api/settings/test")
+    def test_settings() -> dict[str, Any]:
+        wrapper = KryptonApi.__new__(KryptonApi)
+        wrapper.settings = settings
+        wrapper.ctx = ctx
+        wrapper.agent = agent
+        return wrapper.test_provider()
+
+    @app.post("/api/attachments")
+    def attachments(body: dict[str, Any]) -> dict[str, Any]:
+        wrapper = KryptonApi.__new__(KryptonApi)
+        wrapper.settings = settings
+        wrapper.ctx = ctx
+        wrapper.agent = agent
+        return wrapper.ingest_attachment(body)
+
+    @app.post("/api/web/read")
+    def web_read(body: dict[str, Any]) -> dict[str, Any]:
+        url = str((body or {}).get("url") or "")
+        return ctx.tools.run("read_webpage", {"url": url})
 
     @app.get("/api/android")
     def android_status() -> dict[str, Any]:

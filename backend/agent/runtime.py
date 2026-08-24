@@ -85,6 +85,13 @@ class AgentContext:
             self.settings.llm_model = str(saved["llm_model"])
         if saved.get("llm_provider"):
             self.settings.llm_provider = str(saved["llm_provider"])
+        if saved.get("llm_temperature") is not None:
+            try:
+                self.settings.llm_temperature = float(saved["llm_temperature"])
+            except (TypeError, ValueError):
+                pass
+        if "cloud_ai_enabled" in saved:
+            self.settings.cloud_ai_enabled = bool(saved["cloud_ai_enabled"])
         if "search_enabled" in saved:
             self.settings.search_enabled = bool(saved["search_enabled"])
         if "policy" in saved and isinstance(saved["policy"], dict):

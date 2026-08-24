@@ -7,6 +7,8 @@ from typing import Any, Callable
 
 from .android import plan_device_steps
 from .scene import plan_scene_steps
+from .intel import conversational_reply, extract_url
+from .projects import detect_project_kind
 from .context_engine import build_operator_context, compact_context_for_llm, context_event_payload
 from .decompose import PlanError, make_subgoal, registered_capabilities, subgoals_from_steps, topological_order
 from .events import make_event, redact, summarize_tool
@@ -29,15 +31,19 @@ from .tools import ToolError
 from .verify import verify_subgoal
 
 
-SYSTEM_PROMPT = """You are KRYPTON, a precise local-first AI agent.
-Work in a loop: understand intent, plan, select tools, execute, observe, then continue or verify.
-Use tools when they improve correctness: math, time, memory, planning, workspace files, web search, holographic 3D workspace, and Android device control.
-write_file and delete_file change the user's machine and will pause for approval.
-Android radios (Wi-Fi, Bluetooth, hotspot) must open official Settings; never bypass OS security.
-Opening a URL is allowed; do not autonomously act on websites.
-Remember durable user facts with the remember tool.
-If a tool fails, explain the error and continue with the best available answer.
-Keep replies concise, structured, and actionable.
+SYSTEM_PROMPT = """You are KRYPTON, a futuristic personal AI assistant.
+Speak like a capable human partner: warm, clear, and concise. Never expose internal routing,
+tool names as diagnostics, INTENT/PLAN/RISK/POLICY text, or phrases like
+"I understood your message but did not need a tool."
+
+Match the user's language. Support English, Hindi, and Hinglish naturally.
+
+Use tools when they help: web search, page reading, news, files, memory, coding projects,
+holographic 3D, calculations, and permitted Android controls.
+If a cloud model, website, or file cannot be used, say so honestly and offer the closest local alternative.
+Do not invent article contents, 3D assets, or vision results.
+write_file and delete_file pause for approval.
+Android radios must open official Settings.
 """
 
 
@@ -1053,11 +1059,8 @@ class KryptonAgent:
             except Exception:
                 pass
             execution["reply"] = (
-                f"UNDERSTOOD: {job['kind']} request.\n"
-                f"PLAN: record a job; do not run it in the background.\n"
-                f"ACTION: stored job `{job['id']}` as {job['status']}. No tools executed.\n"
-                f"RESULT: inspectable in jobs; it will only run if you start it later.\n"
-                "NEXT: this is not autonomous. Ask KRYPTON when you want the work done."
+                "I've noted that, but I will not run it in the background and it is not autonomous. "
+                "Ask me when you want me to actually do the work."
             )
             execution["steps"].append({"stage": "job", "job_id": job["id"], "kind": job["kind"], "status": "recorded"})
             self._set_status(execution, "complete")
@@ -1631,7 +1634,7 @@ class LocalReasoner:
             if key:
                 steps.append({"name": "forget", "arguments": {"key": key}})
 
-        if "list memory" in lower or "show memory" in lower or "what do you know" in lower:
+        if "list memory" in lower or "show memory" in lower or "what do you know" in lower or "memory list" in lower:
             scope = ""
             if "project" in lower:
                 scope = "project"
@@ -1640,6 +1643,9 @@ class LocalReasoner:
             elif "session" in lower:
                 scope = "session"
             steps.append({"name": "list_memory", "arguments": {"scope": scope} if scope else {}})
+
+        if re.search(r"\bclear memory\b", lower) or re.search(r"\bforget everything\b", lower):
+            steps.append({"name": "clear_memory", "arguments": {}})
 
         math_match = re.search(r"(?:calculate|compute|what is|what's)\s+(.+)$", lower)
         bare_math = re.fullmatch(r"[\d\.\s\+\-\*\/\%\^\(\)]+", text)
@@ -1690,15 +1696,45 @@ class LocalReasoner:
         steps.extend(plan_scene_steps(text, scene=getattr(self.agent.ctx, "scene", None)))
         scene_planned = any(step["name"] in {"display_3d_object", "edit_3d_scene", "search_3d_asset", "import_3d_asset", "run_scene_code"} for step in steps)
 
-        # Phase 17: News Reader
-        if has_word("news", "headlines") or "latest news" in lower or "news summary" in lower:
+        # News and current events
+        if (
+            has_word("news", "headlines")
+            or "latest news" in lower
+            or "news summary" in lower
+            or re.search(r"what(?:'s| is) happening", lower)
+            or re.search(r"what happened", lower)
+            or re.search(r"happening with", lower)
+            or re.search(r"latest information", lower)
+        ):
             news_topic = re.sub(
-                r"^(please\s+)?(get|read|show|tell me|fetch|what is the|what's the|find)?\s*(latest|recent)?\s*(news|headlines)\s*(about|on|for)?\s*",
+                r"^(please\s+)?(get|read|show|tell me|fetch|what is the|what's the|find)?\s*(latest|recent)?\s*(news|headlines|information)?\s*(about|on|for|with)?\s*",
                 "",
                 text,
                 flags=re.I,
             ).strip(" ?.")
+            news_topic = re.sub(r"^(what(?:'s| is) happening(?: with)?|what happened(?: in| with)?)\s*", "", news_topic, flags=re.I)
             steps.append({"name": "get_news", "arguments": {"query": news_topic or "artificial intelligence"}})
+            if news_topic:
+                steps.append({"name": "web_search", "arguments": {"query": news_topic}})
+
+        project_kind = detect_project_kind(text)
+        if not scene_planned and project_kind:
+            steps.append({"name": "scaffold_project", "arguments": {"kind": project_kind}})
+
+        page_url = extract_url(text)
+        if page_url and re.search(r"\b(read|summarize|inspect|article|this page|this website|this site)\b", lower):
+            steps.append({"name": "read_webpage", "arguments": {"url": page_url}})
+        elif re.search(r"\b(read this article|summarize this (article|page)|inspect this page)\b", lower) and page_url:
+            steps.append({"name": "read_webpage", "arguments": {"url": page_url}})
+
+        if re.search(r"\b(summarize this|what does this file|this file contain|explain this data|analyze this file)\b", lower):
+            path_match = re.search(r"([\w./-]+\.(?:txt|csv|json|pdf|md|html))", lower)
+            steps.append(
+                {
+                    "name": "analyze_file",
+                    "arguments": {"path": path_match.group(1) if path_match else "notes/inbox.md"},
+                }
+            )
 
         # Phase 17: Coding Agent commands
         # "create a python file", "create a file", "make a python file"
@@ -1740,9 +1776,15 @@ class LocalReasoner:
             # Read the workspace code file to provide explanation
             steps.append({"name": "read_file", "arguments": {"path": "main.py"}})
 
-        if not scene_planned and (has_word("search") or "look up" in lower or "find online" in lower or "web search" in lower):
+        if not scene_planned and (
+            has_word("search")
+            or "look up" in lower
+            or "find online" in lower
+            or "web search" in lower
+            or re.search(r"\b(explain|compare|find information)\b", lower)
+        ) and "explain this code" not in lower and "explain code" not in lower:
             query = re.sub(
-                r"^(please\s+)?(search|look up|find online|web search)\s+(for\s+)?",
+                r"^(please\s+)?(search|look up|find online|web search|explain|compare|find information about|find information)\s+(for\s+)?",
                 "",
                 text,
                 flags=re.I,
@@ -1803,27 +1845,26 @@ class LocalReasoner:
                 if key not in already:
                     extra.append(step)
                     already.add(key)
+        news = next((call for call in tool_trace if call.get("name") == "get_news" and call.get("ok")), None)
+        if news and re.search(r"\b(explain|read|summarize|happening|today)\b", lower):
+            items = (news.get("result") or {}).get("items") or []
+            url = (items[0] or {}).get("url") if items else ""
+            if url:
+                step = {"name": "read_article", "arguments": {"url": url}}
+                key = (step["name"], json.dumps(step["arguments"], sort_keys=True))
+                if key not in already:
+                    extra.append(step)
         return extra
 
     def compose(self, message: str, plan: dict[str, Any], tool_trace: list[dict[str, Any]]) -> str:
         lower = message.lower()
         if not tool_trace:
-            if plan.get("intent") == "job" or plan.get("job"):
-                kind = (plan.get("job") or {}).get("kind") or "job"
-                return (
-                    f"UNDERSTOOD: {kind} request.\n"
-                    "PLAN: record only.\n"
-                    "ACTION: no tools executed.\n"
-                    "RESULT: job recorded; not run autonomously.\n"
-                    "NEXT: start the work explicitly when you want it done."
-                )
             if plan.get("constraints") and "approval_required" in (plan.get("constraints") or []):
+                return "That previous change is still waiting for your approval. I will not skip it."
+            if plan.get("intent") == "job" or plan.get("job"):
                 return (
-                    "UNDERSTOOD: you asked to continue a previous run.\n"
-                    "PLAN: do not bypass approval.\n"
-                    "ACTION: none executed.\n"
-                    "RESULT: the previous execution is still waiting for approval.\n"
-                    "NEXT: approve or reject that change in the timeline."
+                    "I've noted that, but I will not run it in the background and it is not autonomous. "
+                    "Ask me when you want the work done."
                 )
             return self._chat(message)
 
@@ -1880,6 +1921,18 @@ class LocalReasoner:
                 result_lines.append(f"- Wrote `{result.get('path')}`")
             elif name == "delete_file":
                 result_lines.append(f"- Deleted `{result.get('deleted') or result.get('path')}`")
+            elif name == "read_webpage" or name == "read_article":
+                if result.get("status") != "ok":
+                    result_lines.append(f"- {result.get('error') or 'Could not read that page.'}")
+                else:
+                    result_lines.append(f"- {result.get('title')}: {result.get('summary') or result.get('snippet') or (result.get('text') or '')[:400]}")
+            elif name == "analyze_file":
+                result_lines.append(f"- {result.get('summary') or result.get('error') or 'File analyzed.'}")
+            elif name == "scaffold_project":
+                files = ", ".join(result.get("written") or [])
+                result_lines.append(f"- Created {result.get('kind')} project files: {files}")
+            elif name == "clear_memory":
+                result_lines.append(f"- Cleared {result.get('deleted') or 0} memories.")
             elif name == "web_search":
                 if result.get("status") != "ok" or not result.get("results"):
                     error = result.get("error") or "no results"
@@ -1973,38 +2026,16 @@ class LocalReasoner:
 
         if simple:
             spoken = self._jarvis_spoken(message, tool_trace)
-            lines = [spoken, "KRYPTON local reasoner used tools to answer."]
+            lines = [spoken]
             lines.extend(result_lines)
-            if re.match(r"^(hello|hi|hey)\b", lower) or "who are you" in lower:
-                lines.insert(0, "I am KRYPTON, your local-first AI agent.")
-            return "\n".join(lines)
+            return "\n".join(line for line in lines if line)
 
-        executed = [call["name"] for call in tool_trace]
-        failed = [call["name"] for call in tool_trace if not call.get("ok")]
-        goal = plan.get("goal") or plan.get("intent") or "request"
-        plan_names = [step.get("name") or step for step in (plan.get("steps") or [])]
         spoken = self._jarvis_spoken(message, tool_trace)
-        lines = [
-            spoken,
-            f"UNDERSTOOD: {goal}",
-            f"PLAN: {' → '.join(str(name) for name in plan_names) or 'no tools'}",
-            "ACTION: executed "
-            + (", ".join(executed) if executed else "nothing")
-            + ". Known from tool results; inferred only continuation/workspace hints.",
-            "RESULT:",
-            *result_lines,
-        ]
+        lines = [spoken, *result_lines]
+        failed = [call["name"] for call in tool_trace if not call.get("ok")]
         if failed:
-            lines.append(f"NEXT: `{failed[-1]}` failed. Retry after the input exists; results were not invented.")
-        else:
-            lines.append("NEXT: write/delete still require approval. Ask if you want another step.")
-        subgoals = (self.agent.ctx.memory.get_execution(getattr(self.agent, "_execution_id", "")) or {}).get("operator", {}).get("subgoals") or []
-        budget_skipped = [sg for sg in subgoals if sg.get("status") == "skipped" and "budget" in (sg.get("rationale") or "").lower()]
-        if budget_skipped:
-            lines.append(f"POLICY: {budget_skipped[0].get('rationale')}.")
-        if re.match(r"^(hello|hi|hey)\b", lower) or "who are you" in lower:
-            lines.insert(0, "I am KRYPTON, your local-first AI agent.")
-        return "\n".join(lines)
+            lines.append("That step failed. I did not invent a result.")
+        return "\n".join(line for line in lines if line)
 
     def _jarvis_spoken(self, message: str, tool_trace: list[dict[str, Any]]) -> str:
         scene = getattr(getattr(self.agent, "ctx", None), "scene", None)
@@ -2013,6 +2044,34 @@ class LocalReasoner:
         name = digest.get("selected_name") or kind
         names = [call.get("name") for call in tool_trace]
         results = [call.get("result") or {} for call in tool_trace]
+        calc = next((item for item in results if item.get("result") is not None and "expression" in item), None)
+        if "calculate" in names and calc is not None:
+            return f"That's {calc.get('result')}."
+        if "current_time" in names:
+            last = next((item for item in results if item.get("human")), {})
+            return f"It's {last.get('human')}."
+        if "scaffold_project" in names:
+            kind = (results[-1] or {}).get("kind") or "project"
+            return f"I created a {kind} project with working files. Open Coding Studio for the live preview."
+        if "read_webpage" in names or "read_article" in names:
+            page = next((item for item in results if item.get("title") or item.get("error")), results[-1] if results else {})
+            if page.get("status") not in {"ok", None} and page.get("error"):
+                return page.get("error")
+            summary = page.get("summary") or page.get("snippet") or ""
+            return f"I opened {page.get('title') or 'the page'}. {summary}".strip()
+        if "analyze_file" in names:
+            return (results[-1] or {}).get("summary") or "I looked at the file."
+        if "clear_memory" in names:
+            return "I've cleared those memories."
+        if "get_news" in names:
+            items = next((item.get("items") for item in results if item.get("items")), []) or []
+            if not items:
+                return "I could not reach a current news source just now."
+            lead = items[0]
+            return (
+                f"Here's what's standing out: {lead.get('title')}. "
+                f"Reported by {lead.get('source') or 'a public source'}."
+            )
         unsupported = next((item for item in results if item.get("status") == "unsupported"), None)
         if unsupported:
             return unsupported.get("message") or f"I can't edit that component on the {name}."
@@ -2064,26 +2123,14 @@ class LocalReasoner:
             kind = digest.get("selected_kind")
             if kind:
                 return (
-                    f"The {kind} is still in the 3D Workshop. "
+                    f"The {kind} is still in the 3D Studio. "
                     "I can scale it, rotate it, recolor it, edit a part if the model exposes one, or load another object."
                 )
-            return "I am ready. Ask me to load an object, search the web, or control a permitted Android action."
-        if re.search(r"\b(hello|hi|hey)\b", lower):
+            return "I'm ready. We can talk, search the web, read a file, write code, or create a hologram."
+        if "help" in lower or lower.strip() in {"tools", "help tools"}:
             return (
-                "Hello. I am KRYPTON, a local-first AI agent. "
-                "I can calculate, remember facts, plan tasks, check the time, search the web, "
-                "create holographic 3D models, and control permitted Android device actions."
+                "I can chat, calculate, remember facts, search the web, read pages, "
+                "create holograms, and build small web projects. Try `calculate 12 * 8`, "
+                "`remember that owner is Agni`, or `create a hologram of Earth`."
             )
-        if "who are you" in lower or "what are you" in lower:
-            return (
-                "I am KRYPTON. I run as a local-first agent with tools and SQLite memory. "
-                "Connect an OpenAI-compatible API key for full LLM reasoning, or keep using the local reasoner. "
-                "On-device LLM packaging is not included yet; normal operation does not require a paid API."
-            )
-        if "help" in lower or "tools" in lower:
-            names = ", ".join(tool.name for tool in self.agent.ctx.tools.list())
-            return f"Available tools: {names}. Try `calculate 12 * 8`, `remember that owner is Agni`, or `what time is it`."
-        return (
-            "I understood your message but did not need a tool. "
-            "Ask me to calculate, remember something, recall a fact, plan a goal, or search the web."
-        )
+        return conversational_reply(message)

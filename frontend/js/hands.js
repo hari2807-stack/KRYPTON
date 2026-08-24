@@ -1,0 +1,216 @@
+(() => {
+  const HANDS_VERSION = "0.4.1675469240";
+  const HANDS_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/hands@${HANDS_VERSION}/`;
+  const PINCH_ON = 0.055;
+  const PINCH_OFF = 0.08;
+
+  let running = false;
+  let videoEl = null;
+  let stream = null;
+  let hands = null;
+  let raf = 0;
+  let onGesture = null;
+  let onError = null;
+  let pinchActive = false;
+  let lastPinch = null;
+  let lastTwoHand = null;
+
+  function dist(a, b) {
+    if (!a || !b) return 999;
+    const dx = a.x - b.x;
+    const dy = a.y - b.y;
+    const dz = (a.z || 0) - (b.z || 0);
+    return Math.hypot(dx, dy, dz);
+  }
+
+  function fingerExtended(lm, tip, pip) {
+    return dist(lm[tip], lm[0]) > dist(lm[pip], lm[0]) * 1.12;
+  }
+
+  function isOpen(lm) {
+    return (
+      fingerExtended(lm, 8, 6) &&
+      fingerExtended(lm, 12, 10) &&
+      fingerExtended(lm, 16, 14) &&
+      fingerExtended(lm, 20, 18)
+    );
+  }
+
+  function loadScript(src) {
+    return new Promise((resolve, reject) => {
+      const existing = [...document.getElementsByTagName("script")].find((el) => el.src === src);
+      if (existing) {
+        resolve();
+        return;
+      }
+      const el = document.createElement("script");
+      el.src = src;
+      el.async = true;
+      el.onload = () => resolve();
+      el.onerror = () => reject(new Error("Hand-tracking library could not be downloaded. Connect to the internet and try again."));
+      document.head.appendChild(el);
+    });
+  }
+
+  async function ensureLibrary() {
+    if (window.Hands) return;
+    const timeout = new Promise((_, reject) => {
+      setTimeout(() => reject(new Error("Timed out loading MediaPipe Hands.")), 15000);
+    });
+    await Promise.race([loadScript(`${HANDS_BASE}hands.js`), timeout]);
+    if (!window.Hands) {
+      throw new Error("MediaPipe Hands did not initialize. The model is unavailable on this device.");
+    }
+  }
+
+  function emit(gesture) {
+    if (typeof onGesture === "function") onGesture(gesture);
+  }
+
+  function fail(message) {
+    if (typeof onError === "function") onError(message);
+  }
+
+  function onResults(results) {
+    const list = (results && results.multiHandLandmarks) || [];
+    if (!list.length) {
+      pinchActive = false;
+      lastPinch = null;
+      lastTwoHand = null;
+      emit({ type: "none" });
+      return;
+    }
+    if (list.length >= 2) {
+      const a = list[0][0];
+      const b = list[1][0];
+      const gap = dist(a, b);
+      if (lastTwoHand != null) {
+        emit({ type: "scale", delta: (lastTwoHand - gap) * 2.4 });
+      }
+      lastTwoHand = gap;
+      pinchActive = false;
+      lastPinch = null;
+      return;
+    }
+    lastTwoHand = null;
+    const lm = list[0];
+    const pinchDist = dist(lm[4], lm[8]);
+    if (pinchDist < PINCH_ON) {
+      const x = (lm[8].x + lm[4].x) / 2;
+      const y = (lm[8].y + lm[4].y) / 2;
+      if (!pinchActive) {
+        pinchActive = true;
+        lastPinch = { x, y };
+        emit({ type: "pinch", x, y });
+      } else if (lastPinch) {
+        emit({
+          type: "pinch-drag",
+          dx: (x - lastPinch.x) * 4.5,
+          dy: (y - lastPinch.y) * 4.5,
+          x,
+          y,
+        });
+        lastPinch = { x, y };
+      }
+      return;
+    }
+    if (pinchActive && pinchDist > PINCH_OFF) {
+      pinchActive = false;
+      lastPinch = null;
+      emit({ type: "release" });
+    }
+    if (isOpen(lm)) emit({ type: "open" });
+  }
+
+  async function loop() {
+    if (!running || !hands || !videoEl) return;
+    try {
+      if (videoEl.readyState >= 2) {
+        await hands.send({ image: videoEl });
+      }
+    } catch (error) {
+      fail(error.message || "Hand tracking frame failed.");
+      stop();
+      return;
+    }
+    raf = window.requestAnimationFrame(loop);
+  }
+
+  async function start(options) {
+    options = options || {};
+    onGesture = options.onGesture || null;
+    onError = options.onError || null;
+    videoEl = options.video || document.getElementById("hand-video");
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error("Camera capture is not available in this WebView.");
+    }
+    await ensureLibrary();
+    stopTracks();
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false,
+      });
+    } catch (error) {
+      const denied = /notallowed|permission|denied/i.test(String(error && error.name) + String(error && error.message));
+      throw new Error(denied
+        ? "Camera permission was denied. Hand control stays off."
+        : (error.message || "Camera is unavailable for hand tracking."));
+    }
+    if (!videoEl) throw new Error("Hand camera preview is missing.");
+    videoEl.srcObject = stream;
+    videoEl.playsInline = true;
+    videoEl.muted = true;
+    await videoEl.play().catch(() => {});
+    hands = new window.Hands({
+      locateFile(file) {
+        return `${HANDS_BASE}${file}`;
+      },
+    });
+    hands.setOptions({
+      maxNumHands: 2,
+      modelComplexity: 1,
+      minDetectionConfidence: 0.65,
+      minTrackingConfidence: 0.5,
+    });
+    hands.onResults(onResults);
+    running = true;
+    pinchActive = false;
+    lastPinch = null;
+    lastTwoHand = null;
+    loop();
+  }
+
+  function stopTracks() {
+    if (stream) {
+      stream.getTracks().forEach((track) => track.stop());
+      stream = null;
+    }
+    if (videoEl) videoEl.srcObject = null;
+  }
+
+  function stop() {
+    running = false;
+    if (raf) window.cancelAnimationFrame(raf);
+    raf = 0;
+    try {
+      if (hands && hands.close) hands.close();
+    } catch (_err) {}
+    hands = null;
+    stopTracks();
+    pinchActive = false;
+    lastPinch = null;
+    lastTwoHand = null;
+  }
+
+  window.KryptonHands = {
+    start,
+    stop,
+    available() {
+      return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+    },
+    running() {
+      return running;
+    },
+  };
+})();

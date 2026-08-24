@@ -64,8 +64,9 @@ def test_intent_and_multi_step_workspace_plan(tmp_path: Path) -> None:
     assert "list_workspace" in executed
     assert "read_file" in executed
     assert result["execution"]["operator"]["risk_level"] == "READ_ONLY"
-    assert "UNDERSTOOD" in result["reply"]
-    assert "RESULT" in result["reply"]
+    assert "UNDERSTOOD" not in result["reply"]
+    assert "INTENT" not in result["reply"]
+    assert "workspace" in result["reply"].lower() or "file" in result["reply"].lower()
     assert all(call["ok"] is True for call in result["tool_calls"] if call["name"] == "list_workspace")
 
 

@@ -82,3 +82,15 @@ def fetch_research(query: str, timeout: float = 12.0) -> dict[str, Any]:
         "status": "ok" if items else "empty",
         "errors": errors,
     }
+
+
+def fetch_article(url: str, timeout: float = 12.0) -> dict[str, Any]:
+    from .agent.intel import fetch_webpage, summarize_text
+
+    page = fetch_webpage(url, timeout=timeout)
+    if page.get("status") != "ok":
+        return page
+    text = page.get("text") or ""
+    page["summary"] = summarize_text(text, 720)
+    page["kind"] = "article"
+    return page

@@ -2,171 +2,251 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="KRYPTON personal AI operating system" />
-    <title>KRYPTON · JARVIS</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="description" content="KRYPTON personal AI assistant" />
+    <title>KRYPTON</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="alternate icon" href="/favicon.ico" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="/assets/styles.css?v=21.0.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=22.0.0" />
   </head>
   <body>
-    <div class="os">
+    <div id="startup" class="startup" role="dialog" aria-label="KRYPTON startup">
+      <div class="startup-mark">
+        <img src="/assets/logo.svg" alt="KRYPTON" />
+      </div>
+      <p id="startup-status">Initializing</p>
+    </div>
+
+    <div id="exit-modal" class="modal" hidden>
+      <div class="modal-card glass">
+        <h2>Do you want to exit KRYPTON?</h2>
+        <div class="modal-actions">
+          <button id="exit-cancel" type="button">Cancel</button>
+          <button id="exit-confirm" class="danger-btn" type="button">Exit</button>
+        </div>
+      </div>
+    </div>
+    <div id="camera-modal" class="modal" hidden>
+      <div class="modal-card glass camera-card">
+        <h2>Camera</h2>
+        <p class="muted">Permission is requested the first time. Capture a photo to attach it.</p>
+        <video id="camera-preview" playsinline muted></video>
+        <p id="camera-status" class="muted">Waiting for camera…</p>
+        <div class="modal-actions">
+          <button id="camera-cancel" type="button">Cancel</button>
+          <button id="camera-shot" type="button">Capture</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="os" id="os">
       <div id="backdrop" class="backdrop" hidden></div>
-      <nav id="rail" class="nav" aria-label="KRYPTON modules">
+      <nav id="rail" class="nav glass" aria-label="KRYPTON">
         <div class="brand">
-          <div class="mark" aria-hidden="true">Kr</div>
+          <img class="brand-logo" src="/assets/logo.svg" alt="" />
           <div>
             <h1>KRYPTON</h1>
-            <p id="mode-label">local-first jarvis</p>
+            <p id="mode-label">AI Assistant</p>
           </div>
-          <button id="close-rail" class="icon-btn close-rail" type="button" aria-label="Close sessions">✕</button>
+          <button id="close-rail" class="icon-btn close-rail" type="button" aria-label="Close menu">✕</button>
         </div>
-        <div class="nav-list" role="tablist">
-          <button class="nav-btn active" data-view="command" type="button">Command Center</button>
-          <button class="nav-btn" data-view="chat" type="button">Chat</button>
-          <button class="nav-btn" data-view="workspace" type="button">Workspace</button>
-          <button class="nav-btn" data-view="code" type="button">Code</button>
-          <button class="nav-btn" data-view="signal" type="button">3D Creator</button>
-          <button class="nav-btn" data-view="pulse" type="button">News / Pulse</button>
-          <button class="nav-btn" data-view="memory" type="button">Memory</button>
-          <button class="nav-btn" data-view="plans" type="button">Plans</button>
-          <button class="nav-btn" data-view="systems" type="button">Systems</button>
-          <button class="nav-btn" data-view="settings" type="button">Settings</button>
+        <button id="new-session" class="new-chat" type="button"><span>+</span> New Chat</button>
+        <div class="nav-group">
+          <h2>Agents</h2>
+          <div class="nav-list" role="tablist">
+            <button class="nav-btn active" data-view="chat" type="button">💬 Chat</button>
+            <button class="nav-btn" data-view="signal" type="button">🧊 3D Studio</button>
+            <button class="nav-btn" data-view="code" type="button">⌨️ Coding Studio</button>
+            <button class="nav-btn" data-view="pulse" type="button">🌐 Web</button>
+            <button class="nav-btn" data-view="workspace" type="button">📁 Files</button>
+            <button class="nav-btn" data-view="memory" type="button">🧠 Memory</button>
+          </div>
         </div>
         <section class="nav-sessions">
           <div class="row">
-            <h2>Sessions</h2>
-            <button id="new-session" class="tiny" type="button">New</button>
+            <h2>History</h2>
           </div>
           <div id="sessions" class="sessions" role="list"></div>
         </section>
+        <div class="nav-group">
+          <h2>Tools</h2>
+          <button class="nav-btn" data-view="code" type="button">Code Editor</button>
+          <button class="nav-btn" data-view="systems" type="button">System</button>
+          <button class="nav-btn" data-view="settings" type="button">⚙ Settings</button>
+        </div>
       </nav>
 
       <div class="shell">
-        <header class="topbar">
-          <div class="title-block">
-            <button id="menu-toggle" class="icon-btn" type="button" aria-label="Open sessions" aria-expanded="false" aria-controls="rail">☰</button>
-            <div id="jarvis-avatar-container" class="avatar-wrap" title="JARVIS Assistant Avatar">
-              <div id="jarvis-avatar" class="avatar avatar-idle">
-                <div class="avatar-ring avatar-ring-1"></div>
-                <div class="avatar-ring avatar-ring-2"></div>
-                <div class="avatar-core"></div>
-              </div>
-              <span id="jarvis-avatar-state" class="avatar-state-text">idle</span>
-            </div>
-            <div>
-              <strong id="session-title">Command Center</strong>
-              <span id="health-dot" class="dot">connecting</span>
-              <span id="operator-presence" class="operator-presence">IDLE</span>
-            </div>
+        <header class="statebar">
+          <button id="menu-toggle" class="icon-btn" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="rail">☰</button>
+          <div class="ai-states" aria-live="polite">
+            <span id="state-listening">Listening</span>
+            <span id="state-thinking" class="active">Ready</span>
+            <span id="state-speaking">Speaking</span>
           </div>
-          <form id="omni" class="omni">
-            <input id="omni-input" type="text" placeholder="Command KRYPTON or speak…" autocomplete="off" />
-            <button id="voice-input-btn" class="icon-action-btn" type="button" title="Start voice mode (does not record until you tap)" aria-label="Voice Input">🎤</button>
-            <button id="voice-output-btn" class="icon-action-btn" type="button" title="Voice Output (TTS) Settings / Toggle" aria-label="Voice Output">🔊</button>
-            <button type="submit">Dispatch</button>
-          </form>
-          <button id="inspector-toggle" class="tiny ghost" type="button">Activity</button>
-          <div id="clock" class="clock"></div>
+          <div class="top-meta">
+            <span id="health-dot" class="dot">connecting</span>
+            <button id="inspector-toggle" class="tiny ghost" type="button" hidden>Diagnostics</button>
+          </div>
         </header>
 
         <div class="stage-grid">
           <main class="stage">
-            <section id="view-command" class="view active" data-view="command"></section>
-            <section id="view-chat" class="view" data-view="chat">
+            <section id="view-chat" class="view active" data-view="chat">
+              <div class="hero">
+                <div class="hero-copy">
+                  <p class="kicker">KRYPTON</p>
+                  <h2>Your AI Partner</h2>
+                  <p>Always here. Always learning.</p>
+                </div>
+                <div id="jarvis-avatar-container" class="avatar-stage">
+                  <img id="krypton-face" class="avatar-face" src="/assets/avatar.jpg" alt="KRYPTON holographic avatar" />
+                  <div id="jarvis-avatar" class="avatar avatar-idle" aria-hidden="true">
+                    <div class="avatar-ring avatar-ring-1"></div>
+                    <div class="avatar-ring avatar-ring-2"></div>
+                  </div>
+                  <span id="jarvis-avatar-state" class="avatar-state-text">ready</span>
+                </div>
+                <aside class="version-card glass">
+                  <div>VERSION 22.0.0</div>
+                  <div>MODEL: <span id="model-name">KRYPTON CORE</span></div>
+                  <div>STATUS: <b id="ai-status">LOCAL</b></div>
+                </aside>
+              </div>
               <div class="console-meta">
-                <div id="tool-names" class="chips" aria-label="Available tools"></div>
-                <div id="chat-context" class="chat-context">No attachment</div>
+                <div id="chat-context" class="chat-context">New conversation</div>
+                <div id="tool-names" class="chips" hidden></div>
               </div>
               <section id="log" class="log" aria-live="polite"></section>
-              <form id="composer" class="composer" aria-busy="false">
+              <form id="composer" class="composer glass" aria-busy="false">
+                <button id="attach-btn" type="button" title="Attach a file">📎 Attach</button>
+                <button id="camera-btn" type="button" title="Use camera">📷 Camera</button>
+                <input id="file-input" type="file" hidden accept=".pdf,.txt,.csv,.json,.md,.html,.png,.jpg,.jpeg,.webp,.gif,application/pdf,text/plain,text/csv,application/json,image/*" />
                 <label class="sr-only" for="prompt">Message</label>
-                <textarea id="prompt" rows="2" placeholder="Message the KRYPTON console…"></textarea>
-                <button id="chat-voice-btn" class="icon-action-btn tiny" type="button" title="Voice Input" aria-label="Voice Input">🎤</button>
+                <textarea id="prompt" rows="1" placeholder="Type your message..."></textarea>
                 <button id="send" type="submit">Send</button>
+                <button id="chat-voice-btn" class="mic-btn" type="button" title="Voice input">🎤 Mic</button>
               </form>
             </section>
-            <section id="view-workspace" class="view" data-view="workspace"></section>
-            <section id="view-code" class="view" data-view="code"></section>
+
             <section id="view-signal" class="view" data-view="signal">
-              <div class="signal-frame holographic">
-                <canvas id="signal-canvas" aria-label="KRYPTON holographic 3D workspace"></canvas>
-                <aside id="scene-inspector" class="scene-inspector" aria-label="Scene information">
-                  <h3>Holographic workspace</h3>
-                  <div id="scene-inspector-body">Ask KRYPTON to create a hologram, then edit it by voice or text.</div>
+              <div class="studio-toolbar">
+                <button data-scene="reset" type="button">Reset</button>
+                <button data-scene="clear" type="button">Clear</button>
+                <button data-scene="camera" type="button">Camera</button>
+                <button id="hand-toggle" type="button">Hand Control</button>
+                <button data-scene="add" type="button">Add</button>
+                <button data-scene="edit" type="button">Edit</button>
+                <button data-scene="materials" type="button">Materials</button>
+                <button data-scene="lighting" type="button">Lighting</button>
+                <button data-scene="environment" type="button">Environment</button>
+                <button data-scene="animation" type="button">Animation</button>
+                <button id="effects-toggle" type="button">Effects Off</button>
+              </div>
+              <div class="signal-frame">
+                <canvas id="signal-canvas" aria-label="KRYPTON 3D studio"></canvas>
+                <video id="hand-video" class="hand-video" playsinline muted hidden></video>
+                <aside id="scene-inspector" class="scene-inspector glass">
+                  <h3>3D Studio</h3>
+                  <div id="scene-inspector-body">Ask KRYPTON to create a hologram, then rotate, scale, or edit it.</div>
+                  <p id="hand-status" class="muted">Hand control is off.</p>
                 </aside>
-                <div id="signal-hud" class="signal-hud">Drag to orbit. Shift-drag to pan. Wheel to zoom. Click an object to select it. Voice and text control the same scene.</div>
+                <div id="signal-hud" class="signal-hud">Drag to orbit. Pinch to zoom. Two fingers pan.</div>
               </div>
             </section>
+
+            <section id="view-code" class="view" data-view="code"></section>
             <section id="view-pulse" class="view" data-view="pulse"></section>
+            <section id="view-workspace" class="view" data-view="workspace"></section>
             <section id="view-memory" class="view" data-view="memory">
               <div class="panel-head">
-                <h2>Memory &amp; Context</h2>
+                <h2>Memory</h2>
                 <button id="refresh-memory" class="tiny" type="button">Refresh</button>
               </div>
+              <div class="memory-actions">
+                <button id="mem-list" type="button">Memory list</button>
+                <button id="mem-clear" type="button">Clear memory</button>
+              </div>
               <form id="memory-search" class="split-form">
-                <input id="memory-query" placeholder="Search memories by keyword, category, or scope" />
+                <input id="memory-query" placeholder="Recall by keyword" />
                 <select id="memory-scope-filter">
-                  <option value="">All Scopes</option>
+                  <option value="">All</option>
                   <option value="user">User</option>
                   <option value="project">Project</option>
                   <option value="session">Session</option>
                 </select>
-                <button type="submit">Search</button>
+                <button type="submit">Recall</button>
               </form>
               <form id="memory-form" class="split-form triple">
-                <input id="memory-key" placeholder="key (e.g. preferred_editor)" required />
-                <input id="memory-value" placeholder="content / value" required />
+                <input id="memory-key" placeholder="Remember key" required />
+                <input id="memory-value" placeholder="What should I remember?" required />
                 <input id="memory-category" placeholder="category" value="general" />
                 <select id="memory-scope">
-                  <option value="user" selected>User Scope</option>
-                  <option value="project">Project Scope</option>
-                  <option value="session">Session Scope</option>
+                  <option value="user" selected>User</option>
+                  <option value="project">Project</option>
+                  <option value="session">Session</option>
                 </select>
-                <button type="submit">Store</button>
+                <button type="submit">Remember</button>
               </form>
               <div id="facts" class="facts"></div>
             </section>
-            <section id="view-plans" class="view" data-view="plans"></section>
             <section id="view-systems" class="view" data-view="systems"></section>
             <section id="view-settings" class="view" data-view="settings"></section>
+            <section id="view-command" class="view" data-view="command" hidden></section>
+            <section id="view-plans" class="view" data-view="plans" hidden></section>
           </main>
-          <aside class="inspector" id="inspector" aria-label="Agent activity">
-            <h2>Operator</h2>
-            <div id="operator-panel" class="operator-panel muted">IDLE</div>
-            <h2>Verification</h2>
-            <div id="verification-panel" class="verification-panel muted">No verification yet.</div>
-            <h2>Context digest</h2>
-            <div id="context-digest" class="context-digest muted">No context digest.</div>
-            <h2>Approvals</h2>
+
+          <aside id="system-widget" class="system-widget glass">
+            <h2>System</h2>
+            <div class="sys-row"><span>Battery</span><b id="sys-battery">—</b></div>
+            <div class="sys-row"><span>Wi-Fi</span><b id="sys-wifi">—</b></div>
+            <div class="sys-row"><span>Device</span><b id="sys-device">Online</b></div>
+            <div class="sys-row"><span>AI</span><b id="sys-ai">Local</b></div>
+            <div class="sys-row"><span>Voice</span><b id="sys-voice">Ready</b></div>
+            <button id="sys-expand" class="tiny ghost" type="button">More details</button>
+            <div id="sys-details" class="sys-details" hidden>
+              <div class="sys-row"><span>CPU</span><b id="sys-cpu">—</b></div>
+              <div class="sys-row"><span>Memory</span><b id="sys-mem">—</b></div>
+              <div class="sys-row"><span>Hotspot</span><b id="sys-hotspot">Off</b></div>
+            </div>
+            <div class="k-mark" aria-hidden="true">
+              <img src="/assets/favicon.svg" alt="" />
+            </div>
+          </aside>
+
+          <aside class="inspector" id="inspector" hidden aria-label="Developer diagnostics">
+            <h2>Diagnostics</h2>
+            <div id="operator-panel" class="operator-panel muted">Hidden unless Developer Mode is on.</div>
+            <div id="verification-panel" class="verification-panel muted"></div>
+            <div id="context-digest" class="context-digest muted"></div>
             <div id="approval-queue" class="approval-queue muted">No pending approvals.</div>
-            <h2>Memory layers</h2>
-            <div id="memory-layers" class="memory-layers muted">SESSION · PERSISTENT · RUNS · WORKSPACE</div>
-            <h2>Jobs</h2>
-            <div id="job-list" class="job-list muted">No recorded jobs.</div>
-            <h2>Run history</h2>
+            <div id="memory-layers" class="memory-layers muted"></div>
+            <div id="job-list" class="job-list muted"></div>
             <div id="run-history" class="run-history"></div>
-            <h2>Selected event</h2>
-            <div id="event-detail" class="event-detail muted">Select a timeline step.</div>
-            <h2>Activity</h2>
+            <div id="event-detail" class="event-detail muted"></div>
             <div id="activity" class="activity"></div>
-            <h2>Tools</h2>
             <div id="tool-status" class="tool-status"></div>
           </aside>
         </div>
       </div>
     </div>
-    <nav class="dock" aria-label="Mobile modules">
-      <button data-view="command" type="button">Home</button>
+
+    <nav class="dock" aria-label="Primary">
       <button data-view="chat" type="button">Chat</button>
-      <button data-view="workspace" type="button">Work</button>
+      <button data-view="signal" type="button">3D</button>
       <button data-view="code" type="button">Code</button>
-      <button id="dock-more" type="button">More</button>
+      <button data-view="pulse" type="button">Web</button>
+      <button id="dock-more" type="button">Menu</button>
     </nav>
-    <script src="/assets/js/signal.js?v=21.0.0"></script>
-    <script src="/assets/app.js?v=21.0.0"></script>
+
+    <span id="operator-presence" hidden>IDLE</span>
+    <span id="session-title" hidden>Chat</span>
+    <span id="clock" hidden></span>
+    <form id="omni" hidden><input id="omni-input" /></form>
+    <button id="voice-input-btn" type="button" hidden>Voice</button>
+    <button id="voice-output-btn" type="button" hidden>TTS</button>
+
+    <script src="/assets/js/signal.js?v=22.0.0"></script>
+    <script src="/assets/js/hands.js?v=22.0.0"></script>
+    <script src="/assets/app.js?v=22.0.0"></script>
   </body>
 </html>

@@ -489,9 +489,48 @@
       if (partOn("shaft") || partOn("engine")) {
         lines.push(0, 0, -s * 0.7, 0, 0, s * 0.7);
       }
+    } else if (t.includes("heart") || t.includes("organ")) {
+      pushSphere(triangles, s * 0.32, -s * 0.16, s * 0.12, 0, 8, 10);
+      pushSphere(triangles, s * 0.32, s * 0.16, s * 0.12, 0, 8, 10);
+      pushTri(triangles, -s * 0.42, 0, 0, s * 0.42, 0, 0, 0, -s * 0.7, 0);
+      pushBox(triangles, -s * 0.08, -s * 0.05, -s * 0.08, s * 0.08, s * 0.55, s * 0.08);
+    } else if (t.includes("molecule") || t.includes("atom") || t.includes("chemistry")) {
+      pushSphere(triangles, s * 0.18);
+      [[-0.55, 0.2, 0], [0.5, 0.28, 0.12], [0.1, -0.5, 0.2], [-0.2, 0.45, -0.35]].forEach((p) => {
+        pushSphere(triangles, s * 0.1, p[0] * s, p[1] * s, p[2] * s, 5, 7);
+        lines.push(0, 0, 0, p[0] * s, p[1] * s, p[2] * s);
+      });
+    } else if (t.includes("satellite") || t.includes("sat")) {
+      pushBox(triangles, -s * 0.22, -s * 0.18, -s * 0.18, s * 0.22, s * 0.18, s * 0.18);
+      pushBoxEdges(lines, -s * 0.22, -s * 0.18, -s * 0.18, s * 0.22, s * 0.18, s * 0.18);
+      pushBox(triangles, -s * 0.95, -s * 0.04, -s * 0.18, -s * 0.28, s * 0.04, s * 0.18);
+      pushBox(triangles, s * 0.28, -s * 0.04, -s * 0.18, s * 0.95, s * 0.04, s * 0.18);
+      lines.push(0, s * 0.18, 0, 0, s * 0.55, 0);
+      pushSphere(triangles, s * 0.06, 0, s * 0.6, 0, 4, 6);
+    } else if (t.includes("human") || t.includes("person") || t.includes("body")) {
+      pushSphere(triangles, s * 0.16, 0, s * 0.72, 0, 6, 8);
+      pushBox(triangles, -s * 0.18, -s * 0.05, -s * 0.1, s * 0.18, s * 0.55, s * 0.1);
+      pushBox(triangles, -s * 0.42, s * 0.18, -s * 0.06, -s * 0.18, s * 0.28, s * 0.06);
+      pushBox(triangles, s * 0.18, s * 0.18, -s * 0.06, s * 0.42, s * 0.28, s * 0.06);
+      pushBox(triangles, -s * 0.16, -s * 0.7, -s * 0.07, -s * 0.02, -s * 0.05, s * 0.07);
+      pushBox(triangles, s * 0.02, -s * 0.7, -s * 0.07, s * 0.16, -s * 0.05, s * 0.07);
     } else {
-      pushBox(triangles, -s, -s, -s, s, s, s);
-      pushBoxEdges(lines, -s, -s, -s, s, s, s);
+      const h = Math.abs((t || "model").split("").reduce((acc, ch) => acc + ch.charCodeAt(0), 0)) % 5;
+      if (h === 0) {
+        pushSphere(triangles, s * 0.55, 0, 0, 0, 7, 9);
+      } else if (h === 1) {
+        pushBox(triangles, -s * 0.45, -s * 0.7, -s * 0.45, s * 0.45, s * 0.7, s * 0.45);
+        pushBox(triangles, -s * 0.2, s * 0.7, -s * 0.2, s * 0.2, s * 1.05, s * 0.2);
+      } else if (h === 2) {
+        pushBox(triangles, -s * 0.7, -s * 0.15, -s * 0.25, s * 0.7, s * 0.15, s * 0.25);
+        pushSphere(triangles, s * 0.22, 0, s * 0.35, 0, 5, 7);
+      } else if (h === 3) {
+        pushBox(triangles, -s * 0.3, -s * 0.5, -s * 0.3, s * 0.3, s * 0.5, s * 0.3);
+        pushBox(triangles, -s * 0.7, -s * 0.08, -s * 0.08, s * 0.7, s * 0.08, s * 0.08);
+      } else {
+        pushBox(triangles, -s * 0.5, -s * 0.5, -s * 0.5, s * 0.5, s * 0.5, s * 0.5);
+        pushBoxEdges(lines, -s * 0.5, -s * 0.5, -s * 0.5, s * 0.5, s * 0.5, s * 0.5);
+      }
     }
 
     const lineCol = [];
@@ -540,6 +579,7 @@
     }
     updateHud();
   }
+  let effectsEnabled = false;
   let particles = [];
   let nodes = [];
   let selected = 0;
@@ -574,7 +614,7 @@
     return "HIGH";
   }
   const RENDER_QUALITY = detectQuality();
-  const particleCount = RENDER_QUALITY === "LOW" ? 18 : RENDER_QUALITY === "MEDIUM" ? 36 : (mobile ? 48 : 90);
+  const particleCount = 0;
 
   let program = null;
   let posLoc = 0;
@@ -726,7 +766,9 @@
 
   function seedParticles() {
     particles = [];
-    for (let i = 0; i < particleCount; i += 1) {
+    if (!effectsEnabled) return;
+    const count = RENDER_QUALITY === "LOW" ? 10 : 22;
+    for (let i = 0; i < count; i += 1) {
       const a = Math.random() * Math.PI * 2;
       const b = Math.acos(Math.random() * 2 - 1);
       const r = 0.55 + Math.random() * 1.2;
@@ -743,7 +785,7 @@
     const mode = useGl ? "webgl" : "canvas";
     if (sceneState && (sceneState.objects || []).length) {
       const sel = sceneState.selected || sceneState.objects[sceneState.objects.length - 1];
-      hud.textContent = `Hologram: ${(sel.name || "object").toUpperCase()} · ${sel.material || "hologram"} · ${mode} · ${RENDER_QUALITY} · drag orbit · shift-drag pan · wheel zoom · click to select`;
+      hud.textContent = `Hologram: ${(sel.name || "object").toUpperCase()} · ${sel.source || "procedural"} · drag to orbit`;
       return;
     }
     if (activeModel) {
@@ -825,48 +867,18 @@
   function sceneGeometry() {
     const linePos = [];
     const lineCol = [];
-    particles.forEach((p, i) => {
-      const t = pulse * p.s * 40 + i;
-      const x = p.x + Math.sin(t) * 0.03;
-      const y = p.y + Math.cos(t * 0.7) * 0.02;
-      const glow = 0.45 + activityLevel * 0.4;
-      linePos.push(x, y, p.z, x + 0.04, y + 0.03, p.z);
-      lineCol.push(0.35 + glow * 0.2, 0.7, 0.75, 0.35 + glow * 0.2, 0.7, 0.75);
-    });
-    const wire = [
-      [0.95, 0, 0], [-0.95, 0, 0], [0, 0.95, 0], [0, -0.95, 0], [0, 0, 0.95], [0, 0, -0.95],
-    ];
-    const edges = [[0, 2], [0, 3], [0, 4], [0, 5], [1, 2], [1, 3], [1, 4], [1, 5], [2, 4], [2, 5], [3, 4], [3, 5]];
-    edges.forEach(([a, b]) => {
-      linePos.push(...wire[a], ...wire[b]);
-      lineCol.push(0.4, 0.92, 0.68, 0.4, 0.92, 0.68);
-    });
-    nodes.forEach((node, index) => {
-      if (index === 0) return;
-      linePos.push(0, 0.08, 0, node.x, node.y, node.z);
-      lineCol.push(0.25, 0.65, 0.48, node.c[0], node.c[1], node.c[2]);
-    });
+    if (effectsEnabled) {
+      particles.forEach((p, i) => {
+        const t = pulse * p.s * 40 + i;
+        const x = p.x + Math.sin(t) * 0.03;
+        const y = p.y + Math.cos(t * 0.7) * 0.02;
+        const glow = 0.45 + activityLevel * 0.4;
+        linePos.push(x, y, p.z, x + 0.04, y + 0.03, p.z);
+        lineCol.push(0.35 + glow * 0.2, 0.7, 0.75, 0.35 + glow * 0.2, 0.7, 0.75);
+      });
+    }
     const triPos = [];
     const triCol = [];
-    nodes.forEach((node, index) => {
-      const beat = index === selected ? 1.25 + Math.sin(pulse * 2.4) * 0.2 : 1;
-      const s = 0.09 * beat;
-      const verts = [
-        [node.x, node.y + s, node.z],
-        [node.x + s, node.y, node.z],
-        [node.x, node.y - s, node.z],
-        [node.x, node.y + s, node.z],
-        [node.x - s, node.y, node.z],
-        [node.x, node.y - s, node.z],
-        [node.x, node.y, node.z + s],
-        [node.x + s, node.y, node.z],
-        [node.x, node.y, node.z - s],
-      ];
-      verts.forEach((v) => {
-        triPos.push(...v);
-        triCol.push(node.c[0], node.c[1], node.c[2]);
-      });
-    });
     if (sceneState && (sceneState.objects || []).length) {
       const lighting = sceneLighting();
       const dir = lighting.key_dir || [0.42, 0.85, 0.28];
@@ -875,6 +887,7 @@
       const ly = (dir[1] / llen) * 1.65;
       const lz = (dir[2] / llen) * 1.65;
       const grid = 1.05;
+      if (effectsEnabled) {
       for (let g = -1; g <= 1; g += 1) {
         const t = g * 0.52;
         linePos.push(-grid, -0.72, t, grid, -0.72, t);
@@ -885,7 +898,8 @@
       linePos.push(lx, ly, lz, 0, 0.2, 0);
       lineCol.push(1, 0.92, 0.62, 0.35, 0.28, 0.12);
       linePos.push(lx - 0.08, ly, lz, lx + 0.08, ly, lz, lx, ly - 0.08, lz, lx, ly + 0.08, lz);
-      lineCol.push(1, 0.95, 0.7, 1, 0.95, 0.7, 1, 0.95, 0.7, 1, 0.95, 0.7);
+        lineCol.push(1, 0.95, 0.7, 1, 0.95, 0.7, 1, 0.95, 0.7, 1, 0.95, 0.7);
+      }
       sceneState.objects.forEach((obj) => {
         if (obj.visible === false) return;
         const col = hexToRgb(obj.color || "#5fe0a5");
@@ -1115,7 +1129,39 @@
   }
   window.addEventListener("resize", resize);
 
-  window.KryptonSignal = { resize, reload: loadNodes, set3DObject, applyScene, onPickObject: null, quality: RENDER_QUALITY, QUALITY_LEVELS: ["HIGH", "MEDIUM", "LOW"] };
+  window.KryptonSignal = {
+    resize,
+    reload: loadNodes,
+    set3DObject,
+    applyScene,
+    onPickObject: null,
+    quality: RENDER_QUALITY,
+    QUALITY_LEVELS: ["HIGH", "MEDIUM", "LOW"],
+    setEffects(on) {
+      effectsEnabled = !!on;
+      seedParticles();
+      updateHud();
+    },
+    effectsEnabled() { return effectsEnabled; },
+    orbit(dx, dy) {
+      yaw += dx;
+      pitch = Math.max(-1.1, Math.min(1.1, pitch + dy));
+    },
+    pan(dx, dy) {
+      panX += dx;
+      panY += dy;
+    },
+    zoom(delta) {
+      distance = Math.min(7.5, Math.max(1.7, distance + delta));
+    },
+    resetView() {
+      yaw = 0.55;
+      pitch = 0.32;
+      distance = 3.15;
+      panX = 0;
+      panY = 0;
+    },
+  };
   seedParticles();
   resize();
   updateHud();
