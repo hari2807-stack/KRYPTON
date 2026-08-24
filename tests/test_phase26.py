@@ -20,11 +20,11 @@ def make_client(tmp_path: Path) -> TestClient:
 def test_phase26_version(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "26.0.0"
+    assert health["version"] == "27.0.0"
     assert health["version"] == __version__
     gradle = (ROOT / "android/app/build.gradle.kts").read_text(encoding="utf-8")
-    assert "versionCode = 26" in gradle
-    assert 'versionName = "26.0.0"' in gradle
+    assert "versionCode = 27" in gradle
+    assert 'versionName = "27.0.0"' in gradle
 
 
 def test_phase26_api_onboarding_ui_is_in_the_apk_html() -> None:
@@ -45,6 +45,9 @@ def test_phase26_api_onboarding_ui_is_in_the_apk_html() -> None:
     assert "maybeShowApiSetup" in app
     assert "testAndActivate" in app
     assert "API_PRESETS" in app
+    assert "gemini-3.5-flash" in app
+    assert 'provider: "gemini"' in app
+    assert "generativelanguage.googleapis.com/v1beta/openai" not in app
     assert "api-setup-card" in css
     assert "cloud-banner" in css
     assert 'llm_provider="auto"' in android
@@ -85,7 +88,8 @@ def test_phase26_invalid_api_is_disabled(tmp_path: Path, monkeypatch) -> None:
     ).json()
     assert failed["ok"] is False
     assert failed["state"] == "failed"
-    assert "API is not working" in failed["message"]
+    assert "401" in failed["message"] or "unauthorized" in failed["message"].lower()
+    assert "API is not working. Please provide another API." != failed["message"]
     settings = client.get("/api/settings").json()
     assert settings["llm_configured"] is False
     assert settings["cloud_ai_enabled"] is False

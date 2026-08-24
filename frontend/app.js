@@ -1381,7 +1381,7 @@ async function loadHealth() {
     const sysAi = document.getElementById("sys-ai");
     if (model) model.textContent = health.llm_configured ? "CLOUD CORE" : "KRYPTON CORE";
     if (aiStatus) {
-      aiStatus.textContent = health.llm_configured ? "CLOUD" : "LOCAL";
+      aiStatus.textContent = health.llm_configured ? "CONNECTED" : "LOCAL";
       aiStatus.style.color = health.llm_configured ? "#4fd2ff" : "#3ee0a0";
     }
     if (sysAi) sysAi.textContent = health.llm_configured ? "Cloud" : "Local";
@@ -2499,21 +2499,64 @@ async function renderSystems() {
   });
 }
 
+const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash";
+const DEFAULT_GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta";
+
 const API_PRESETS = {
   openai: { provider: "openai-compatible", base: "https://api.openai.com/v1", model: "gpt-4o-mini" },
   groq: { provider: "openai-compatible", base: "https://api.groq.com/openai/v1", model: "llama-3.1-8b-instant" },
   openrouter: { provider: "openai-compatible", base: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini" },
-  gemini: { provider: "openai-compatible", base: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.0-flash" },
+  gemini: { provider: "gemini", base: DEFAULT_GEMINI_BASE, model: DEFAULT_GEMINI_MODEL },
   custom: { provider: "openai-compatible", base: "https://api.openai.com/v1", model: "gpt-4o-mini" },
   local: { provider: "local-reasoner", base: "", model: "krypton-local-reasoner" },
 };
 
+function isObsoleteGeminiModel(model) {
+  const name = String(model || "").replace(/^models\//, "").toLowerCase();
+  if (!name) return true;
+  if (name.startsWith("gemini-1.")) return true;
+  if (name.startsWith("gemini-2.0-flash") && !name.includes("lite")) return true;
+  return ["gemini-pro", "gemini-pro-vision"].includes(name);
+}
+
+function canonicalGeminiModel(model) {
+  const name = String(model || "").replace(/^models\//, "").trim();
+  return isObsoleteGeminiModel(name) ? DEFAULT_GEMINI_MODEL : name || DEFAULT_GEMINI_MODEL;
+}
+
+function normalizeGeminiBase(url) {
+  let raw = String(url || "").trim() || DEFAULT_GEMINI_BASE;
+  raw = raw.split("?")[0].replace(/\/+$/, "");
+  raw = raw.replace(/\/v1be$/, "/v1beta").replace(/\/v1bet$/, "/v1beta");
+  const suffixes = ["/openai/v1/chat/completions", "/openai/chat/completions", "/chat/completions", "/openai/v1", "/openai", "/models"];
+  for (const suffix of suffixes) {
+    if (raw.endsWith(suffix)) {
+      raw = raw.slice(0, -suffix.length);
+      break;
+    }
+  }
+  raw = raw.replace(/\/+$/, "").replace(/(\/v1beta)+/g, "/v1beta");
+  if (raw.includes("/v1beta")) raw = raw.slice(0, raw.indexOf("/v1beta") + "/v1beta".length);
+  else if (!/\/v1$/.test(raw)) raw = `${raw.replace(/\/+$/, "")}/v1beta`;
+  return raw;
+}
+
+function looksLikeGeminiConfig(data) {
+  const url = String((data && data.llm_base_url) || "");
+  const model = String((data && data.llm_model) || "");
+  const provider = String((data && data.llm_provider) || "").toLowerCase();
+  return provider === "gemini" || provider === "google" || provider === "google-gemini"
+    || url.includes("generativelanguage.googleapis.com")
+    || /^gemini/i.test(model);
+}
+
 function detectPreset(data) {
   const url = String(data.llm_base_url || "");
+  if (looksLikeGeminiConfig(data) && data.llm_api_key_set) return "gemini";
   if ((data.llm_provider || "") === "local-reasoner" || data.local_only) return "local";
   if (url.includes("groq.com")) return "groq";
   if (url.includes("openrouter.ai")) return "openrouter";
-  if (url.includes("generativelanguage.googleapis.com")) return "gemini";
+  if (looksLikeGeminiConfig(data)) return "gemini";
   if (url.includes("openai.com") || !url) return "openai";
   return "custom";
 }
@@ -2522,7 +2565,13 @@ function applyPresetToForm(form, presetId) {
   const spec = API_PRESETS[presetId] || API_PRESETS.custom;
   if (form.preset) form.preset.value = presetId;
   if (form.llm_base_url && spec.base) form.llm_base_url.value = spec.base;
-  if (form.llm_model && spec.model && (!form.llm_model.value || presetId !== "custom")) form.llm_model.value = spec.model;
+  if (form.llm_model && spec.model && (!form.llm_model.value || presetId !== "custom" || isObsoleteGeminiModel(form.llm_model.value))) {
+    form.llm_model.value = spec.model;
+  }
+  if (presetId === "gemini") {
+    if (form.llm_base_url) form.llm_base_url.value = DEFAULT_GEMINI_BASE;
+    if (form.llm_model) form.llm_model.value = canonicalGeminiModel(form.llm_model.value);
+  }
   const local = presetId === "local";
   ["llm_api_key", "llm_model", "llm_base_url"].forEach((name) => {
     if (form[name]) form[name].disabled = local && name !== "llm_model";
@@ -2533,11 +2582,17 @@ function collectApiPayload(form) {
   const presetId = (form.preset && form.preset.value) || "custom";
   const spec = API_PRESETS[presetId] || API_PRESETS.custom;
   const key = (form.llm_api_key && form.llm_api_key.value.trim()) || "";
+  let base = ((form.llm_base_url && form.llm_base_url.value.trim()) || spec.base || "");
+  let model = ((form.llm_model && form.llm_model.value.trim()) || spec.model || "");
+  if (presetId === "gemini") {
+    base = normalizeGeminiBase(base);
+    model = canonicalGeminiModel(model);
+  }
   return {
     preset: presetId,
     llm_provider: spec.provider,
-    llm_base_url: ((form.llm_base_url && form.llm_base_url.value.trim()) || spec.base || ""),
-    llm_model: ((form.llm_model && form.llm_model.value.trim()) || spec.model || ""),
+    llm_base_url: base,
+    llm_model: model,
     llm_api_key: key,
     cloud_ai_enabled: spec.provider !== "local-reasoner",
     local_only: spec.provider === "local-reasoner",
@@ -2594,6 +2649,8 @@ async function testAndActivate(form, statusEl) {
     const result = await api("/api/settings/test", { method: "POST", body: JSON.stringify(payload) });
     if (result.ok && result.mode === "cloud") {
       localStorage.removeItem("krypton.skipCloud");
+      if (result.model && form.llm_model) form.llm_model.value = result.model;
+      if (result.provider === "gemini" && form.llm_base_url) form.llm_base_url.value = DEFAULT_GEMINI_BASE;
       setApiStatus(statusEl, "ok", result.message || "Cloud AI connected.");
       showApiSetup(false);
       setCloudBanner(true);
@@ -2606,12 +2663,12 @@ async function testAndActivate(form, statusEl) {
       await loadHealth();
       return result;
     }
-    setApiStatus(statusEl, "bad", result.message || "API is not working. Please provide another API.");
+    setApiStatus(statusEl, "bad", result.message || result.detail || "Cloud AI request failed. See the HTTP error above.");
     showApiSetup(true);
     setCloudBanner(false);
     return result;
   } catch (error) {
-    setApiStatus(statusEl, "bad", error.message || "API is not working. Please provide another API.");
+    setApiStatus(statusEl, "bad", error.message || "Cloud AI request failed.");
     return { ok: false };
   }
 }
@@ -2681,8 +2738,13 @@ async function renderSettings() {
   }
   const preset = detectPreset(data);
   applyPresetToForm(form, preset);
-  if (form.llm_base_url) form.llm_base_url.value = data.llm_base_url || form.llm_base_url.value;
-  if (form.llm_model) form.llm_model.value = data.llm_model || "";
+  if (preset === "gemini") {
+    if (form.llm_base_url) form.llm_base_url.value = DEFAULT_GEMINI_BASE;
+    if (form.llm_model) form.llm_model.value = canonicalGeminiModel(data.llm_model);
+  } else {
+    if (form.llm_base_url) form.llm_base_url.value = data.llm_base_url || form.llm_base_url.value;
+    if (form.llm_model) form.llm_model.value = data.llm_model || "";
+  }
   if (form.llm_api_key) {
     form.llm_api_key.value = "";
     form.llm_api_key.placeholder = data.llm_api_key_set ? `stored ${data.llm_api_key_preview} — paste to replace` : "Paste API key";
@@ -2855,12 +2917,32 @@ async function boot() {
   setTimeout(() => maybeShowApiSetup(!!settings.llm_configured), 1600);
 }
 
+async function hydrateApiSetupForm(form) {
+  if (!form) return;
+  const data = await api("/api/settings").catch(() => null);
+  if (!data) return;
+  if (data.llm_api_key_set && looksLikeGeminiConfig(data)) {
+    applyPresetToForm(form, "gemini");
+    if (form.llm_model) form.llm_model.value = canonicalGeminiModel(data.llm_model);
+    if (form.llm_base_url) form.llm_base_url.value = DEFAULT_GEMINI_BASE;
+  } else if (data.llm_configured || data.llm_api_key_set) {
+    applyPresetToForm(form, detectPreset(data));
+    if (form.llm_base_url && data.llm_base_url) form.llm_base_url.value = data.llm_base_url;
+    if (form.llm_model && data.llm_model) form.llm_model.value = data.llm_model;
+  }
+  if (form.llm_api_key && data.llm_api_key_set) {
+    form.llm_api_key.value = "";
+    form.llm_api_key.placeholder = `stored ${data.llm_api_key_preview || "key"} — paste to replace`;
+  }
+}
+
 function bindCloudSetupChrome() {
   const setupForm = document.getElementById("api-setup-form");
   const setupStatus = document.getElementById("api-setup-status");
   if (setupForm) {
     applyPresetToForm(setupForm, setupForm.preset ? setupForm.preset.value : "openai");
     bindApiForm(setupForm, setupStatus);
+    hydrateApiSetupForm(setupForm);
   }
   const skip = document.getElementById("api-setup-skip");
   if (skip) skip.onclick = () => skipLocalMode(setupStatus);

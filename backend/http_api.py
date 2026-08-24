@@ -494,7 +494,12 @@ class KryptonApi:
             "voice_language": saved.get("voice_language", "auto"),
             "hand_tracking": bool(saved.get("hand_tracking", False)),
             "web_access": bool(saved.get("web_access", settings.search_enabled)),
-            "provider": "openai-compatible" if settings.llm_configured else "krypton-local-reasoner",
+            "provider": (
+                "gemini"
+                if "generativelanguage.googleapis.com" in str(settings.llm_base_url)
+                or str(settings.llm_provider).lower() in {"gemini", "google", "google-gemini"}
+                else ("openai-compatible" if settings.llm_configured else "krypton-local-reasoner")
+            ),
             "local_inference": local_inference_status(settings),
             **self.android_health_flags(),
         }
@@ -547,6 +552,13 @@ class KryptonApi:
         if body.get("web_access") is not None:
             saved["web_access"] = bool(body["web_access"])
             settings.search_enabled = bool(body["web_access"]) if body.get("search_enabled") is None else settings.search_enabled
+        from .agent.gemini import is_gemini_settings, normalize_gemini_settings
+
+        if is_gemini_settings(settings):
+            normalize_gemini_settings(settings)
+            saved["llm_provider"] = settings.llm_provider
+            saved["llm_base_url"] = settings.llm_base_url
+            saved["llm_model"] = settings.llm_model
         self.ctx.settings_file.save(saved)
         self.agent.llm = LLMClient(settings)
         self.ctx.memory.log_activity("settings", "Updated model configuration", ok=True)
@@ -587,6 +599,13 @@ class KryptonApi:
             settings.cloud_ai_enabled = True
             if settings.llm_provider == "local-reasoner":
                 settings.llm_provider = "auto"
+        from .agent.gemini import is_gemini_settings, normalize_gemini_settings, strip_model_prefix
+        from .agent.providers import infer_llm_error_kind
+
+        requested_model = settings.llm_model
+        if is_gemini_settings(settings):
+            normalize_gemini_settings(settings)
+        if applied or is_gemini_settings(settings):
             self.agent.llm = LLMClient(settings)
         if not settings.llm_configured:
             return {
@@ -632,31 +651,64 @@ class KryptonApi:
             saved["cloud_ai_enabled"] = True
             saved["local_only"] = False
             self.ctx.settings_file.save(saved)
+            self.agent.llm = LLMClient(settings)
+            working = settings.llm_model
+            message = "Cloud AI connected."
+            if requested_model and strip_model_prefix(requested_model) != working:
+                message = f"Cloud AI connected using {working}."
             return {
                 "ok": True,
                 "mode": "cloud",
                 "state": "connected",
-                "message": "Cloud AI connected.",
-                "provider": result.get("provider") or "openai-compatible",
-                "model": settings.llm_model,
+                "message": message,
+                "provider": result.get("provider") or settings.llm_provider or "openai-compatible",
+                "model": working,
                 "sample": sample,
                 "streaming": stream_ok,
                 "tools": tools_ok,
                 "auth": "ok",
+                "tried_models": result.get("tried_models") or [working],
             }
         except Exception as exc:
-            settings.cloud_ai_enabled = False
-            saved = self.ctx.settings_file.load()
-            saved["cloud_ai_enabled"] = False
-            saved["llm_provider"] = "local-reasoner"
-            self.ctx.settings_file.save(saved)
-            self.agent.llm = LLMClient(settings)
+            kind = getattr(exc, "kind", None)
+            status = getattr(exc, "status_code", None)
+            if not kind:
+                kind, _retry = infer_llm_error_kind(str(exc), status)
+            detail = redact(str(exc))[:400]
+            disable = kind in {"auth", "not_found"}
+            if kind == "auth":
+                message = (
+                    f"The API key was rejected by the provider"
+                    f"{f' (HTTP {status})' if status else ''}. {detail}"
+                )
+            elif kind == "not_found":
+                message = (
+                    f"No currently supported Gemini model accepted this request. {detail} "
+                    "Try another provider, or a key that can access current Gemini models."
+                )
+            elif kind == "quota":
+                message = f"Provider quota exceeded{f' (HTTP {status})' if status else ''}. {detail}"
+                disable = False
+            elif kind == "network":
+                message = f"Could not reach the provider{f' (HTTP {status})' if status else ''}: {detail}"
+                disable = False
+            else:
+                message = f"Cloud AI request failed{f' (HTTP {status})' if status else ''}: {detail}"
+            if disable:
+                settings.cloud_ai_enabled = False
+                saved = self.ctx.settings_file.load()
+                saved["cloud_ai_enabled"] = False
+                saved["llm_provider"] = "local-reasoner"
+                self.ctx.settings_file.save(saved)
+                self.agent.llm = LLMClient(settings)
             return {
                 "ok": False,
                 "mode": "error",
                 "state": "failed",
-                "message": "API is not working. Please provide another API.",
-                "detail": redact(str(exc))[:180],
+                "kind": kind,
+                "message": message,
+                "detail": detail,
+                "http_status": status,
             }
 
     def ingest_attachment(self, body: dict[str, Any]) -> dict[str, Any]:

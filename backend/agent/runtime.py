@@ -98,4 +98,11 @@ class AgentContext:
             self.settings.search_enabled = bool(saved["search_enabled"])
         if "policy" in saved and isinstance(saved["policy"], dict):
             self.policy = merge_policy(DEFAULT_POLICY, saved["policy"])
+        from .gemini import is_gemini_settings, normalize_gemini_settings
+
+        if is_gemini_settings(self.settings) and normalize_gemini_settings(self.settings):
+            saved["llm_provider"] = self.settings.llm_provider
+            saved["llm_base_url"] = self.settings.llm_base_url
+            saved["llm_model"] = self.settings.llm_model
+            self.settings_file.save(saved)
 
