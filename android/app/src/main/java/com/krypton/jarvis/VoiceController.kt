@@ -63,7 +63,7 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
     fun onResume() {
         if (destroyed) return
         if (voiceMode && !paused && !speaking && !processing) {
-            main.postDelayed({ startListeningInternal("resume") }, 280)
+            main.postDelayed({ startListeningInternal() }, 280)
         }
     }
 
@@ -141,7 +141,7 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         if (granted) {
             rebuildRecognizer()
             emit("onPermission", "true")
-            if (voiceMode && !paused) startListeningInternal("permission")
+            if (voiceMode && !paused) startListeningInternal()
         } else {
             voiceMode = false
             stopListeningInternal()
@@ -172,13 +172,13 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
                     emitState("IDLE")
                     return@post
                 }
-                startListeningInternal("voice-mode")
+                startListeningInternal()
             }
         }
     }
 
     fun startListeningFromJs() {
-        main.post { startListeningInternal("js") }
+        main.post { startListeningInternal() }
     }
 
     fun stopListeningFromJs() {
@@ -203,7 +203,7 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         main.post { stopSpeakingInternal() }
     }
 
-    private fun startListeningInternal(reason: String) {
+    private fun startListeningInternal() {
         if (destroyed || !voiceMode || paused || speaking || processing) return
         val act = activityRef.get() ?: return
         if (act.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -301,7 +301,8 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
             return
         }
         emitState("IDLE")
-        main.postDelayed({ startListeningInternal("after-tts") }, 280)
+        // after-tts: return to LISTENING only once utterance completion has fired.
+        main.postDelayed({ startListeningInternal() }, 280)
     }
 
     private fun rebuildRecognizer() {
@@ -329,7 +330,7 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         pendingListen = true
         main.postDelayed({
             pendingListen = false
-            startListeningInternal("recover")
+            startListeningInternal()
         }, wait)
     }
 
