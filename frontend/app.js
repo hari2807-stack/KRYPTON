@@ -8,6 +8,10 @@ const state = {
   buffers: {},
   revealTools: true,
   reduceMotion: false,
+  voiceOutput: localStorage.getItem("krypton.voiceOutput") === "true",
+  listening: false,
+  speaking: false,
+  avatarState: "idle",
 };
 
 const els = {
@@ -37,7 +41,115 @@ const els = {
   jobList: document.getElementById("job-list"),
   verificationPanel: document.getElementById("verification-panel"),
   contextDigest: document.getElementById("context-digest"),
+  avatar: document.getElementById("jarvis-avatar"),
+  avatarState: document.getElementById("jarvis-avatar-state"),
+  voiceInputBtn: document.getElementById("voice-input-btn"),
+  voiceOutputBtn: document.getElementById("voice-output-btn"),
+  chatVoiceBtn: document.getElementById("chat-voice-btn"),
 };
+
+/* Phase 17 Voice & Avatar Subsystems */
+const VoiceProvider = {
+  recognition: null,
+  synthesis: window.speechSynthesis || null,
+  currentUtterance: null,
+
+  initSTT(onResult, onEnd, onError) {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+    if (!SpeechRecognition) {
+      return null;
+    }
+    const rec = new SpeechRecognition();
+    rec.continuous = false;
+    rec.interimResults = false;
+    rec.lang = "en-US";
+    rec.onresult = (event) => {
+      const text = event.results[0][0].transcript;
+      if (onResult) onResult(text);
+    };
+    rec.onend = () => {
+      if (onEnd) onEnd();
+    };
+    rec.onerror = (err) => {
+      if (onError) onError(err);
+    };
+    this.recognition = rec;
+    return rec;
+  },
+
+  startListening(onResult, onEnd, onError) {
+    if (!this.recognition) {
+      this.initSTT(onResult, onEnd, onError);
+    }
+    if (!this.recognition) {
+      throw new Error("Speech-to-text API not supported on this browser.");
+    }
+    try {
+      this.recognition.start();
+    } catch (e) {
+      // already started or busy
+    }
+  },
+
+  stopListening() {
+    if (this.recognition) {
+      try {
+        this.recognition.stop();
+      } catch (e) {}
+    }
+  },
+
+  speak(text, onStart, onEnd) {
+    if (!this.synthesis || !text) return;
+    this.stopSpeaking();
+    // Clean text of markdown, code blocks, or URLs before speaking
+    const clean = text
+      .replace(/```[\s\S]*?```/g, " code block omitted ")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/https?:\/\/\S+/g, "")
+      .replace(/[-*•#]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!clean) return;
+
+    const utterance = new SpeechSynthesisUtterance(clean);
+    utterance.rate = 1.05;
+    utterance.pitch = 1.0;
+    utterance.onstart = () => {
+      state.speaking = true;
+      setAvatarState("speaking");
+      if (onStart) onStart();
+    };
+    utterance.onend = () => {
+      state.speaking = false;
+      setAvatarState(state.sending ? "working" : "idle");
+      if (onEnd) onEnd();
+    };
+    utterance.onerror = () => {
+      state.speaking = false;
+      setAvatarState(state.sending ? "working" : "idle");
+    };
+    this.currentUtterance = utterance;
+    this.synthesis.speak(utterance);
+  },
+
+  stopSpeaking() {
+    if (this.synthesis) {
+      this.synthesis.cancel();
+      state.speaking = false;
+      if (state.avatarState === "speaking") {
+        setAvatarState(state.sending ? "working" : "idle");
+      }
+    }
+  },
+};
+
+function setAvatarState(st) {
+  state.avatarState = st;
+  if (!els.avatar) return;
+  els.avatar.className = `avatar avatar-${st}`;
+  if (els.avatarState) els.avatarState.textContent = st;
+}
 
 const TITLES = {
   command: "Command Center",
@@ -342,10 +454,12 @@ function createLiveTimeline() {
         live.upsert({ key: "context", label: "Context assembled", state: "done", detail: "bounded session/memory/workspace", event });
       }
       if (type === "intent_detected") {
+        setAvatarState("thinking");
         renderOperatorPanel({ intent: event.intent, goal: event.goal });
         live.upsert({ key: "intent", label: "Intent", state: "done", detail: event.intent || event.goal || "", event });
       }
       if (type === "plan_created") {
+        setAvatarState("thinking");
         renderOperatorPanel({ plan: event.plan || [], goal: event.goal });
       }
       if (type === "risk_assessed") {
@@ -385,6 +499,7 @@ function createLiveTimeline() {
         live.upsert({ key: "plan", label: "Creating execution plan", state: "done", detail: names || event.intent || "", event });
       }
       if (type === "tool_started" || type === "tool_progress") {
+        setAvatarState("working");
         live.upsert({
           key: `tool-${event.tool}`,
           label: toolLabel(event.tool),
@@ -394,6 +509,16 @@ function createLiveTimeline() {
         });
       }
       if (type === "tool_completed") {
+        if (event.tool === "display_3d_object" && event.ok && window.KryptonSignal) {
+          const res = event.summary || {};
+          // trigger 3D object rendering in Signal space
+          const match = (event.summary || "").match(/displayed\s+(\w+)/i);
+          const objName = match ? match[1] : "model";
+          window.KryptonSignal.set3DObject(objName, "model", 1.0);
+          if (state.view !== "signal") {
+            // also notify or update
+          }
+        }
         live.upsert({
           key: `tool-${event.tool}`,
           label: toolLabel(event.tool),
@@ -404,6 +529,7 @@ function createLiveTimeline() {
         });
         if (event.ok === false || event.status === "failed") {
           failedStep = { tool: event.tool };
+          setAvatarState("error");
         }
       }
       if (type === "observation") {
@@ -462,6 +588,7 @@ function createLiveTimeline() {
         slot.innerHTML = "";
       }
       if (type === "error") {
+        setAvatarState("error");
         live.upsert({
           key: event.tool ? `tool-${event.tool}` : `err-${items.size}`,
           label: event.tool ? `${toolLabel(event.tool)} failed` : "Execution error",
@@ -478,8 +605,13 @@ function createLiveTimeline() {
         live.upsert({ key: "done", label: "Execution complete", state: "done", event });
         live.upsert({ key: "start", label: "Live execution", state: "done" });
         controls.innerHTML = "";
-        if (failedStep) showRetry();
-        else slot.innerHTML = "";
+        if (failedStep) {
+          showRetry();
+          setAvatarState("error");
+        } else {
+          slot.innerHTML = "";
+          if (!state.speaking) setAvatarState("idle");
+        }
       }
       if (type === "final_response" && event.text) {
         live.upsert({ key: "reply", label: event.status === "cancelled" ? "Cancelled" : "Final response", state: event.status === "cancelled" ? "failed" : "done", event });
@@ -630,6 +762,7 @@ async function cancelExecution(executionId, live) {
 }
 
 async function retryExecution(executionId, failedStep, live) {
+  setAvatarState("thinking");
   const board = live || createLiveTimeline();
   try {
     let data = null;
@@ -644,10 +777,18 @@ async function retryExecution(executionId, failedStep, live) {
       });
       hydrateTimelineFromExecution(board, data.execution);
     }
-    if (data && data.reply) addMessage("assistant", data.reply, data.tool_calls || []);
+    if (data && data.reply) {
+      addMessage("assistant", data.reply, data.tool_calls || []);
+      if (state.voiceOutput) {
+        VoiceProvider.speak(data.reply);
+      } else {
+        setAvatarState("idle");
+      }
+    }
     await loadActivity();
     await loadMemory();
   } catch (error) {
+    setAvatarState("error");
     addMessage("assistant", `Error: ${error.message}`, [], "error");
   }
 }
@@ -701,6 +842,7 @@ async function streamRequest(path, payload, live) {
 
 async function resolveExecution(executionId, approved, live) {
   setSending(true);
+  setAvatarState("thinking");
   const board = live || createLiveTimeline();
   try {
     let data = null;
@@ -713,10 +855,18 @@ async function resolveExecution(executionId, approved, live) {
       });
       hydrateTimelineFromExecution(board, data.execution);
     }
-    if (data && data.reply) addMessage("assistant", data.reply, data.tool_calls || []);
+    if (data && data.reply) {
+      addMessage("assistant", data.reply, data.tool_calls || []);
+      if (state.voiceOutput) {
+        VoiceProvider.speak(data.reply);
+      } else {
+        setAvatarState("idle");
+      }
+    }
     await loadActivity();
     await loadMemory();
   } catch (error) {
+    setAvatarState("error");
     addMessage("assistant", `Error: ${error.message}`, [], "error");
   } finally {
     setSending(false);
@@ -1095,6 +1245,8 @@ async function sendMessage(raw) {
   if (!message || state.sending) return;
   setView("chat");
   setSending(true);
+  setAvatarState("thinking");
+  VoiceProvider.stopSpeaking();
   els.prompt.value = "";
   addMessage("user", message);
   const live = createLiveTimeline();
@@ -1134,6 +1286,14 @@ async function sendMessage(raw) {
     shown.body.textContent = data.reply || "";
     els.title.textContent = data.session.title;
     els.context.textContent = `Session · ${data.session.title}`;
+
+    // Voice output (TTS) integration if enabled
+    if (state.voiceOutput && data.reply) {
+      VoiceProvider.speak(data.reply);
+    } else {
+      setAvatarState("idle");
+    }
+
     await loadSessions();
     await loadMemory();
     await loadActivity();
@@ -1145,6 +1305,7 @@ async function sendMessage(raw) {
   } catch (error) {
     live.applyEvent({ type: "error", message: error.message });
     els.prompt.value = message;
+    setAvatarState("error");
     addMessage("assistant", `Error: ${error.message}`, [], "error");
   } finally {
     setSending(false);
@@ -1452,7 +1613,7 @@ async function renderCode() {
   };
   document.getElementById("run-file").onclick = () => runTerm(state.filePath.endsWith(".py") ? `python3 ${state.filePath}` : "ls");
   document.getElementById("test-file").onclick = () => runTerm("pytest -q");
-  document.getElementById("ai-file").onclick = () => sendMessage(`Review this workspace file ${state.filePath}:\n\n${editor.value.slice(0, 2500)}`);
+  document.getElementById("ai-file").onclick = () => sendMessage(`Explain and review this workspace file ${state.filePath}:\n\n${editor.value.slice(0, 2500)}`);
   document.getElementById("term-form").onsubmit = async (event) => {
     event.preventDefault();
     const command = document.getElementById("term-cmd").value.trim();
@@ -1478,7 +1639,10 @@ async function renderPulse(query = "artificial intelligence") {
         <div class="news-grid">
           ${items.map((item, index) => `
             <article class="news-item" data-index="${index}">
-              <a href="${escapeHtml(item.url)}" target="_blank" rel="noreferrer">${escapeHtml(item.title)}</a>
+              <div class="row">
+                <a href="${escapeHtml(item.url)}" target="_blank" rel="noreferrer">${escapeHtml(item.title)}</a>
+                <button class="read-aloud-btn" data-speak="${index}" type="button" title="Read Aloud">🔊 Read</button>
+              </div>
               <div class="muted">${escapeHtml(item.source)} · ${escapeHtml(item.category || "live")} · ${escapeHtml((item.published_at || "").replace("T", " ").slice(0, 16))}</div>
               <p class="muted">${escapeHtml(plainText(item.snippet) || "No preview.")}</p>
             </article>`).join("") || '<p class="muted">No live results. The feed is empty or unreachable.</p>'}
@@ -1487,6 +1651,7 @@ async function renderPulse(query = "artificial intelligence") {
           <h2>Preview</h2>
           <p class="muted">${items[0] ? escapeHtml(items[0].title) : "Select an article."}</p>
           <p class="muted">${items[0] ? `${escapeHtml(items[0].source)} · ${escapeHtml(items[0].snippet || "No snippet.")}` : ""}</p>
+          ${items[0] ? `<button id="preview-speak-btn" class="tiny" type="button">🔊 Read Aloud</button>` : ""}
         </aside>
       </div>`;
     const preview = document.getElementById("pulse-preview");
@@ -1494,13 +1659,29 @@ async function renderPulse(query = "artificial intelligence") {
       preview.innerHTML = `<h2>Preview</h2>
         <p><a href="${escapeHtml(item.url)}" target="_blank" rel="noreferrer">${escapeHtml(item.title)}</a></p>
         <p class="muted">Source: ${escapeHtml(item.source)} · ${escapeHtml(item.category || "live")} · ${escapeHtml(item.published_at || "")}</p>
-        <p class="muted">${escapeHtml(plainText(item.snippet) || "No preview text from the source.")}</p>`;
+        <p class="muted">${escapeHtml(plainText(item.snippet) || "No preview text from the source.")}</p>
+        <button id="preview-speak-btn" class="tiny" type="button">🔊 Read Aloud</button>`;
+      const speakBtn = document.getElementById("preview-speak-btn");
+      if (speakBtn) {
+        speakBtn.onclick = () => {
+          VoiceProvider.speak(`${item.title}. Reported by ${item.source}. ${plainText(item.snippet)}`);
+        };
+      }
     };
     if (items[0]) show(items[0]);
     root.querySelectorAll(".news-item").forEach((card) => {
       card.onclick = (event) => {
-        if (event.target.tagName === "A") return;
+        if (event.target.tagName === "A" || event.target.tagName === "BUTTON") return;
         show(items[Number(card.dataset.index)]);
+      };
+    });
+    root.querySelectorAll("[data-speak]").forEach((btn) => {
+      btn.onclick = (event) => {
+        event.stopPropagation();
+        const item = items[Number(btn.dataset.speak)];
+        if (item) {
+          VoiceProvider.speak(`${item.title}. Reported by ${item.source}. ${plainText(item.snippet)}`);
+        }
       };
     });
     document.getElementById("pulse-form").onsubmit = (event) => {
@@ -1602,6 +1783,7 @@ async function renderSettings() {
       <label class="muted">Appearance
         <select name="appearance"><option value="command-dark">command dark</option></select>
       </label>
+      <label class="muted"><input name="voice_output" type="checkbox" ${state.voiceOutput ? "checked" : ""} /> Read agent responses aloud (voice output)</label>
       <label class="muted"><input name="search_enabled" type="checkbox" ${data.search_enabled ? "checked" : ""} /> Enable web search</label>
       <label class="muted"><input name="reveal_tool_details" type="checkbox" ${data.reveal_tool_details ? "checked" : ""} /> Expand tool payloads in chat</label>
       <label class="muted"><input name="reduce_motion" type="checkbox" ${data.reduce_motion ? "checked" : ""} /> Reduce motion</label>
@@ -1612,6 +1794,11 @@ async function renderSettings() {
   document.getElementById("settings-form").onsubmit = async (event) => {
     event.preventDefault();
     const form = event.target;
+    if (form.voice_output) {
+      state.voiceOutput = form.voice_output.checked;
+      localStorage.setItem("krypton.voiceOutput", state.voiceOutput ? "true" : "false");
+      updateVoiceButtons();
+    }
     const payload = {
       llm_model: form.llm_model.value,
       llm_base_url: form.llm_base_url.value,
@@ -1678,7 +1865,80 @@ setInterval(() => {
   els.clock.textContent = new Date().toISOString().replace("T", " ").slice(0, 19) + "Z";
 }, 1000);
 
+function updateVoiceButtons() {
+  if (els.voiceOutputBtn) {
+    els.voiceOutputBtn.textContent = state.voiceOutput ? "🔊" : "🔇";
+    els.voiceOutputBtn.classList.toggle("active", state.voiceOutput);
+    els.voiceOutputBtn.title = state.voiceOutput ? "Voice output active (click to mute)" : "Voice output muted (click to enable)";
+  }
+}
+
+function toggleVoiceInput(targetInputEl) {
+  if (state.listening) {
+    VoiceProvider.stopListening();
+    state.listening = false;
+    if (els.voiceInputBtn) els.voiceInputBtn.classList.remove("recording");
+    if (els.chatVoiceBtn) els.chatVoiceBtn.classList.remove("recording");
+    setAvatarState("idle");
+    return;
+  }
+
+  try {
+    state.listening = true;
+    if (els.voiceInputBtn) els.voiceInputBtn.classList.add("recording");
+    if (els.chatVoiceBtn) els.chatVoiceBtn.classList.add("recording");
+    setAvatarState("listening");
+
+    VoiceProvider.startListening(
+      (text) => {
+        state.listening = false;
+        if (els.voiceInputBtn) els.voiceInputBtn.classList.remove("recording");
+        if (els.chatVoiceBtn) els.chatVoiceBtn.classList.remove("recording");
+        setAvatarState("thinking");
+        if (targetInputEl) targetInputEl.value = text;
+        sendMessage(text);
+      },
+      () => {
+        state.listening = false;
+        if (els.voiceInputBtn) els.voiceInputBtn.classList.remove("recording");
+        if (els.chatVoiceBtn) els.chatVoiceBtn.classList.remove("recording");
+        if (!state.sending && !state.speaking) setAvatarState("idle");
+      },
+      (err) => {
+        state.listening = false;
+        if (els.voiceInputBtn) els.voiceInputBtn.classList.remove("recording");
+        if (els.chatVoiceBtn) els.chatVoiceBtn.classList.remove("recording");
+        setAvatarState("idle");
+      }
+    );
+  } catch (err) {
+    state.listening = false;
+    if (els.voiceInputBtn) els.voiceInputBtn.classList.remove("recording");
+    if (els.chatVoiceBtn) els.chatVoiceBtn.classList.remove("recording");
+    setAvatarState("idle");
+    addMessage("assistant", `Voice input error: ${err.message}`, [], "error");
+  }
+}
+
+if (els.voiceInputBtn) {
+  els.voiceInputBtn.onclick = () => toggleVoiceInput(document.getElementById("omni-input"));
+}
+if (els.chatVoiceBtn) {
+  els.chatVoiceBtn.onclick = () => toggleVoiceInput(els.prompt);
+}
+if (els.voiceOutputBtn) {
+  els.voiceOutputBtn.onclick = () => {
+    state.voiceOutput = !state.voiceOutput;
+    localStorage.setItem("krypton.voiceOutput", state.voiceOutput ? "true" : "false");
+    updateVoiceButtons();
+    if (!state.voiceOutput) {
+      VoiceProvider.stopSpeaking();
+    }
+  };
+}
+
 async function boot() {
+  updateVoiceButtons();
   await loadHealth();
   const settings = await api("/api/settings").catch(() => ({}));
   state.revealTools = settings.reveal_tool_details !== false;

@@ -106,6 +106,16 @@ def verify_subgoal(
             exists = None
         observed = f"delete path={path} exists={exists}"
         passed = exists is False
+    elif capability == "get_news":
+        status = (result or {}).get("status") if isinstance(result, dict) else None
+        items = (result or {}).get("items") if isinstance(result, dict) else None
+        observed = f"news status={status} items={len(items) if isinstance(items, list) else 0}"
+        passed = status in {"ok", "empty", "error"} and isinstance(items, list)
+    elif capability == "display_3d_object":
+        status = (result or {}).get("status") if isinstance(result, dict) else None
+        obj_name = (result or {}).get("name") if isinstance(result, dict) else None
+        observed = f"3d object={obj_name} status={status}"
+        passed = status == "displayed" and bool(obj_name)
     else:
         observed = _clip(result)
         passed = False
