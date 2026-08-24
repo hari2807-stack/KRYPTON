@@ -116,6 +116,27 @@ def verify_subgoal(
         obj_name = (result or {}).get("name") if isinstance(result, dict) else None
         observed = f"3d object={obj_name} status={status}"
         passed = status == "displayed" and bool(obj_name)
+    elif capability == "edit_3d_scene":
+        status = (result or {}).get("status") if isinstance(result, dict) else None
+        scene = (result or {}).get("scene") if isinstance(result, dict) else None
+        observed = f"scene edit status={status} objects={(scene or {}).get('object_count') if isinstance(scene, dict) else 'n/a'}"
+        passed = status in {"edited", "deleted", "displayed"} and isinstance(scene, dict)
+    elif capability == "search_3d_asset":
+        status = (result or {}).get("status") if isinstance(result, dict) else None
+        hits = (result or {}).get("hits") if isinstance(result, dict) else None
+        results = (result or {}).get("results") if isinstance(result, dict) else None
+        observed = f"asset search status={status} hits={len(hits) if isinstance(hits, list) else 0}"
+        passed = status in {"ok", "disabled", "error"} and isinstance(results, list)
+    elif capability == "import_3d_asset":
+        status = (result or {}).get("status") if isinstance(result, dict) else None
+        scene = (result or {}).get("scene") if isinstance(result, dict) else None
+        observed = f"import status={status} fallback={(result or {}).get('fallback') if isinstance(result, dict) else None}"
+        passed = status in {"imported", "displayed"} and isinstance(scene, dict)
+    elif capability == "run_scene_code":
+        status = (result or {}).get("status") if isinstance(result, dict) else None
+        scene = (result or {}).get("scene") if isinstance(result, dict) else None
+        observed = f"scene code status={status} validated={(result or {}).get('validated') if isinstance(result, dict) else False}"
+        passed = status in {"ok", "partial"} and bool((result or {}).get("validated") if isinstance(result, dict) else False) and isinstance(scene, dict)
     elif capability == "device_control":
         status = (result or {}).get("status") if isinstance(result, dict) else None
         cap = (result or {}).get("capability") if isinstance(result, dict) else None

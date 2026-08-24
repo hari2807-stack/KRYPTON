@@ -156,7 +156,7 @@ const TITLES = {
   chat: "Console",
   workspace: "Workspace",
   code: "Code",
-  signal: "Signal",
+  signal: "3D Creator",
   pulse: "Pulse",
   memory: "Memory",
   plans: "Plans",
@@ -238,6 +238,7 @@ function setView(name, fromHash) {
     requestAnimationFrame(() => {
       window.KryptonSignal.resize();
       window.KryptonSignal.reload();
+      refreshScene(false);
     });
   }
 }
@@ -334,8 +335,73 @@ function toolLabel(name) {
     read_file: "Reading file",
     write_file: "Writing file",
     delete_file: "Deleting file",
+    display_3d_object: "Creating hologram",
+    edit_3d_scene: "Editing 3D scene",
+    search_3d_asset: "Searching 3D assets",
+    import_3d_asset: "Importing 3D asset",
+    run_scene_code: "Running scene code",
+    device_control: "Device control",
+    open_settings: "Opening settings",
+    open_app: "Opening app",
+    open_url: "Opening URL",
+    device_status: "Reading device",
   };
   return labels[name] || `Running ${name}`;
+}
+
+function isSceneTool(name) {
+  return ["display_3d_object", "edit_3d_scene", "search_3d_asset", "import_3d_asset", "run_scene_code"].includes(name);
+}
+
+function applyWorkspaceScene(scene) {
+  if (!window.KryptonSignal || !scene) return;
+  if (typeof window.KryptonSignal.applyScene === "function") {
+    window.KryptonSignal.applyScene(scene);
+  } else if (scene.selected && window.KryptonSignal.set3DObject) {
+    window.KryptonSignal.set3DObject(scene.selected.name, scene.selected.category || "model", (scene.selected.scale || [1])[0], scene.selected.color);
+  }
+}
+
+async function refreshScene(switchView) {
+  try {
+    const scene = await api("/api/scene");
+    applyWorkspaceScene(scene);
+    const inspector = document.getElementById("scene-inspector-body");
+    if (inspector) {
+      const selected = scene.selected;
+      if (!selected) {
+        inspector.innerHTML = '<p class="muted">No holographic object yet. Say “create a hologram of a train.”</p>';
+      } else {
+        const parts = selected.parts ? Object.keys(selected.parts).join(", ") : "—";
+        const light = scene.lighting || {};
+        const engine = selected.parts && selected.parts.engine;
+        const engineScale = engine && engine.scale != null ? Number(engine.scale).toFixed(2) : "";
+        inspector.innerHTML = `<div><b>${escapeHtml(selected.name)}</b> · ${escapeHtml(selected.kind || "model")}</div>
+          <div class="muted">source ${escapeHtml(selected.source || "procedural")} · material ${escapeHtml(selected.material || "hologram")}</div>
+          <div class="muted">scale ${escapeHtml((selected.scale || []).map((n) => Number(n).toFixed(2)).join(" × ") || "1")}${engineScale ? ` · engine ${escapeHtml(engineScale)}` : ""} · glow ${escapeHtml(String(selected.glow ?? 0))}</div>
+          <div class="muted">rot ${escapeHtml((selected.rotation || []).map((n) => `${Number(n).toFixed(0)}°`).join(" ") || "0°")}</div>
+          <div class="muted">parts ${escapeHtml(parts)}</div>
+          <div class="muted">${(selected.animations || []).length ? "anim " + escapeHtml((selected.animations || []).map((a) => a.name).join(", ")) : "no animation"} · view ${escapeHtml((scene.camera && scene.camera.view) || "orbit")}</div>
+          <div class="muted">light key ${escapeHtml(String(light.key ?? 0.82))} · ambient ${escapeHtml(String(light.ambient ?? 0.28))}</div>`;
+      }
+    }
+    if (switchView && state.view !== "signal") setView("signal");
+    else if (window.KryptonSignal && window.KryptonSignal.resize) window.KryptonSignal.resize();
+  } catch (_error) {
+    /* scene API is optional on older views */
+  }
+}
+
+function bindScenePicker() {
+  if (!window.KryptonSignal) return;
+  window.KryptonSignal.onPickObject = async (id) => {
+    try {
+      await api("/api/scene/select", { method: "POST", body: JSON.stringify({ target: id }) });
+      await refreshScene(false);
+    } catch (_error) {
+      /* selection is best-effort while the scene is still loading */
+    }
+  };
 }
 
 function createLiveTimeline() {
@@ -509,15 +575,8 @@ function createLiveTimeline() {
         });
       }
       if (type === "tool_completed") {
-        if (event.tool === "display_3d_object" && event.ok && window.KryptonSignal) {
-          const res = event.summary || {};
-          // trigger 3D object rendering in Signal space
-          const match = (event.summary || "").match(/displayed\s+(\w+)/i);
-          const objName = match ? match[1] : "model";
-          window.KryptonSignal.set3DObject(objName, "model", 1.0);
-          if (state.view !== "signal") {
-            // also notify or update
-          }
+        if (isSceneTool(event.tool) && event.ok) {
+          refreshScene(true);
         }
         live.upsert({
           key: `tool-${event.tool}`,
@@ -1305,6 +1364,8 @@ async function sendMessage(raw, source = "typed") {
     await loadApprovalQueue();
     await loadJobs();
     if (window.KryptonSignal) window.KryptonSignal.reload();
+    const usedScene = (data.tool_calls || []).some((call) => isSceneTool(call.name) && call.ok !== false);
+    if (usedScene) await refreshScene(true);
   } catch (error) {
     live.applyEvent({ type: "error", message: error.message });
     els.prompt.value = message;
@@ -1351,7 +1412,7 @@ async function renderCommand() {
       <h2>Command center</h2>
       <span class="muted">${escapeHtml(status.mode)} · ${escapeHtml(status.model)}</span>
     </div>
-    <p class="lede">Operator OS. Backend state only — plan, risk, tools, jobs, and approvals on this machine.</p>
+    <p class="lede">JARVIS workspace. Voice or text — the same local pipeline plans, checks permissions, and updates this machine.</p>
     <section class="operator-hud" id="operator-hud">
       <div class="kv">
         <span>STATE</span><span>${escapeHtml(operator.operator_state || "IDLE")}</span>
@@ -1392,6 +1453,11 @@ async function renderCommand() {
         <h3>Project</h3>
         <div class="stat">${c.files}</div>
         <p class="muted">${c.open_tasks} open tasks · ${c.sessions} sessions</p>
+      </article>
+      <article class="card" data-go="signal">
+        <h3>3D Creator</h3>
+        <div class="stat">${escapeHtml(String((status.scene && status.scene.object_count) || 0))}</div>
+        <p class="muted">${escapeHtml((status.scene && status.scene.selected_name) || "empty holographic scene")}</p>
       </article>
       <article class="card" data-go="systems">
         <h3>Systems</h3>
@@ -1494,7 +1560,7 @@ async function renderWorkspace() {
       </section>
       <section class="panel">
         <h2>Signal</h2>
-        <p class="muted">Live 3D graph of agent, memory, tools, and files.</p>
+        <p class="muted">Holographic 3D creator. Voice and text edit the same scene.</p>
         <button class="tiny" data-go="signal" type="button">Enter signal space</button>
       </section>
     </div>`;
@@ -1963,6 +2029,7 @@ if (els.voiceOutputBtn) {
 
 async function boot() {
   updateVoiceButtons();
+  bindScenePicker();
   await loadHealth();
   const settings = await api("/api/settings").catch(() => ({}));
   state.revealTools = settings.reveal_tool_details !== false;

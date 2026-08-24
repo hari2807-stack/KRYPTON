@@ -45,10 +45,13 @@ READ_ONLY_TOOLS = {
     "read_file",
     "get_news",
     "display_3d_object",
+    "edit_3d_scene",
+    "search_3d_asset",
+    "run_scene_code",
     "device_status",
     "deny_sensitive_action",
 }
-LOW_RISK_TOOLS = {"remember", "device_control", "open_settings", "open_app", "open_url"}
+LOW_RISK_TOOLS = {"remember", "device_control", "open_settings", "open_app", "open_url", "import_3d_asset"}
 MODIFY_TOOLS = {"forget", "write_file"}
 DESTRUCTIVE_TOOLS = {"delete_file"}
 

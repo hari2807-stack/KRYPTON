@@ -61,7 +61,7 @@ class UnpackagedLocalRuntime:
             "ready": False,
             "runtime": self.name,
             "provider": "on-device",
-            "phase": 19,
+            "phase": 21,
             "implemented": [
                 "ModelProvider abstraction",
                 "LocalInferenceRuntime interface",
