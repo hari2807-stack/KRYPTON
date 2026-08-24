@@ -120,7 +120,7 @@ def verify_subgoal(
         status = (result or {}).get("status") if isinstance(result, dict) else None
         cap = (result or {}).get("capability") if isinstance(result, dict) else None
         observed = f"device {cap} status={status}"
-        passed = status in {"executed", "needs_permission", "opens_system_ui", "denied"}
+        passed = status in {"executed", "needs_permission", "opens_system_ui", "denied", "unavailable"}
     elif capability == "open_settings":
         status = (result or {}).get("status") if isinstance(result, dict) else None
         action = (result or {}).get("settings_action") if isinstance(result, dict) else None

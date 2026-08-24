@@ -41,7 +41,6 @@ def test_phase19_health_and_version(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
     assert health["version"] == __version__
-    assert health["version"] == "19.0.0"
     assert health["android_control"] is True
     assert health["local_inference"] is False
     assert health["local_first"] is True

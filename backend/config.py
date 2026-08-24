@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     max_step_retries: int = 2
     request_timeout_seconds: float = 30.0
     llm_provider: str = "auto"
+    android_bridge_url: str = ""
 
     def ensure_data_dir(self) -> Path:
         self.data_dir.mkdir(parents=True, exist_ok=True)

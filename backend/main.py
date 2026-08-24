@@ -196,6 +196,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.ctx = ctx
     app.state.agent = agent
 
+    def android_health_flags() -> dict[str, Any]:
+        controller = getattr(ctx, "android", None)
+        return {
+            "android_control": True,
+            "android_bound": bool(getattr(controller, "android_bound", False)),
+            "android_runtime": getattr(controller, "runtime", "simulator") if controller is not None else "unavailable",
+            "apk_foundation": True,
+        }
+
     @app.get("/health")
     def health() -> dict[str, Any]:
         return {
@@ -216,7 +225,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "diagnostics": True,
             "multimodal_dispatch": True,
             "operational_resilience": True,
-            "android_control": True,
+            **android_health_flags(),
             "local_inference": False,
             "local_first": True,
             "modules": [
@@ -241,7 +250,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "mode": "llm" if settings.llm_configured else "local",
             "model": settings.llm_model if settings.llm_configured else "krypton-local-reasoner",
             "search_enabled": settings.search_enabled,
-            "android_control": True,
+            **android_health_flags(),
             "local_inference": local_inference_status(settings),
         }
 
@@ -640,7 +649,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "llm_provider": saved.get("llm_provider") or settings.llm_provider,
             "provider": "openai-compatible" if settings.llm_configured else "krypton-local-reasoner",
             "local_inference": local_inference_status(settings),
-            "android_control": True,
+            **android_health_flags(),
         }
 
     @app.put("/api/settings")

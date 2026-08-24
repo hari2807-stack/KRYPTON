@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Krypton" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:statusBarColor">#0B1014</item>
+        <item name="android:navigationBarColor">#0B1014</item>
+        <item name="android:windowBackground">#0B1014</item>
+        <item name="android:colorPrimary">#5FE0A5</item>
+    </style>
+</resources>
