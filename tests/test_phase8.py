@@ -139,7 +139,7 @@ def test_simple_math_stays_concise(tmp_path: Path) -> None:
 def test_health_version_phase8(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "17.0.0"
+    assert health["version"] == "16.0.0"
     assert "UNDERSTANDING" in health["operator_states"]
     assert set(OPERATOR_STATES) <= set(health["operator_states"])
     chat = client.post("/api/chat", json={"message": "calculate 2+2"})

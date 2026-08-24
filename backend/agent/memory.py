@@ -14,6 +14,74 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+class MemoryValidationError(ValueError):
+    """Raised when memory record validation fails."""
+
+
+VALID_SCOPES = {"user", "project", "session"}
+VALID_SOURCES = {"user", "agent", "system", "workspace", "import"}
+
+
+def validate_memory_record(
+    key: str,
+    value: str,
+    category: str = "general",
+    source: str = "user",
+    importance: float = 0.5,
+    confidence: float = 1.0,
+    scope: str = "user",
+) -> dict[str, Any]:
+    from .events import contains_secret, sanitize_secret_content
+
+    clean_key = (key or "").strip().lower()
+    if not clean_key:
+        raise MemoryValidationError("Memory key cannot be empty")
+    if len(clean_key) > 120:
+        raise MemoryValidationError("Memory key exceeds maximum length (120 chars)")
+
+    clean_val = (value or "").strip()
+    if not clean_val:
+        raise MemoryValidationError("Memory content/value cannot be empty")
+    if len(clean_val) > 4000:
+        raise MemoryValidationError("Memory content exceeds maximum length (4000 chars)")
+
+    # Secret prevention invariant
+    if contains_secret(clean_key) or contains_secret(clean_val):
+        raise MemoryValidationError("Cannot persist memory containing sensitive secrets, credentials, or API keys")
+
+    clean_val = sanitize_secret_content(clean_val)
+    clean_cat = (category or "general").strip().lower() or "general"
+    clean_source = (source or "user").strip().lower() or "user"
+    if clean_source not in VALID_SOURCES:
+        clean_source = "user"
+
+    clean_scope = (scope or "user").strip().lower() or "user"
+    if clean_scope not in VALID_SCOPES:
+        raise MemoryValidationError(f"Invalid scope '{clean_scope}'. Must be one of: {', '.join(sorted(VALID_SCOPES))}")
+
+    try:
+        imp = float(importance)
+        imp = max(0.0, min(1.0, imp))
+    except (TypeError, ValueError):
+        imp = 0.5
+
+    try:
+        conf = float(confidence)
+        conf = max(0.0, min(1.0, conf))
+    except (TypeError, ValueError):
+        conf = 1.0
+
+    return {
+        "key": clean_key,
+        "value": clean_val,
+        "category": clean_cat,
+        "source": clean_source,
+        "importance": round(imp, 2),
+        "confidence": round(conf, 2),
+        "scope": clean_scope,
+    }
+
+
 class MemoryStore:
     """SQLite-backed conversation history and long-term facts."""
 
@@ -92,6 +160,14 @@ class MemoryStore:
             fact_cols = {row[1] for row in conn.execute("PRAGMA table_info(facts)")}
             if "category" not in fact_cols:
                 conn.execute("ALTER TABLE facts ADD COLUMN category TEXT NOT NULL DEFAULT 'general'")
+            if "source" not in fact_cols:
+                conn.execute("ALTER TABLE facts ADD COLUMN source TEXT NOT NULL DEFAULT 'user'")
+            if "importance" not in fact_cols:
+                conn.execute("ALTER TABLE facts ADD COLUMN importance REAL NOT NULL DEFAULT 0.5")
+            if "confidence" not in fact_cols:
+                conn.execute("ALTER TABLE facts ADD COLUMN confidence REAL NOT NULL DEFAULT 1.0")
+            if "scope" not in fact_cols:
+                conn.execute("ALTER TABLE facts ADD COLUMN scope TEXT NOT NULL DEFAULT 'user'")
             task_cols = {row[1] for row in conn.execute("PRAGMA table_info(tasks)")}
             if "priority" not in task_cols:
                 conn.execute("ALTER TABLE tasks ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'")
@@ -259,62 +335,129 @@ class MemoryStore:
             messages.append(item)
         return messages
 
-    def remember(self, key: str, value: str, category: str = "general") -> dict[str, str]:
-        key = key.strip().lower()
-        value = value.strip()
-        category = (category or "general").strip().lower() or "general"
+    def remember(
+        self,
+        key: str,
+        value: str,
+        category: str = "general",
+        source: str = "user",
+        importance: float = 0.5,
+        confidence: float = 1.0,
+        scope: str = "user",
+    ) -> dict[str, Any]:
+        valid = validate_memory_record(
+            key=key,
+            value=value,
+            category=category,
+            source=source,
+            importance=importance,
+            confidence=confidence,
+            scope=scope,
+        )
+        key = valid["key"]
+        value = valid["value"]
+        category = valid["category"]
+        source = valid["source"]
+        importance = valid["importance"]
+        confidence = valid["confidence"]
+        scope = valid["scope"]
+
         now = _utc_now()
         fact_id = str(uuid.uuid4())
+        created_at = now
         with self._lock, self._connect() as conn:
-            existing = conn.execute("SELECT id FROM facts WHERE key = ?", (key,)).fetchone()
+            existing = conn.execute("SELECT id, created_at FROM facts WHERE key = ?", (key,)).fetchone()
             if existing:
                 conn.execute(
-                    "UPDATE facts SET value = ?, category = ?, updated_at = ? WHERE key = ?",
-                    (value, category, now, key),
+                    """
+                    UPDATE facts SET
+                        value = ?, category = ?, source = ?, importance = ?, confidence = ?, scope = ?, updated_at = ?
+                    WHERE key = ?
+                    """,
+                    (value, category, source, importance, confidence, scope, now, key),
                 )
                 fact_id = existing["id"]
+                created_at = existing["created_at"]
             else:
                 conn.execute(
-                    "INSERT INTO facts (id, key, value, category, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-                    (fact_id, key, value, category, now, now),
+                    """
+                    INSERT INTO facts (id, key, value, category, source, importance, confidence, scope, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (fact_id, key, value, category, source, importance, confidence, scope, now, now),
                 )
             conn.commit()
-        return {"id": fact_id, "key": key, "value": value, "category": category}
+        return {
+            "id": fact_id,
+            "key": key,
+            "value": value,
+            "category": category,
+            "source": source,
+            "importance": importance,
+            "confidence": confidence,
+            "scope": scope,
+            "created_at": created_at,
+            "updated_at": now,
+        }
 
-    def recall(self, key: str) -> dict[str, str] | None:
+    def recall(self, key: str) -> dict[str, Any] | None:
         key = key.strip().lower()
         with self._lock, self._connect() as conn:
             row = conn.execute(
-                "SELECT id, key, value, COALESCE(category, 'general') AS category, created_at, updated_at FROM facts WHERE key = ?",
+                """
+                SELECT id, key, value,
+                       COALESCE(category, 'general') AS category,
+                       COALESCE(source, 'user') AS source,
+                       COALESCE(importance, 0.5) AS importance,
+                       COALESCE(confidence, 1.0) AS confidence,
+                       COALESCE(scope, 'user') AS scope,
+                       created_at, updated_at
+                FROM facts WHERE key = ?
+                """,
                 (key,),
             ).fetchone()
         return dict(row) if row else None
 
-    def search_facts(self, query: str, limit: int = 8) -> list[dict[str, str]]:
+    def search_facts(
+        self,
+        query: str = "",
+        scope: str | None = None,
+        category: str | None = None,
+        limit: int = 8,
+    ) -> list[dict[str, Any]]:
         query = query.strip().lower()
         like = f"%{query}%"
+        conditions: list[str] = []
+        params: list[Any] = []
+
+        if query:
+            conditions.append("(key LIKE ? OR value LIKE ? OR COALESCE(category, 'general') LIKE ?)")
+            params.extend([like, like, like])
+        if scope:
+            conditions.append("COALESCE(scope, 'user') = ?")
+            params.append(scope.strip().lower())
+        if category:
+            conditions.append("COALESCE(category, 'general') = ?")
+            params.append(category.strip().lower())
+
+        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        sql = f"""
+            SELECT id, key, value,
+                   COALESCE(category, 'general') AS category,
+                   COALESCE(source, 'user') AS source,
+                   COALESCE(importance, 0.5) AS importance,
+                   COALESCE(confidence, 1.0) AS confidence,
+                   COALESCE(scope, 'user') AS scope,
+                   created_at, updated_at
+            FROM facts
+            {where_clause}
+            ORDER BY updated_at DESC
+            LIMIT ?
+        """
+        params.append(limit)
+
         with self._lock, self._connect() as conn:
-            if query:
-                rows = conn.execute(
-                    """
-                    SELECT id, key, value, COALESCE(category, 'general') AS category, created_at, updated_at
-                    FROM facts
-                    WHERE key LIKE ? OR value LIKE ? OR COALESCE(category, 'general') LIKE ?
-                    ORDER BY updated_at DESC
-                    LIMIT ?
-                    """,
-                    (like, like, like, limit),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    """
-                    SELECT id, key, value, COALESCE(category, 'general') AS category, created_at, updated_at
-                    FROM facts
-                    ORDER BY updated_at DESC
-                    LIMIT ?
-                    """,
-                    (limit,),
-                ).fetchall()
+            rows = conn.execute(sql, params).fetchall()
         return [dict(row) for row in rows]
 
     def delete_fact(self, key: str) -> bool:
@@ -638,7 +781,7 @@ class MemoryStore:
                         "content": (item.get("content") or "")[:160],
                     }
                 )
-        facts = self.search_facts("", limit=8)
+        facts = self.search_facts("", limit=10)
         runs = self.list_executions(limit=6)
         files = [item for item in (workspace_files or []) if item.get("kind") == "file"][:16]
         return {
@@ -647,7 +790,16 @@ class MemoryStore:
                 "label": "PERSISTENT",
                 "count": len(facts),
                 "items": [
-                    {"key": f.get("key"), "value": (f.get("value") or "")[:120], "category": f.get("category")}
+                    {
+                        "id": f.get("id"),
+                        "key": f.get("key"),
+                        "value": (f.get("value") or "")[:120],
+                        "category": f.get("category"),
+                        "source": f.get("source"),
+                        "importance": f.get("importance"),
+                        "confidence": f.get("confidence"),
+                        "scope": f.get("scope"),
+                    }
                     for f in facts
                 ],
             },

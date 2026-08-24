@@ -3,7 +3,10 @@ from __future__ import annotations
 import ast
 import operator
 import re
+import threading
+import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
@@ -12,10 +15,16 @@ from urllib.parse import unquote
 
 import httpx
 
-from ..news import fetch_research
+from .events import sanitize_secret_content
 
 if TYPE_CHECKING:
     from .runtime import AgentContext
+
+
+DEFAULT_TOOL_TIMEOUT_SECONDS = 15.0
+DEFAULT_MAX_OUTPUT_CHARS = 50_000
+CIRCUIT_BREAKER_FAILURE_THRESHOLD = 3
+CIRCUIT_BREAKER_WINDOW_SECONDS = 60.0
 
 
 @dataclass
@@ -25,6 +34,8 @@ class ToolSpec:
     parameters: dict[str, Any]
     handler: Callable[..., Any]
     requires_approval: bool = False
+    timeout_seconds: float = DEFAULT_TOOL_TIMEOUT_SECONDS
+    max_output_chars: int = DEFAULT_MAX_OUTPUT_CHARS
 
     def openai_schema(self) -> dict[str, Any]:
         return {
@@ -41,12 +52,131 @@ class ToolError(Exception):
     pass
 
 
+class ToolTimeoutError(ToolError):
+    pass
+
+
+class CircuitBreakerError(ToolError):
+    pass
+
+
+def _clamp_tool_output(value: Any, max_chars: int = DEFAULT_MAX_OUTPUT_CHARS) -> Any:
+    """Safely clamp oversized string content in tool outputs to prevent memory exhaustion."""
+    if isinstance(value, str):
+        if len(value) > max_chars:
+            return value[:max_chars] + f"… [truncated: output exceeded {max_chars} chars]"
+        return value
+    if isinstance(value, dict):
+        return {k: _clamp_tool_output(v, max_chars) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clamp_tool_output(item, max_chars) for item in value]
+    return value
+
+
+class ToolHealthTracker:
+    """Thread-safe in-memory metrics and circuit breaker tracker for a single tool."""
+
+    def __init__(
+        self,
+        name: str,
+        failure_threshold: int = CIRCUIT_BREAKER_FAILURE_THRESHOLD,
+        window_seconds: float = CIRCUIT_BREAKER_WINDOW_SECONDS,
+    ) -> None:
+        self.name = name
+        self.failure_threshold = failure_threshold
+        self.window_seconds = window_seconds
+        self._lock = threading.Lock()
+        self.total_calls = 0
+        self.success_count = 0
+        self.failure_count = 0
+        self.consecutive_failures = 0
+        self.total_duration_ms = 0
+        self.last_duration_ms = 0
+        self.last_called_at: float | None = None
+        self.last_error: str | None = None
+        self.last_error_at: float | None = None
+        self.tripped = False
+        self.tripped_at: float | None = None
+        self.tripped_reason: str | None = None
+        self._failure_timestamps: list[float] = []
+
+    def check_circuit_breaker(self) -> None:
+        with self._lock:
+            if self.tripped:
+                raise CircuitBreakerError(
+                    f"Tool `{self.name}` circuit breaker is tripped: {self.tripped_reason or 'consecutive failures'}. "
+                    "Manual reset is required."
+                )
+
+    def record_call(self, success: bool, duration_ms: int, error: str | None = None) -> None:
+        now = time.time()
+        with self._lock:
+            self.total_calls += 1
+            self.last_called_at = now
+            self.last_duration_ms = duration_ms
+            self.total_duration_ms += duration_ms
+
+            if success:
+                self.success_count += 1
+                self.consecutive_failures = 0
+                self._failure_timestamps.clear()
+            else:
+                self.failure_count += 1
+                self.consecutive_failures += 1
+                sanitized_error = sanitize_secret_content(str(error or "unknown failure"))
+                self.last_error = sanitized_error[:300]
+                self.last_error_at = now
+
+                cutoff = now - self.window_seconds
+                self._failure_timestamps = [ts for ts in self._failure_timestamps if ts >= cutoff]
+                self._failure_timestamps.append(now)
+
+                if self.consecutive_failures >= self.failure_threshold or len(self._failure_timestamps) >= self.failure_threshold:
+                    self.tripped = True
+                    self.tripped_at = now
+                    self.tripped_reason = f"{self.consecutive_failures} consecutive failures (last: {self.last_error})"
+
+    def reset(self) -> None:
+        with self._lock:
+            self.tripped = False
+            self.tripped_at = None
+            self.tripped_reason = None
+            self.consecutive_failures = 0
+            self._failure_timestamps.clear()
+
+    def get_metrics(self) -> dict[str, Any]:
+        with self._lock:
+            avg_duration = round(self.total_duration_ms / self.total_calls, 2) if self.total_calls > 0 else 0.0
+            status = "tripped" if self.tripped else ("degraded" if self.consecutive_failures > 0 else "healthy")
+            return {
+                "name": self.name,
+                "status": status,
+                "tripped": self.tripped,
+                "tripped_at": self.tripped_at,
+                "tripped_reason": self.tripped_reason,
+                "total_calls": self.total_calls,
+                "success_count": self.success_count,
+                "failure_count": self.failure_count,
+                "consecutive_failures": self.consecutive_failures,
+                "avg_duration_ms": avg_duration,
+                "last_duration_ms": self.last_duration_ms,
+                "last_called_at": self.last_called_at,
+                "last_error": self.last_error,
+                "last_error_at": self.last_error_at,
+            }
+
+
 class ToolRegistry:
     def __init__(self) -> None:
         self._tools: dict[str, ToolSpec] = {}
+        self._health: dict[str, ToolHealthTracker] = {}
+        self._lock = threading.Lock()
 
     def register(self, spec: ToolSpec) -> None:
-        self._tools[spec.name] = spec
+        with self._lock:
+            self._tools[spec.name] = spec
+            if spec.name not in self._health:
+                self._health[spec.name] = ToolHealthTracker(spec.name)
 
     def get(self, name: str) -> ToolSpec:
         if name not in self._tools:
@@ -59,14 +189,65 @@ class ToolRegistry:
     def schemas(self) -> list[dict[str, Any]]:
         return [tool.openai_schema() for tool in self._tools.values()]
 
+    def get_health(self, name: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            if name:
+                tracker = self._health.get(name)
+                if not tracker:
+                    raise ToolError(f"Unknown tool: {name}")
+                return tracker.get_metrics()
+            return {tool_name: tracker.get_metrics() for tool_name, tracker in self._health.items()}
+
+    def reset_health(self, name: str) -> dict[str, Any]:
+        with self._lock:
+            tracker = self._health.get(name)
+            if not tracker:
+                raise ToolError(f"Unknown tool: {name}")
+            tracker.reset()
+            return tracker.get_metrics()
+
     def run(self, name: str, arguments: dict[str, Any]) -> Any:
         tool = self.get(name)
+        tracker = self._health.get(name)
+        if tracker:
+            tracker.check_circuit_breaker()
+
+        start_time = time.time()
+        timeout = tool.timeout_seconds if tool.timeout_seconds and tool.timeout_seconds > 0 else DEFAULT_TOOL_TIMEOUT_SECONDS
+
         try:
-            return tool.handler(**(arguments or {}))
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(tool.handler, **(arguments or {}))
+                raw_result = future.result(timeout=timeout)
+        except FutureTimeoutError as exc:
+            duration_ms = int((time.time() - start_time) * 1000)
+            err_msg = f"Tool `{name}` timed out after {timeout} seconds"
+            if tracker:
+                tracker.record_call(success=False, duration_ms=duration_ms, error=err_msg)
+            raise ToolTimeoutError(err_msg) from exc
         except TypeError as exc:
-            raise ToolError(f"Invalid arguments for {name}: {exc}") from exc
+            duration_ms = int((time.time() - start_time) * 1000)
+            err_msg = f"Invalid arguments for {name}: {exc}"
+            if tracker:
+                tracker.record_call(success=False, duration_ms=duration_ms, error=err_msg)
+            raise ToolError(err_msg) from exc
+        except ToolError as exc:
+            duration_ms = int((time.time() - start_time) * 1000)
+            if tracker:
+                tracker.record_call(success=False, duration_ms=duration_ms, error=str(exc))
+            raise
         except Exception as exc:
-            raise ToolError(f"{name} failed: {exc}") from exc
+            duration_ms = int((time.time() - start_time) * 1000)
+            err_msg = f"{name} failed: {exc}"
+            if tracker:
+                tracker.record_call(success=False, duration_ms=duration_ms, error=err_msg)
+            raise ToolError(err_msg) from exc
+
+        duration_ms = int((time.time() - start_time) * 1000)
+        clamped_result = _clamp_tool_output(raw_result, tool.max_output_chars)
+        if tracker:
+            tracker.record_call(success=True, duration_ms=duration_ms)
+        return clamped_result
 
 
 _OPS = {
@@ -116,25 +297,52 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             "human": now.strftime("%A %d %B %Y %H:%M:%S UTC"),
         }
 
-    def remember(key: str, value: str, category: str = "general") -> dict[str, Any]:
-        stored = ctx.memory.remember(key, value, category)
+    def remember(
+        key: str,
+        value: str,
+        category: str = "general",
+        source: str = "agent",
+        importance: float = 0.5,
+        confidence: float = 1.0,
+        scope: str = "user",
+    ) -> dict[str, Any]:
+        stored = ctx.memory.remember(
+            key=key,
+            value=value,
+            category=category,
+            source=source,
+            importance=importance,
+            confidence=confidence,
+            scope=scope,
+        )
+        if hasattr(ctx, "record_memory_audit"):
+            ctx.record_memory_audit("memory_created", {"key": stored["key"], "category": stored.get("category"), "scope": stored.get("scope")})
         return {"status": "stored", **stored}
 
-    def recall(key: str = "", query: str = "") -> dict[str, Any]:
+    def recall(key: str = "", query: str = "", scope: str = "") -> dict[str, Any]:
         if key:
             fact = ctx.memory.recall(key)
+            if hasattr(ctx, "record_memory_audit"):
+                ctx.record_memory_audit("memory_retrieved", {"key": key, "found": bool(fact)})
             if not fact:
                 return {"status": "missing", "key": key}
             return {"status": "found", "fact": fact}
-        facts = ctx.memory.search_facts(query)
+        facts = ctx.memory.search_facts(query, scope=scope if scope else None)
+        if hasattr(ctx, "record_memory_audit"):
+            ctx.record_memory_audit("memory_retrieved", {"query": query, "count": len(facts)})
         return {"status": "search", "facts": facts}
 
     def forget(key: str) -> dict[str, Any]:
         deleted = ctx.memory.delete_fact(key)
+        if hasattr(ctx, "record_memory_audit"):
+            ctx.record_memory_audit("memory_deleted", {"key": key, "deleted": deleted})
         return {"status": "deleted" if deleted else "missing", "key": key}
 
-    def list_memory() -> dict[str, Any]:
-        return {"facts": ctx.memory.search_facts("", limit=50)}
+    def list_memory(scope: str = "") -> dict[str, Any]:
+        facts = ctx.memory.search_facts("", scope=scope if scope else None, limit=50)
+        if hasattr(ctx, "record_memory_audit"):
+            ctx.record_memory_audit("memory_retrieved", {"scope": scope or "all", "count": len(facts)})
+        return {"facts": facts}
 
     def plan_tasks(goal: str) -> dict[str, Any]:
         steps = [
@@ -280,13 +488,17 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
     registry.register(
         ToolSpec(
             name="remember",
-            description="Store a long-term memory fact as a key/value pair.",
+            description="Store a structured long-term memory record as a key/value pair with category, scope, and metadata.",
             parameters={
                 "type": "object",
                 "properties": {
                     "key": {"type": "string"},
                     "value": {"type": "string"},
                     "category": {"type": "string"},
+                    "source": {"type": "string"},
+                    "importance": {"type": "number"},
+                    "confidence": {"type": "number"},
+                    "scope": {"type": "string"},
                 },
                 "required": ["key", "value"],
             },
@@ -302,6 +514,7 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
                 "properties": {
                     "key": {"type": "string"},
                     "query": {"type": "string"},
+                    "scope": {"type": "string"},
                 },
             },
             handler=recall,
@@ -323,7 +536,12 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
         ToolSpec(
             name="list_memory",
             description="List stored long-term memory facts.",
-            parameters={"type": "object", "properties": {}},
+            parameters={
+                "type": "object",
+                "properties": {
+                    "scope": {"type": "string"},
+                },
+            },
             handler=list_memory,
         )
     )

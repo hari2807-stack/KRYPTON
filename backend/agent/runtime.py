@@ -21,10 +21,30 @@ class AgentContext:
         self.settings_file = SettingsFile(self.settings.data_dir / "settings.json")
         self.policy: dict[str, Any] = merge_policy(DEFAULT_POLICY, {})
         self.policy_audit: list[dict[str, Any]] = []
+        self.memory_audit: list[dict[str, Any]] = []
         self._apply_saved_settings()
         self.tools = ToolRegistry()
         default_tools(self.tools, self)
         self.runs = RunRegistry()
+
+    def record_memory_audit(
+        self,
+        action: str,
+        details: dict[str, Any] | None = None,
+        execution_id: str | None = None,
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        entry = {
+            "timestamp": time.time(),
+            "action": action,
+            "details": details or {},
+            "execution_id": execution_id,
+            "session_id": session_id,
+        }
+        self.memory_audit.append(entry)
+        if len(self.memory_audit) > 200:
+            self.memory_audit = self.memory_audit[-200:]
+        return entry
 
     def record_policy_audit(
         self,

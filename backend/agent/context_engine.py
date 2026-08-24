@@ -25,6 +25,9 @@ def _clip(text: str, limit: int) -> str:
 
 
 def _looks_secret(key: str, value: str) -> bool:
+    from .events import contains_secret
+    if contains_secret(key) or contains_secret(value):
+        return True
     lowered = f"{key} {value}".lower()
     return any(part in lowered for part in SECRET_KEYS)
 
@@ -75,10 +78,14 @@ def build_operator_context(
             continue
         memories.append(
             {
+                "id": fact.get("id"),
                 "key": key,
                 "value": _clip(value, 120),
                 "category": fact.get("category") or "general",
-                "source": "persistent",
+                "source": fact.get("source") or "user",
+                "importance": fact.get("importance", 0.5),
+                "confidence": fact.get("confidence", 1.0),
+                "scope": fact.get("scope") or "user",
             }
         )
 
