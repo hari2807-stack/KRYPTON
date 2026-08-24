@@ -3,12 +3,15 @@ package com.krypton.jarvis
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -24,6 +27,7 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var voice: VoiceController
     private var pendingWebPermission: PermissionRequest? = null
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -71,6 +75,41 @@ class MainActivity : Activity() {
                 }
                 runOnUiThread { grantWebResources(request) }
             }
+
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?,
+            ): Boolean {
+                this@MainActivity.filePathCallback?.onReceiveValue(null)
+                this@MainActivity.filePathCallback = filePathCallback
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    putExtra(
+                        Intent.EXTRA_MIME_TYPES,
+                        arrayOf(
+                            "image/*",
+                            "application/pdf",
+                            "text/*",
+                            "application/json",
+                            "text/csv",
+                            "text/markdown",
+                            "application/javascript",
+                            "*/*",
+                        ),
+                    )
+                }
+                return try {
+                    startActivityForResult(Intent.createChooser(intent, "Attach file"), FILE_CHOOSER_REQUEST)
+                    true
+                } catch (_: Exception) {
+                    this@MainActivity.filePathCallback = null
+                    filePathCallback?.onReceiveValue(null)
+                    false
+                }
+            }
         }
         waitForAgentThenLoad()
     }
@@ -88,8 +127,39 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        filePathCallback?.onReceiveValue(null)
+        filePathCallback = null
         if (::voice.isInitialized) voice.destroy()
         super.onDestroy()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != FILE_CHOOSER_REQUEST) return
+        val callback = filePathCallback
+        filePathCallback = null
+        if (callback == null) return
+        if (resultCode != RESULT_OK || data == null) {
+            callback.onReceiveValue(null)
+            return
+        }
+        val uris = ArrayList<Uri>()
+        data.clipData?.let { clip ->
+            for (index in 0 until clip.itemCount) {
+                clip.getItemAt(index)?.uri?.let { uris.add(it) }
+            }
+        }
+        data.data?.let { uri ->
+            if (uri !in uris) uris.add(uri)
+        }
+        uris.forEach { uri ->
+            try {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {
+            }
+        }
+        callback.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
     }
 
     @Deprecated("Deprecated in Java")
@@ -220,5 +290,6 @@ class MainActivity : Activity() {
         const val AGENT_URL = "http://127.0.0.1:8000/"
         const val VOICE_REQUEST = 21
         const val MEDIA_REQUEST = 22
+        const val FILE_CHOOSER_REQUEST = 23
     }
 }

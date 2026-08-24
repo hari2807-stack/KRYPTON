@@ -29,7 +29,7 @@ def make_client(tmp_path: Path) -> TestClient:
 def test_phase22_version_and_health(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "22.0.0"
+    assert health["version"] == "23.0.0"
     assert health["version"] == __version__
     for tool in ("read_webpage", "read_article", "analyze_file", "scaffold_project", "clear_memory"):
         assert tool in health["tools"]
@@ -119,7 +119,8 @@ def test_phase22_settings_local_fallback_and_attachments(tmp_path: Path) -> None
     assert csv["kind"] == "csv"
     assert "name" in csv["summary"]
     image = analyze_bytes("shot.jpg", b"\xff\xd8\xff", "image/jpeg")
-    assert image["status"] == "unsupported"
+    assert image["status"] == "ok"
+    assert image["kind"] == "image"
     attached = client.post(
         "/api/attachments",
         json={"filename": "notes.txt", "mime": "text/plain", "content": "Krypton remembers this file."},
@@ -163,7 +164,7 @@ def test_phase22_frontend_is_assistant_not_dashboard() -> None:
     )
     assert "sk-" not in source or "sk-secret" not in source
     gradle = (ROOT / "android/app/build.gradle.kts").read_text(encoding="utf-8")
-    assert 'versionName = "22.0.0"' in gradle
+    assert 'versionName = "23.0.0"' in gradle
     activity = (ROOT / "android/app/src/main/java/com/krypton/jarvis/MainActivity.kt").read_text(encoding="utf-8")
     assert "RESOURCE_VIDEO_CAPTURE" in activity
     assert "KryptonAndroid" in activity

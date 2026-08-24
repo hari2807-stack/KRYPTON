@@ -1720,6 +1720,8 @@ class LocalReasoner:
         project_kind = detect_project_kind(text)
         if not scene_planned and project_kind:
             steps.append({"name": "scaffold_project", "arguments": {"kind": project_kind}})
+            if project_kind == "python_calculator":
+                steps.append({"name": "run_python", "arguments": {"path": "projects/python_calculator/calc.py", "args": "12*8+3"}})
 
         page_url = extract_url(text)
         if page_url and re.search(r"\b(read|summarize|inspect|article|this page|this website|this site)\b", lower):
@@ -1727,12 +1729,24 @@ class LocalReasoner:
         elif re.search(r"\b(read this article|summarize this (article|page)|inspect this page)\b", lower) and page_url:
             steps.append({"name": "read_webpage", "arguments": {"url": page_url}})
 
-        if re.search(r"\b(summarize this|what does this file|this file contain|explain this data|analyze this file)\b", lower):
-            path_match = re.search(r"([\w./-]+\.(?:txt|csv|json|pdf|md|html))", lower)
+        if (
+            "[attached" in lower
+            or re.search(
+                r"\b(summarize this|what does this file|this file contain|explain this data|analyze this file|this photo|this image|this picture|what's in this|what is in this|describe this|what is this|what's this|ye kya hai)\b",
+                lower,
+            )
+        ):
+            path_match = re.search(r"([\w./-]+\.(?:txt|csv|json|pdf|md|html|png|jpg|jpeg|webp|gif))", lower)
+            last = ""
+            try:
+                facts = self.ctx.memory.search_facts("last_attachment_path", limit=4)
+                last = next((item.get("value") for item in facts if item.get("key") == "last_attachment_path"), "") or ""
+            except Exception:
+                last = ""
             steps.append(
                 {
                     "name": "analyze_file",
-                    "arguments": {"path": path_match.group(1) if path_match else "notes/inbox.md"},
+                    "arguments": {"path": path_match.group(1) if path_match else (last or "notes/inbox.md")},
                 }
             )
 
@@ -1764,6 +1778,18 @@ class LocalReasoner:
             filepath = modify_match.group(1).strip() if modify_match.group(1) else "main.py"
             new_content = modify_match.group(2).strip() if modify_match.group(2) else '# Updated by KRYPTON coding agent\ndef hello():\n    return "KRYPTON updated"\n'
             steps.append({"name": "write_file", "arguments": {"path": filepath, "content": new_content}})
+
+        if re.search(r"\b(run this|run the code|run it|execute the (code|script|file)|test the code|run the script)\b", lower):
+            path_match = re.search(r"([\w./-]+\.py)", lower)
+            py_path = path_match.group(1) if path_match else "main.py"
+            try:
+                files = self.ctx.workspace.list_tree()
+                py_files = [item["path"] for item in files if item.get("kind") == "file" and str(item.get("path") or "").endswith(".py")]
+                if not path_match and any(str(path).endswith("projects/python_calculator/calc.py") for path in py_files):
+                    py_path = "projects/python_calculator/calc.py"
+            except Exception:
+                pass
+            steps.append({"name": "run_python", "arguments": {"path": py_path}})
 
         # "fix this error", "fix error", "fix the bug"
         if "fix this error" in lower or "fix error" in lower or "fix the bug" in lower or "fix bug" in lower:
@@ -1931,6 +1957,10 @@ class LocalReasoner:
             elif name == "scaffold_project":
                 files = ", ".join(result.get("written") or [])
                 result_lines.append(f"- Created {result.get('kind')} project files: {files}")
+            elif name == "run_python":
+                out = (result.get("stdout") or "").strip() or (result.get("stderr") or "").strip() or "(no output)"
+                code = result.get("code")
+                result_lines.append(f"- Ran `{result.get('path')}` (exit {code}): {out[:400]}")
             elif name == "clear_memory":
                 result_lines.append(f"- Cleared {result.get('deleted') or 0} memories.")
             elif name == "web_search":
@@ -2051,8 +2081,20 @@ class LocalReasoner:
             last = next((item for item in results if item.get("human")), {})
             return f"It's {last.get('human')}."
         if "scaffold_project" in names:
-            kind = (results[-1] or {}).get("kind") or "project"
-            return f"I created a {kind} project with working files. Open Coding Studio for the live preview."
+            created = next((item for item in results if item.get("written") is not None), results[0] if results else {})
+            kind = created.get("kind") or "project"
+            run = next((item for item in results if item.get("stdout") or item.get("stderr")), None)
+            extra = ""
+            if run and (run.get("stdout") or run.get("stderr")):
+                extra = f" I ran it: {(run.get('stdout') or run.get('stderr') or '').strip()[:180]}"
+            return f"I created a {kind} project with working files. Open Coding Studio to edit, run, or preview.{extra}"
+        if "run_python" in names:
+            last = results[-1] or {}
+            out = (last.get("stdout") or "").strip()
+            err = (last.get("stderr") or "").strip()
+            if last.get("code") not in (0, None):
+                return f"The script failed:\n{err or out or 'unknown error'}"
+            return f"Ran `{last.get('path') or 'script'}`.\n{out or '(no output)'}"
         if "read_webpage" in names or "read_article" in names:
             page = next((item for item in results if item.get("title") or item.get("error")), results[-1] if results else {})
             if page.get("status") not in {"ok", None} and page.get("error"):
@@ -2080,7 +2122,7 @@ class LocalReasoner:
             extra = " External GLB was unavailable, so I used a procedural hologram." if fallback else ""
             return (
                 f"Sure. Loading a {kind} into the 3D Workshop.{extra} "
-                f"The {name} is ready. What would you like to change?"
+                f"The {name} is ready — rotate, scale, or edit it in 3D Studio."
             )
         ops = [item.get("op") for item in results]
         if "scale" in ops:

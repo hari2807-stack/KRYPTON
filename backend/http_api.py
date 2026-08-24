@@ -570,10 +570,10 @@ class KryptonApi:
             payload = base64.b64decode(raw_b64) if raw_b64 else text.encode("utf-8")
         except Exception as exc:
             raise ApiError(400, f"Invalid attachment encoding: {exc}") from exc
-        if len(payload) > 4 * 1024 * 1024:
-            raise ApiError(413, "Attachment is larger than 4 MB.")
+        if len(payload) > 12 * 1024 * 1024:
+            raise ApiError(413, "Attachment is larger than 12 MB.")
         safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", filename) or "attachment.txt"
-        path = f"uploads/{safe_name}"
+        path = f"uploads/{int(time.time() * 1000)}_{safe_name}"
         try:
             if mime.startswith("image/") or safe_name.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf")):
                 dest = self.ctx.workspace.resolve(path)
@@ -587,6 +587,10 @@ class KryptonApi:
         analysis = analyze_bytes(safe_name, payload, mime)
         analysis["path"] = path
         analysis["stored"] = stored
+        try:
+            self.ctx.memory.remember("last_attachment_path", path, category="session", source="system", scope="session")
+        except Exception:
+            pass
         self.ctx.memory.log_activity("attachment", f"Attached {safe_name}", analysis.get("kind") or "", ok=True)
         return analysis
 

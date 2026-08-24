@@ -6,7 +6,7 @@
     <meta name="description" content="KRYPTON personal AI assistant" />
     <title>KRYPTON</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/assets/styles.css?v=22.0.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=23.0.0" />
   </head>
   <body>
     <div id="startup" class="startup" role="dialog" aria-label="KRYPTON startup">
@@ -30,6 +30,10 @@
         <h2>Camera</h2>
         <p class="muted">Permission is requested the first time. Capture a photo to attach it.</p>
         <video id="camera-preview" playsinline muted></video>
+        <div class="camera-facing">
+          <button id="camera-front" type="button">Front</button>
+          <button id="camera-rear" type="button">Rear</button>
+        </div>
         <p id="camera-status" class="muted">Waiting for camera…</p>
         <div class="modal-actions">
           <button id="camera-cancel" type="button">Cancel</button>
@@ -85,6 +89,7 @@
           </div>
           <div class="top-meta">
             <span id="health-dot" class="dot">connecting</span>
+            <button id="voice-output-toggle" class="tiny ghost" type="button" title="Voice replies off for typed chat">Voice Off</button>
             <button id="inspector-toggle" class="tiny ghost" type="button" hidden>Diagnostics</button>
           </div>
         </header>
@@ -107,20 +112,21 @@
                   <span id="jarvis-avatar-state" class="avatar-state-text">ready</span>
                 </div>
                 <aside class="version-card glass">
-                  <div>VERSION 22.0.0</div>
+                  <div>VERSION 23.0.0</div>
                   <div>MODEL: <span id="model-name">KRYPTON CORE</span></div>
                   <div>STATUS: <b id="ai-status">LOCAL</b></div>
                 </aside>
               </div>
               <div class="console-meta">
                 <div id="chat-context" class="chat-context">New conversation</div>
+                <div id="attach-chip" class="attach-chip" hidden></div>
                 <div id="tool-names" class="chips" hidden></div>
               </div>
               <section id="log" class="log" aria-live="polite"></section>
               <form id="composer" class="composer glass" aria-busy="false">
                 <button id="attach-btn" type="button" title="Attach a file">📎 Attach</button>
                 <button id="camera-btn" type="button" title="Use camera">📷 Camera</button>
-                <input id="file-input" type="file" hidden accept=".pdf,.txt,.csv,.json,.md,.html,.png,.jpg,.jpeg,.webp,.gif,application/pdf,text/plain,text/csv,application/json,image/*" />
+                <input id="file-input" type="file" hidden multiple accept=".pdf,.txt,.csv,.json,.md,.html,.css,.js,.py,.xml,.png,.jpg,.jpeg,.webp,.gif,.svg,application/pdf,text/plain,text/csv,application/json,text/markdown,image/*,*/*" />
                 <label class="sr-only" for="prompt">Message</label>
                 <textarea id="prompt" rows="1" placeholder="Type your message..."></textarea>
                 <button id="send" type="submit">Send</button>
@@ -149,6 +155,10 @@
                   <h3>3D Studio</h3>
                   <div id="scene-inspector-body">Ask KRYPTON to create a hologram, then rotate, scale, or edit it.</div>
                   <p id="hand-status" class="muted">Hand control is off.</p>
+                  <form id="scene-command" class="scene-command">
+                    <input id="scene-command-input" placeholder="Ask KRYPTON to edit this scene…" />
+                    <button type="submit">Go</button>
+                  </form>
                 </aside>
                 <div id="signal-hud" class="signal-hud">Drag to orbit. Pinch to zoom. Two fingers pan.</div>
               </div>
@@ -195,8 +205,11 @@
             <section id="view-plans" class="view" data-view="plans" hidden></section>
           </main>
 
-          <aside id="system-widget" class="system-widget glass">
-            <h2>System</h2>
+          <aside id="system-widget" class="system-widget glass home-only" hidden>
+            <div class="row">
+              <h2>System</h2>
+              <button id="sys-hide" class="tiny ghost" type="button" aria-label="Hide system card">✕</button>
+            </div>
             <div class="sys-row"><span>Battery</span><b id="sys-battery">—</b></div>
             <div class="sys-row"><span>Wi-Fi</span><b id="sys-wifi">—</b></div>
             <div class="sys-row"><span>Device</span><b id="sys-device">Online</b></div>
@@ -245,8 +258,8 @@
     <button id="voice-input-btn" type="button" hidden>Voice</button>
     <button id="voice-output-btn" type="button" hidden>TTS</button>
 
-    <script src="/assets/js/signal.js?v=22.0.0"></script>
-    <script src="/assets/js/hands.js?v=22.0.0"></script>
-    <script src="/assets/app.js?v=22.0.0"></script>
+    <script src="/assets/js/signal.js?v=23.0.0"></script>
+    <script src="/assets/js/hands.js?v=23.0.0"></script>
+    <script src="/assets/app.js?v=23.0.0"></script>
   </body>
 </html>

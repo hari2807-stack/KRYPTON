@@ -29,6 +29,8 @@ const state = {
   effectsOn: false,
   voiceLanguage: "auto",
   cameraStream: null,
+  cameraFacing: "user",
+  systemDismissed: localStorage.getItem("krypton.systemCard") === "off",
 };
 
 const els = {
@@ -63,6 +65,7 @@ const els = {
   voiceInputBtn: document.getElementById("voice-input-btn"),
   voiceOutputBtn: document.getElementById("voice-output-btn"),
   chatVoiceBtn: document.getElementById("chat-voice-btn"),
+  voiceOutToggle: document.getElementById("voice-output-toggle"),
 };
 
 /* Phase 17 Voice & Avatar Subsystems */
@@ -189,6 +192,9 @@ const NativeVoice = {
   },
   stopSpeaking() {
     if (this.bridge && this.bridge.stopSpeaking) this.bridge.stopSpeaking();
+  },
+  setTtsEnabled(on) {
+    if (this.bridge && this.bridge.setTtsEnabled) this.bridge.setTtsEnabled(!!on);
   },
   setVoiceMode(on) {
     if (this.bridge && this.bridge.setVoiceMode) this.bridge.setVoiceMode(!!on);
@@ -335,9 +341,14 @@ function jarvisSpeakText(reply) {
   return spoken;
 }
 
-function speakAssistantReply(reply) {
-  if (!state.voiceOutput && !state.voiceMode) {
-    setAvatarState(state.voiceMode ? "listening" : "idle");
+function speakAssistantReply(reply, source) {
+  const fromVoice = source === "voice" || state.voiceMode;
+  if (!state.voiceOutput && !fromVoice) {
+    setAvatarState("idle");
+    return;
+  }
+  if (!fromVoice && !state.voiceOutput) {
+    setAvatarState("idle");
     return;
   }
   if (nativeVoiceActive()) {
@@ -395,6 +406,7 @@ function stopVoiceMode(message) {
   }
   VoiceProvider.stopListening();
   VoiceProvider.stopSpeaking();
+  if (nativeVoiceActive()) NativeVoice.setTtsEnabled(!!state.voiceOutput);
   setVoiceChrome();
   setAvatarState("idle");
   if (message) addMessage("assistant", message, [], "error");
@@ -465,7 +477,7 @@ function setAvatarState(st) {
   const stage = document.getElementById("jarvis-avatar-container");
   if (stage) stage.className = `avatar-stage avatar-${st}`;
   if (els.avatarState) els.avatarState.textContent = st === "idle" ? "ready" : st;
-  const map = { idle: "Ready", thinking: "Thinking", listening: "Listening", speaking: "Speaking", working: "Thinking", error: "Ready" };
+  const map = { idle: "Ready", thinking: "Working", listening: "Listening", speaking: "Speaking", working: "Working", error: "Ready" };
   setAiChrome(map[st] || "Ready");
 }
 
@@ -474,13 +486,18 @@ function setAiChrome(label) {
   const think = document.getElementById("state-thinking");
   const speak = document.getElementById("state-speaking");
   [listen, think, speak].forEach((el) => el && el.classList.remove("active"));
-  const target = label === "Listening" ? listen : label === "Speaking" ? speak : think;
-  if (target) {
-    target.classList.add("active");
-    target.textContent = label;
+  if (label === "Listening" && listen) {
+    listen.classList.add("active");
+    return;
   }
-  if (think && label !== "Thinking" && label !== "Ready") think.textContent = "Ready";
-  if (think && (label === "Thinking" || label === "Ready")) think.textContent = label;
+  if (label === "Speaking" && speak) {
+    speak.classList.add("active");
+    return;
+  }
+  if (think) {
+    think.classList.add("active");
+    think.textContent = label === "Thinking" ? "Working" : (label || "Ready");
+  }
 }
 
 const TITLES = {
@@ -555,6 +572,12 @@ function setView(name, fromHash) {
     btn.classList.toggle("active", btn.dataset.view === name);
   });
   if (!state.sessionId) els.title.textContent = TITLES[name] || name;
+  document.body.dataset.view = name;
+  const widget = document.getElementById("system-widget");
+  if (widget) {
+    const show = name === "chat" && !state.systemDismissed;
+    widget.hidden = !show;
+  }
   closeRail();
   const loaders = {
     command: renderCommand,
@@ -1252,8 +1275,13 @@ async function streamRequest(path, payload, live) {
       throw new Error(errorMessage(data, response.statusText || "Stream failed"));
     }
     let result = null;
+    let first = true;
     await readSSE(response, (event) => {
-      if (state.developer) live.applyEvent(event);
+      if (first) {
+        first = false;
+        removeThinkingBubble();
+      }
+      if (state.developer || event.type === "approval_required" || event.type === "error") live.applyEvent(event);
       if (event.type === "result" || event.type === "stream_end") {
         if (event.type === "result") result = event;
       }
@@ -1317,9 +1345,9 @@ async function reveal(body, text) {
 function setSending(sending) {
   state.sending = sending;
   els.send.disabled = sending;
-  els.prompt.disabled = sending;
-  els.send.textContent = sending ? "Thinking" : "Send";
+  els.send.textContent = sending ? "…" : "Send";
   els.composer.setAttribute("aria-busy", sending ? "true" : "false");
+  if (els.prompt) els.prompt.disabled = false;
   if (state.thinkingTimer) {
     clearTimeout(state.thinkingTimer);
     state.thinkingTimer = null;
@@ -1701,24 +1729,31 @@ async function sendMessage(raw, source = "typed") {
   setView("chat");
   setSending(true);
   const token = state.sendToken;
-  setAvatarState("thinking");
+  setAvatarState(source === "voice" ? "thinking" : "working");
   VoiceProvider.stopSpeaking();
   els.prompt.value = "";
   addMessage("user", message);
   addThinkingBubble();
   const live = createLiveTimeline();
+  const payload = { message, session_id: state.sessionId, source };
+  if (state.attachment && state.attachment.path) {
+    payload.attachment_path = state.attachment.path;
+    if (!/\b(this|file|photo|image|picture|attach)/i.test(message)) {
+      payload.message = `${message}\n\n[Attached ${state.attachment.filename || state.attachment.path}]`;
+    }
+  }
   try {
     let data = null;
     try {
-      data = await streamRequest("/api/chat/stream", { message, session_id: state.sessionId, source }, live);
+      data = await streamRequest("/api/chat/stream", payload, live);
     } catch (_error) {
       if (state.sendToken !== token) return;
       const fallbackAbort = new AbortController();
-      const fallbackTimer = setTimeout(() => fallbackAbort.abort(), 20000);
+      const fallbackTimer = setTimeout(() => fallbackAbort.abort(), 12000);
       try {
         data = await api("/api/chat", {
           method: "POST",
-          body: JSON.stringify({ message, session_id: state.sessionId, source }),
+          body: JSON.stringify(payload),
           signal: fallbackAbort.signal,
         });
       } finally {
@@ -1754,26 +1789,36 @@ async function sendMessage(raw, source = "typed") {
     els.title.textContent = data.session.title;
     els.context.textContent = `Session · ${data.session.title}`;
 
-    if ((state.voiceOutput || state.voiceMode) && data.reply) {
-      speakAssistantReply(data.reply);
+    if ((state.voiceOutput || (source === "voice" && state.voiceMode)) && data.reply) {
+      speakAssistantReply(data.reply, source);
     } else {
       onVoiceTurnComplete();
     }
 
-    await loadSessions();
-    await loadMemory();
-    await loadActivity();
-    await loadRunHistory();
-    await loadOperatorPresence();
-    await loadApprovalQueue();
-    await loadJobs();
+    Promise.allSettled([
+      loadSessions(),
+      loadMemory(),
+      loadActivity(),
+      loadRunHistory(),
+      loadOperatorPresence(),
+      loadApprovalQueue(),
+      loadJobs(),
+    ]);
     if (window.KryptonSignal) window.KryptonSignal.reload();
     const usedScene = (data.tool_calls || []).some((call) => isSceneTool(call.name) && call.ok !== false);
     if (usedScene) await refreshScene(true);
-    const usedCode = (data.tool_calls || []).some((call) => ["write_file", "scaffold_project"].includes(call.name) && call.ok !== false);
-    if (usedCode) setView("code");
+    const usedCode = (data.tool_calls || []).some((call) => ["write_file", "scaffold_project", "run_python"].includes(call.name) && call.ok !== false);
+    if (usedCode) {
+      const created = (data.tool_calls || []).find((call) => call.name === "scaffold_project" && call.ok !== false);
+      const entry = created && created.result && (created.result.entry || (created.result.written || [])[0]);
+      if (entry) {
+        state.filePath = entry;
+        if (!state.tabs.includes(entry)) state.tabs.push(entry);
+      }
+      setView("code");
+    }
     const usedWeb = (data.tool_calls || []).some((call) => ["web_search", "get_news", "read_webpage", "read_article"].includes(call.name) && call.ok !== false);
-    if (usedWeb && !usedScene && !usedCode) setView("pulse");
+    if (usedWeb && state.view === "pulse") renderPulse();
   } catch (error) {
     if (state.sendToken !== token) return;
     live.applyEvent({ type: "error", message: error.message });
@@ -2011,8 +2056,10 @@ async function renderCode() {
     }
   }
   const dirty = !!state.dirty[state.filePath];
+  const htmlPreview = findHtmlPreview(files);
+  const showPreview = Boolean(htmlPreview);
   root.innerHTML = `
-    <div class="code-layout">
+    <div class="code-layout ${showPreview ? "has-preview" : "no-preview"}">
       <div class="code-toolbar">
         <button id="run-file" type="button">Run</button>
         <button id="stop-preview" type="button">Stop</button>
@@ -2020,6 +2067,7 @@ async function renderCode() {
         <button id="preview-file" type="button">Preview</button>
         <button id="new-file-btn" type="button">New File</button>
         <button id="export-file" type="button">Export</button>
+        <button id="delete-file" type="button">Delete</button>
         <button id="ai-file" type="button">Ask KRYPTON</button>
       </div>
       <div class="file-list">
@@ -2035,7 +2083,7 @@ async function renderCode() {
         <div class="editor-meta muted">${escapeHtml(state.filePath)} · ${dirty ? "unsaved" : "saved"}</div>
         <textarea id="editor" class="editor" spellcheck="false"></textarea>
       </div>
-      <div class="preview-pane">
+      <div class="preview-pane${showPreview ? "" : " collapsed"}">
         <h2>Live Preview</h2>
         <iframe id="live-preview" title="Live preview" sandbox="allow-scripts allow-same-origin"></iframe>
       </div>
@@ -2099,9 +2147,14 @@ async function renderCode() {
     }
     await loadActivity();
   };
-  document.getElementById("run-file").onclick = () => {
-    if (state.filePath.endsWith(".py")) runTerm(`python3 ${state.filePath}`);
-    else updateLivePreview(files);
+  document.getElementById("run-file").onclick = async () => {
+    if (state.filePath.endsWith(".py")) {
+      try {
+        await runTerm(`python3 ${state.filePath}`);
+      } catch (_error) {
+        await runTerm(`python ${state.filePath}`);
+      }
+    } else updateLivePreview(files);
   };
   const previewBtn = document.getElementById("preview-file");
   if (previewBtn) previewBtn.onclick = () => updateLivePreview(files);
@@ -2118,22 +2171,56 @@ async function renderCode() {
     a.download = (state.filePath || "file").split("/").pop();
     a.click();
   };
+  const deleteBtn = document.getElementById("delete-file");
+  if (deleteBtn) {
+    deleteBtn.onclick = async () => {
+      const path = state.filePath;
+      if (!path || !window.confirm(`Delete ${path}?`)) return;
+      try {
+        await api(`/api/workspace/file?path=${encodeURIComponent(path)}`, { method: "DELETE" });
+        state.tabs = state.tabs.filter((tab) => tab !== path);
+        delete state.buffers[path];
+        delete state.dirty[path];
+        state.filePath = state.tabs[0] || "main.py";
+        await renderCode();
+      } catch (error) {
+        const out = document.getElementById("term-out");
+        if (out) out.textContent = `delete failed: ${error.message}`;
+      }
+    };
+  }
   const newBtn = document.getElementById("new-file-btn");
   if (newBtn) newBtn.onclick = () => document.getElementById("new-path") && document.getElementById("new-path").focus();
   document.getElementById("ai-file").onclick = () => sendMessage(`Explain and review this workspace file ${state.filePath}:\n\n${editor.value.slice(0, 2500)}`);
   updateLivePreview(files);
 }
 
+function findHtmlPreview(files) {
+  return (files || []).find((item) => item.kind === "file" && item.path.endsWith("index.html") && item.path.startsWith("projects/"))
+    || (state.filePath && state.filePath.endsWith(".html") ? { path: state.filePath } : null);
+}
+
+function setPreviewVisible(show) {
+  const layout = document.querySelector("#view-code .code-layout");
+  const pane = document.querySelector("#view-code .preview-pane");
+  if (layout) {
+    layout.classList.toggle("has-preview", !!show);
+    layout.classList.toggle("no-preview", !show);
+  }
+  if (pane) pane.classList.toggle("collapsed", !show);
+}
+
 function updateLivePreview(files) {
   const frame = document.getElementById("live-preview");
-  if (!frame) return;
-  const htmlFile = (files || []).find((item) => item.kind === "file" && item.path.endsWith("index.html") && item.path.startsWith("projects/"))
-    || (state.filePath && state.filePath.endsWith(".html") ? { path: state.filePath } : null);
+  const htmlFile = findHtmlPreview(files);
   const path = htmlFile && htmlFile.path;
   if (!path) {
-    frame.srcdoc = "<p style='padding:16px;font-family:sans-serif;color:#445'>Open an HTML file or generate a web project to see a live preview.</p>";
+    setPreviewVisible(false);
+    if (frame) frame.srcdoc = "";
     return;
   }
+  setPreviewVisible(true);
+  if (!frame) return;
   const html = state.buffers[path] || "";
   const dir = path.split("/").slice(0, -1).join("/");
   const cssPath = `${dir}/styles.css`;
@@ -2379,6 +2466,7 @@ async function renderSettings() {
       state.voiceOutput = form.voice_output.checked;
       localStorage.setItem("krypton.voiceOutput", state.voiceOutput ? "true" : "false");
       updateVoiceButtons();
+      NativeVoice.setTtsEnabled(!!state.voiceOutput);
     }
     const payload = {
       llm_model: form.llm_model.value,
@@ -2460,6 +2548,16 @@ function updateVoiceButtons() {
     els.voiceOutputBtn.classList.toggle("active", state.voiceOutput);
     els.voiceOutputBtn.title = state.voiceOutput ? "Voice output active (click to mute)" : "Voice output muted (click to enable)";
   }
+  if (els.voiceOutToggle) {
+    els.voiceOutToggle.textContent = state.voiceOutput ? "Voice On" : "Voice Off";
+    els.voiceOutToggle.classList.toggle("active", state.voiceOutput);
+    els.voiceOutToggle.title = state.voiceOutput
+      ? "Spoken replies on for typed chat"
+      : "Typed chat stays silent. Mic still speaks after you talk.";
+  }
+  if (NativeVoice.bridge && NativeVoice.bridge.setTtsEnabled) {
+    NativeVoice.setTtsEnabled(!!state.voiceOutput);
+  }
 }
 
 function toggleVoiceInput(targetInputEl) {
@@ -2478,9 +2576,7 @@ function toggleVoiceInput(targetInputEl) {
   }
   state.voiceMode = true;
   state.voicePaused = false;
-  state.voiceOutput = true;
   state.nativeVoice = NativeVoice.available();
-  localStorage.setItem("krypton.voiceOutput", "true");
   state.silenceRetries = 0;
   updateVoiceButtons();
   setVoiceChrome();
@@ -2501,13 +2597,14 @@ if (els.voiceInputBtn) {
 if (els.chatVoiceBtn) {
   els.chatVoiceBtn.onclick = () => toggleVoiceInput(els.prompt);
 }
-if (els.voiceOutputBtn) {
-  els.voiceOutputBtn.onclick = () => {
+if (els.voiceOutToggle) {
+  els.voiceOutToggle.onclick = () => {
     state.voiceOutput = !state.voiceOutput;
     localStorage.setItem("krypton.voiceOutput", state.voiceOutput ? "true" : "false");
     updateVoiceButtons();
     if (!state.voiceOutput) {
       VoiceProvider.stopSpeaking();
+      if (nativeVoiceActive()) NativeVoice.stopSpeaking();
     }
   };
 }
@@ -2542,7 +2639,7 @@ window.addEventListener("hashchange", () => {
 });
 
 boot();
-setInterval(loadHealth, 20000);
+setInterval(loadHealth, 45000);
 
 function applyDeveloperMode(on) {
   state.developer = !!on;
@@ -2593,10 +2690,20 @@ function bindProductionChrome() {
   if (attach && fileInput) {
     attach.onclick = () => fileInput.click();
     fileInput.onchange = async () => {
-      const file = fileInput.files && fileInput.files[0];
-      if (!file) return;
-      await handleAttachment(file);
+      const files = Array.from((fileInput.files && fileInput.files) || []);
+      for (const file of files) {
+        await handleAttachment(file);
+      }
       fileInput.value = "";
+    };
+  }
+  const sysHide = document.getElementById("sys-hide");
+  if (sysHide) {
+    sysHide.onclick = () => {
+      state.systemDismissed = true;
+      localStorage.setItem("krypton.systemCard", "off");
+      const widget = document.getElementById("system-widget");
+      if (widget) widget.hidden = true;
     };
   }
   const sysExpand = document.getElementById("sys-expand");
@@ -2640,10 +2747,25 @@ function bindProductionChrome() {
   if (hand) hand.onclick = () => toggleHandControl();
   const camBtn = document.getElementById("camera-btn");
   if (camBtn) camBtn.onclick = () => openCameraCapture();
+  const cameraFront = document.getElementById("camera-front");
+  const cameraRear = document.getElementById("camera-rear");
+  if (cameraFront) cameraFront.onclick = () => startCamera("user");
+  if (cameraRear) cameraRear.onclick = () => startCamera("environment");
   const cameraCancel = document.getElementById("camera-cancel");
   if (cameraCancel) cameraCancel.onclick = () => closeCameraCapture();
   const cameraShot = document.getElementById("camera-shot");
   if (cameraShot) cameraShot.onclick = () => captureCameraFrame();
+  const sceneForm = document.getElementById("scene-command");
+  if (sceneForm) {
+    sceneForm.onsubmit = (event) => {
+      event.preventDefault();
+      const input = document.getElementById("scene-command-input");
+      const text = ((input && input.value) || "").trim();
+      if (!text) return;
+      input.value = "";
+      sendMessage(text);
+    };
+  }
   const exitCancel = document.getElementById("exit-cancel");
   const exitConfirm = document.getElementById("exit-confirm");
   if (exitCancel) exitCancel.onclick = () => { document.getElementById("exit-modal").hidden = true; };
@@ -2652,6 +2774,22 @@ function bindProductionChrome() {
     else window.close();
   };
   window.KryptonExit = { request() { document.getElementById("exit-modal").hidden = false; } };
+}
+
+function showAttachChip(analysis) {
+  const chip = document.getElementById("attach-chip");
+  if (!chip) return;
+  const name = (analysis && (analysis.filename || analysis.path)) || "file";
+  chip.hidden = false;
+  chip.innerHTML = `<span>📎 ${escapeHtml(name)}</span><button type="button" class="tiny ghost" id="attach-clear">✕</button>`;
+  const clear = document.getElementById("attach-clear");
+  if (clear) {
+    clear.onclick = () => {
+      state.attachment = null;
+      chip.hidden = true;
+      chip.innerHTML = "";
+    };
+  }
 }
 
 async function handleAttachment(file) {
@@ -2672,8 +2810,8 @@ async function handleAttachment(file) {
     state.attachment = analysis;
     const ctx = document.getElementById("chat-context");
     if (ctx) ctx.textContent = `Attached ${file.name}`;
-    addMessage("user", `Attached ${file.name}`);
-    addMessage("assistant", analysis.summary || "I stored the file. Ask me to summarize it.");
+    showAttachChip(analysis);
+    addMessage("assistant", analysis.summary || `Attached ${file.name}. Ask me about it.`);
   } catch (error) {
     addMessage("assistant", `I couldn't read that file: ${error.message}`, [], "error");
   }
@@ -2745,7 +2883,10 @@ function closeCameraCapture() {
     state.cameraStream = null;
   }
   const video = document.getElementById("camera-preview");
-  if (video) video.srcObject = null;
+  if (video) {
+    video.srcObject = null;
+    video.classList.remove("mirror");
+  }
 }
 
 async function captureCameraFrame() {
@@ -2769,27 +2910,42 @@ async function captureCameraFrame() {
   }
 }
 
-async function openCameraCapture() {
-  const modal = document.getElementById("camera-modal");
+async function startCamera(facing) {
+  state.cameraFacing = facing || state.cameraFacing || "environment";
   const video = document.getElementById("camera-preview");
   const status = document.getElementById("camera-status");
-  if (modal) modal.hidden = false;
-  if (status) status.textContent = "Requesting camera permission…";
+  if (state.cameraStream) {
+    state.cameraStream.getTracks().forEach((track) => track.stop());
+    state.cameraStream = null;
+  }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     if (status) status.textContent = "Camera capture is not available in this WebView.";
     return;
   }
+  if (status) status.textContent = "Requesting camera permission…";
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: state.cameraFacing } },
+      audio: false,
+    });
     state.cameraStream = stream;
     if (video) {
+      video.classList.toggle("mirror", state.cameraFacing === "user");
       video.srcObject = stream;
       video.setAttribute("playsinline", "true");
       await video.play();
     }
-    if (status) status.textContent = "Camera is ready. Capture a photo, or cancel.";
+    if (status) status.textContent = state.cameraFacing === "user"
+      ? "Front camera ready. Preview is mirrored; the saved photo is not."
+      : "Rear camera ready. Capture a photo, or cancel.";
   } catch (error) {
     if (status) status.textContent = `Camera permission was denied or unavailable. ${error.message}`;
     addMessage("assistant", `Camera permission was denied or unavailable. ${error.message}`, [], "error");
   }
+}
+
+async function openCameraCapture() {
+  const modal = document.getElementById("camera-modal");
+  if (modal) modal.hidden = false;
+  await startCamera(state.cameraFacing || "environment");
 }

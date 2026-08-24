@@ -55,7 +55,7 @@ READ_ONLY_TOOLS = {
     "device_status",
     "deny_sensitive_action",
 }
-LOW_RISK_TOOLS = {"remember", "device_control", "open_settings", "open_app", "open_url", "import_3d_asset"}
+LOW_RISK_TOOLS = {"remember", "device_control", "open_settings", "open_app", "open_url", "import_3d_asset", "run_python"}
 MODIFY_TOOLS = {"forget", "write_file", "clear_memory"}
 DESTRUCTIVE_TOOLS = {"delete_file"}
 
