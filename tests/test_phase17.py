@@ -41,7 +41,7 @@ def make_client(tmp_path: Path) -> TestClient:
 def test_phase17_health_and_version(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "17.0.0"
+    assert health["version"] == __version__
     assert "display_3d_object" in health["tools"]
     assert "get_news" in health["tools"]
     assert "write_file" in health["tools"]

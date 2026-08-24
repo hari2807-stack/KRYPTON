@@ -7,6 +7,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from backend import __version__
 from backend.agent import AgentContext, KryptonAgent
 from backend.config import Settings
 from backend.main import create_app
@@ -193,6 +194,6 @@ def test_cancel_awaiting_approval_does_not_write(tmp_path: Path) -> None:
 def test_health_version_phase6(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "16.0.0"
+    assert health["version"] == __version__
     assert health["streaming"] == "sse"
     assert "cancelled" in health["run_states"]

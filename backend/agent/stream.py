@@ -47,6 +47,7 @@ def sse_response(run: Callable[[Callable[[dict[str, Any]], None]], dict[str, Any
                     "mode": box["result"].get("mode"),
                     "tool_calls": box["result"].get("tool_calls"),
                     "execution": box["result"].get("execution"),
+                    "dispatch": box["result"].get("dispatch"),
                     "error": box["result"].get("error"),
                 }
             )

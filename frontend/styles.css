@@ -123,6 +123,7 @@ h2 { margin: 0 0 8px; font-size: 11px; letter-spacing: 0.16em; text-transform: u
 .title-block { display: flex; align-items: center; gap: 10px; }
 .dot { margin-left: 8px; color: var(--muted); font-size: 12px; }
 .dot.ok { color: var(--accent); }
+.dot.warn { color: #e0c56b; }
 .dot.bad { color: var(--danger); }
 .omni { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
 input, textarea {
@@ -250,6 +251,19 @@ textarea { resize: none; min-height: 48px; }
 .card h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--muted); letter-spacing: 0.08em; text-transform: uppercase; }
 .stat { font-family: "IBM Plex Mono", monospace; color: var(--text); font-size: 28px; letter-spacing: -0.03em; }
 .muted { color: var(--muted); font-size: 13px; line-height: 1.45; }
+.badge {
+  display: inline-block;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.badge.healthy { color: var(--accent); border-color: #2c5a45; }
+.badge.degraded { color: #e0c56b; border-color: #5a4e2c; }
+.badge.tripped, .badge.unavailable, .badge.failed { color: var(--danger); border-color: #5a2c32; }
 .live-list { display: grid; gap: 8px; }
 
 .code-layout { display: grid; grid-template-columns: 220px 1fr; min-height: 0; flex: 1; }

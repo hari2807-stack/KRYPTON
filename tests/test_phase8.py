@@ -4,6 +4,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from backend import __version__
 from backend.agent import AgentContext, KryptonAgent
 from backend.agent.context_engine import MAX_MEMORIES, MAX_MESSAGES, build_operator_context
 from backend.agent.core import LocalReasoner
@@ -139,7 +140,7 @@ def test_simple_math_stays_concise(tmp_path: Path) -> None:
 def test_health_version_phase8(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "16.0.0"
+    assert health["version"] == __version__
     assert "UNDERSTANDING" in health["operator_states"]
     assert set(OPERATOR_STATES) <= set(health["operator_states"])
     chat = client.post("/api/chat", json={"message": "calculate 2+2"})

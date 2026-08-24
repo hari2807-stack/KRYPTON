@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from backend import __version__
 from backend.agent import AgentContext, KryptonAgent
 from backend.agent.memory import MemoryStore
 from backend.config import Settings
@@ -177,5 +178,5 @@ def test_streaming_still_works_and_persists(tmp_path: Path) -> None:
 def test_health_version_phase7(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "16.0.0"
+    assert health["version"] == __version__
     assert health["streaming"] == "sse"
