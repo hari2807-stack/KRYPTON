@@ -489,9 +489,54 @@
       if (partOn("shaft") || partOn("engine")) {
         lines.push(0, 0, -s * 0.7, 0, 0, s * 0.7);
       }
+    } else if (t.includes("pen") || t.includes("pencil")) {
+      pushBox(triangles, -s * 0.08, -s * 0.7, -s * 0.08, s * 0.08, s * 0.55, s * 0.08);
+      pushBoxEdges(lines, -s * 0.08, -s * 0.7, -s * 0.08, s * 0.08, s * 0.55, s * 0.08);
+      triangles.push(-s * 0.08, -s * 0.7, 0, s * 0.08, -s * 0.7, 0, 0, -s * 1.05, 0);
+      pushBox(triangles, -s * 0.1, s * 0.4, -s * 0.1, s * 0.1, s * 0.85, s * 0.1);
+    } else if (t.includes("heart")) {
+      pushSphere(triangles, s * 0.32, -s * 0.22, s * 0.22, 0, 5, 8);
+      pushSphere(triangles, s * 0.32, s * 0.22, s * 0.22, 0, 5, 8);
+      triangles.push(-s * 0.5, s * 0.05, 0, s * 0.5, s * 0.05, 0, 0, -s * 0.7, 0);
+      triangles.push(-s * 0.35, s * 0.2, s * 0.12, s * 0.35, s * 0.2, s * 0.12, 0, -s * 0.55, 0);
+    } else if (t.includes("brain")) {
+      pushSphere(triangles, s * 0.48, 0, s * 0.05, 0, 6, 8);
+      for (let i = 0; i < 10; i++) {
+        const a = (i / 10) * Math.PI * 2;
+        lines.push(Math.cos(a) * s * 0.2, s * 0.1, Math.sin(a) * s * 0.2, Math.cos(a) * s * 0.45, s * 0.35, Math.sin(a) * s * 0.35);
+      }
+    } else if (t.includes("satellite")) {
+      pushBox(triangles, -s * 0.22, -s * 0.18, -s * 0.22, s * 0.22, s * 0.18, s * 0.22);
+      pushBoxEdges(lines, -s * 0.22, -s * 0.18, -s * 0.22, s * 0.22, s * 0.18, s * 0.22);
+      pushBox(triangles, -s * 0.85, -s * 0.04, -s * 0.28, -s * 0.28, s * 0.04, s * 0.28);
+      pushBox(triangles, s * 0.28, -s * 0.04, -s * 0.28, s * 0.85, s * 0.04, s * 0.28);
+      lines.push(0, s * 0.18, 0, 0, s * 0.7, 0);
+    } else if (t.includes("atom") || t.includes("molecule")) {
+      pushSphere(triangles, s * 0.16, 0, 0, 0, 5, 8);
+      [0.45, 0.62].forEach((ring, idx) => {
+        for (let j = 0; j < 16; j++) {
+          const a1 = (j * Math.PI) / 8 + idx;
+          const a2 = ((j + 1) * Math.PI) / 8 + idx;
+          lines.push(Math.cos(a1) * s * ring, Math.sin(a1) * s * ring * 0.35, Math.sin(a1) * s * ring * 0.2, Math.cos(a2) * s * ring, Math.sin(a2) * s * ring * 0.35, Math.sin(a2) * s * ring * 0.2);
+        }
+        pushSphere(triangles, s * 0.07, Math.cos(idx) * s * ring, 0, Math.sin(idx) * s * ring, 3, 5);
+      });
+    } else if (t.includes("city") || t.includes("skyline")) {
+      [[-0.6, 0.4], [-0.2, 0.7], [0.15, 0.5], [0.5, 0.85], [-0.45, 0.25]].forEach(([x, h], i) => {
+        const w = s * (0.12 + (i % 3) * 0.04);
+        pushBox(triangles, x * s - w, -s * 0.5, -w, x * s + w, -s * 0.5 + h * s, w);
+      });
+    } else if (t.includes("human") || t.includes("person") || t.includes("man")) {
+      pushSphere(triangles, s * 0.16, 0, s * 0.55, 0, 5, 6);
+      pushBox(triangles, -s * 0.18, -s * 0.05, -s * 0.1, s * 0.18, s * 0.4, s * 0.1);
+      pushBox(triangles, -s * 0.32, -s * 0.02, -s * 0.06, -s * 0.2, s * 0.35, s * 0.06);
+      pushBox(triangles, s * 0.2, -s * 0.02, -s * 0.06, s * 0.32, s * 0.35, s * 0.06);
+      pushBox(triangles, -s * 0.14, -s * 0.55, -s * 0.07, -s * 0.04, -s * 0.05, s * 0.07);
+      pushBox(triangles, s * 0.04, -s * 0.55, -s * 0.07, s * 0.14, -s * 0.05, s * 0.07);
     } else {
-      pushBox(triangles, -s, -s, -s, s, s, s);
-      pushBoxEdges(lines, -s, -s, -s, s, s, s);
+      pushBox(triangles, -s * 0.45, -s * 0.35, -s * 0.45, s * 0.45, s * 0.35, s * 0.45);
+      pushBoxEdges(lines, -s * 0.45, -s * 0.35, -s * 0.45, s * 0.45, s * 0.35, s * 0.45);
+      pushSphere(triangles, s * 0.22, 0, s * 0.5, 0, 5, 6);
     }
 
     const lineCol = [];
@@ -743,19 +788,14 @@
     const mode = useGl ? "webgl" : "canvas";
     if (sceneState && (sceneState.objects || []).length) {
       const sel = sceneState.selected || sceneState.objects[sceneState.objects.length - 1];
-      hud.textContent = `Hologram: ${(sel.name || "object").toUpperCase()} · ${sel.material || "hologram"} · ${mode} · ${RENDER_QUALITY} · drag orbit · shift-drag pan · wheel zoom · click to select`;
+      hud.textContent = (sel.name || "object").toUpperCase() + " · drag to orbit · pinch/wheel zoom";
       return;
     }
     if (activeModel) {
-      hud.textContent = `3D Object: ${activeModel.name.toUpperCase()} (scale ${activeModel.scale}) · ${mode} · drag to orbit / wheel to zoom`;
+      hud.textContent = `${activeModel.name.toUpperCase()} · drag to orbit`;
       return;
     }
-    const node = nodes[selected];
-    if (!node) {
-      hud.textContent = `Signal space · ${mode} · drag to orbit`;
-      return;
-    }
-    hud.textContent = `${node.label} · ${node.detail || "live"} · ${mode} · drag orbit · shift-drag pan · click a node`;
+    hud.textContent = "Empty 3D Studio · ask KRyPTON to create something";
   }
 
   async function loadNodes() {
@@ -825,67 +865,63 @@
   function sceneGeometry() {
     const linePos = [];
     const lineCol = [];
-    particles.forEach((p, i) => {
-      const t = pulse * p.s * 40 + i;
-      const x = p.x + Math.sin(t) * 0.03;
-      const y = p.y + Math.cos(t * 0.7) * 0.02;
-      const glow = 0.45 + activityLevel * 0.4;
-      linePos.push(x, y, p.z, x + 0.04, y + 0.03, p.z);
-      lineCol.push(0.35 + glow * 0.2, 0.7, 0.75, 0.35 + glow * 0.2, 0.7, 0.75);
-    });
-    const wire = [
-      [0.95, 0, 0], [-0.95, 0, 0], [0, 0.95, 0], [0, -0.95, 0], [0, 0, 0.95], [0, 0, -0.95],
-    ];
-    const edges = [[0, 2], [0, 3], [0, 4], [0, 5], [1, 2], [1, 3], [1, 4], [1, 5], [2, 4], [2, 5], [3, 4], [3, 5]];
-    edges.forEach(([a, b]) => {
-      linePos.push(...wire[a], ...wire[b]);
-      lineCol.push(0.4, 0.92, 0.68, 0.4, 0.92, 0.68);
-    });
-    nodes.forEach((node, index) => {
-      if (index === 0) return;
-      linePos.push(0, 0.08, 0, node.x, node.y, node.z);
-      lineCol.push(0.25, 0.65, 0.48, node.c[0], node.c[1], node.c[2]);
-    });
+    const hasScene = !!(sceneState && (sceneState.objects || []).length);
+    const showDecor = Boolean(window.KryptonStudioDecor);
+    if (showDecor) {
+      particles.forEach((p, i) => {
+        const t = pulse * p.s * 40 + i;
+        const x = p.x + Math.sin(t) * 0.03;
+        const y = p.y + Math.cos(t * 0.7) * 0.02;
+        const glow = 0.45 + activityLevel * 0.4;
+        linePos.push(x, y, p.z, x + 0.04, y + 0.03, p.z);
+        lineCol.push(0.35 + glow * 0.2, 0.7, 0.75, 0.35 + glow * 0.2, 0.7, 0.75);
+      });
+      const wire = [
+        [0.95, 0, 0], [-0.95, 0, 0], [0, 0.95, 0], [0, -0.95, 0], [0, 0, 0.95], [0, 0, -0.95],
+      ];
+      const edges = [[0, 2], [0, 3], [0, 4], [0, 5], [1, 2], [1, 3], [1, 4], [1, 5], [2, 4], [2, 5], [3, 4], [3, 5]];
+      edges.forEach(([a, b]) => {
+        linePos.push(...wire[a], ...wire[b]);
+        lineCol.push(0.4, 0.92, 0.68, 0.4, 0.92, 0.68);
+      });
+    }
     const triPos = [];
     const triCol = [];
-    nodes.forEach((node, index) => {
-      const beat = index === selected ? 1.25 + Math.sin(pulse * 2.4) * 0.2 : 1;
-      const s = 0.09 * beat;
-      const verts = [
-        [node.x, node.y + s, node.z],
-        [node.x + s, node.y, node.z],
-        [node.x, node.y - s, node.z],
-        [node.x, node.y + s, node.z],
-        [node.x - s, node.y, node.z],
-        [node.x, node.y - s, node.z],
-        [node.x, node.y, node.z + s],
-        [node.x + s, node.y, node.z],
-        [node.x, node.y, node.z - s],
-      ];
-      verts.forEach((v) => {
-        triPos.push(...v);
-        triCol.push(node.c[0], node.c[1], node.c[2]);
+    if (showDecor) {
+      nodes.forEach((node, index) => {
+        if (index === 0) return;
+        linePos.push(0, 0.08, 0, node.x, node.y, node.z);
+        lineCol.push(0.25, 0.65, 0.48, node.c[0], node.c[1], node.c[2]);
       });
-    });
-    if (sceneState && (sceneState.objects || []).length) {
-      const lighting = sceneLighting();
-      const dir = lighting.key_dir || [0.42, 0.85, 0.28];
-      const llen = Math.hypot(dir[0], dir[1], dir[2]) || 1;
-      const lx = (dir[0] / llen) * 1.65;
-      const ly = (dir[1] / llen) * 1.65;
-      const lz = (dir[2] / llen) * 1.65;
-      const grid = 1.05;
-      for (let g = -1; g <= 1; g += 1) {
-        const t = g * 0.52;
-        linePos.push(-grid, -0.72, t, grid, -0.72, t);
-        lineCol.push(0.06, 0.14, 0.18, 0.06, 0.14, 0.18);
-        linePos.push(t, -0.72, -grid, t, -0.72, grid);
-        lineCol.push(0.06, 0.14, 0.18, 0.06, 0.14, 0.18);
-      }
-      linePos.push(lx, ly, lz, 0, 0.2, 0);
-      lineCol.push(1, 0.92, 0.62, 0.35, 0.28, 0.12);
-      linePos.push(lx - 0.08, ly, lz, lx + 0.08, ly, lz, lx, ly - 0.08, lz, lx, ly + 0.08, lz);
-      lineCol.push(1, 0.95, 0.7, 1, 0.95, 0.7, 1, 0.95, 0.7, 1, 0.95, 0.7);
+      nodes.forEach((node, index) => {
+        const beat = index === selected ? 1.25 + Math.sin(pulse * 2.4) * 0.2 : 1;
+        const s = 0.09 * beat;
+        const verts = [
+          [node.x, node.y + s, node.z],
+          [node.x + s, node.y, node.z],
+          [node.x, node.y - s, node.z],
+          [node.x, node.y + s, node.z],
+          [node.x - s, node.y, node.z],
+          [node.x, node.y - s, node.z],
+          [node.x, node.y, node.z + s],
+          [node.x + s, node.y, node.z],
+          [node.x, node.y, node.z - s],
+        ];
+        verts.forEach((v) => {
+          triPos.push(...v);
+          triCol.push(node.c[0], node.c[1], node.c[2]);
+        });
+      });
+    }
+    const grid = 1.15;
+    for (let g = -2; g <= 2; g += 1) {
+      const t = g * 0.38;
+      linePos.push(-grid, -0.72, t, grid, -0.72, t);
+      lineCol.push(0.05, 0.16, 0.22, 0.05, 0.16, 0.22);
+      linePos.push(t, -0.72, -grid, t, -0.72, grid);
+      lineCol.push(0.05, 0.16, 0.22, 0.05, 0.16, 0.22);
+    }
+    if (hasScene) {
       sceneState.objects.forEach((obj) => {
         if (obj.visible === false) return;
         const col = hexToRgb(obj.color || "#5fe0a5");
@@ -1115,7 +1151,20 @@
   }
   window.addEventListener("resize", resize);
 
-  window.KryptonSignal = { resize, reload: loadNodes, set3DObject, applyScene, onPickObject: null, quality: RENDER_QUALITY, QUALITY_LEVELS: ["HIGH", "MEDIUM", "LOW"] };
+  window.KryptonSignal = {
+    resize,
+    reload: loadNodes,
+    set3DObject,
+    applyScene,
+    onPickObject: null,
+    quality: RENDER_QUALITY,
+    QUALITY_LEVELS: ["HIGH", "MEDIUM", "LOW"],
+    resetCamera() { yaw = 0.55; pitch = 0.32; distance = 3.15; panX = 0; panY = 0; },
+    fitObject() { distance = 2.6; panX = 0; panY = 0; },
+    zoom(delta) { distance = Math.min(7.5, Math.max(1.4, distance + delta)); },
+    orbit(dx, dy) { yaw += dx; pitch = Math.max(-1.2, Math.min(1.2, pitch + dy)); },
+    pan(dx, dy) { panX += dx; panY += dy; },
+  };
   seedParticles();
   resize();
   updateHud();

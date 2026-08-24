@@ -6,6 +6,8 @@ import time
 from typing import Any, Callable
 
 from .android import plan_device_steps
+from .coding import detect_project_request
+from .conversation import conversational_reply, detect_language
 from .scene import plan_scene_steps
 from .context_engine import build_operator_context, compact_context_for_llm, context_event_payload
 from .decompose import PlanError, make_subgoal, registered_capabilities, subgoals_from_steps, topological_order
@@ -29,15 +31,13 @@ from .tools import ToolError
 from .verify import verify_subgoal
 
 
-SYSTEM_PROMPT = """You are KRYPTON, a precise local-first AI agent.
-Work in a loop: understand intent, plan, select tools, execute, observe, then continue or verify.
-Use tools when they improve correctness: math, time, memory, planning, workspace files, web search, holographic 3D workspace, and Android device control.
-write_file and delete_file change the user's machine and will pause for approval.
-Android radios (Wi-Fi, Bluetooth, hotspot) must open official Settings; never bypass OS security.
-Opening a URL is allowed; do not autonomously act on websites.
-Remember durable user facts with the remember tool.
-If a tool fails, explain the error and continue with the best available answer.
-Keep replies concise, structured, and actionable.
+SYSTEM_PROMPT = """You are KRyPTON, a personal AI assistant.
+Talk like a capable human partner. Match the user's language: English, Hindi, or Hinglish.
+Use tools when they improve correctness: math, time, memory, files, web search, news/article reading, holographic 3D, coding projects, and Android device control.
+Never dump INTENT, PLAN, RISK, tool names, or raw JSON to the user unless they ask for diagnostics.
+Never invent inaccessible article content. Never claim a 3D object or project was created unless a tool actually created it.
+write_file and delete_file pause for approval. Project scaffolding stays inside the sandbox.
+If a tool fails, explain honestly and continue with the best available answer.
 """
 
 
@@ -1631,7 +1631,7 @@ class LocalReasoner:
             if key:
                 steps.append({"name": "forget", "arguments": {"key": key}})
 
-        if "list memory" in lower or "show memory" in lower or "what do you know" in lower:
+        if "list memory" in lower or "show memory" in lower or "what do you know" in lower or "what do you remember" in lower:
             scope = ""
             if "project" in lower:
                 scope = "project"
@@ -1687,18 +1687,37 @@ class LocalReasoner:
             steps.append({"name": "read_file", "arguments": {"path": read_match.group(1).strip()}})
 
         # Phase 17/21: 3D holographic workspace (spawn, edit, import, code)
-        steps.extend(plan_scene_steps(text, scene=getattr(self.agent.ctx, "scene", None)))
+        project = detect_project_request(text)
+        if project:
+            steps.append({"name": "build_project", "arguments": {"kind": project["kind"], "name": project["name"]}})
+        else:
+            steps.extend(plan_scene_steps(text, scene=getattr(self.agent.ctx, "scene", None)))
         scene_planned = any(step["name"] in {"display_3d_object", "edit_3d_scene", "search_3d_asset", "import_3d_asset", "run_scene_code"} for step in steps)
 
-        # Phase 17: News Reader
-        if has_word("news", "headlines") or "latest news" in lower or "news summary" in lower:
+        # News + article reading
+        if has_word("news", "headlines") or "latest news" in lower or "news summary" in lower or re.search(r"\b(khabar|samachar)\b", lower):
             news_topic = re.sub(
-                r"^(please\s+)?(get|read|show|tell me|fetch|what is the|what's the|find)?\s*(latest|recent)?\s*(news|headlines)\s*(about|on|for)?\s*",
+                r"^(please\s+)?(get|read|show|tell me|fetch|what is the|what's the|find|search)?\s*(latest|recent)?\s*(news|headlines|khabar|samachar)\s*(about|on|for)?\s*",
                 "",
                 text,
                 flags=re.I,
             ).strip(" ?.")
+            if "ai" in lower or "artificial" in lower:
+                news_topic = news_topic or "artificial intelligence"
             steps.append({"name": "get_news", "arguments": {"query": news_topic or "artificial intelligence"}})
+        if re.search(r"\b(read (the )?(first|1st|this|the) article|explain (the|this) article|read this news)\b", lower):
+            index = 0
+            num = re.search(r"\b(first|1st|second|2nd|third|3rd|#?(\d+))\b", lower)
+            mapping = {"first": 0, "1st": 0, "second": 1, "2nd": 1, "third": 2, "3rd": 2}
+            if num:
+                if num.group(2):
+                    index = max(0, int(num.group(2)) - 1)
+                else:
+                    index = mapping.get(num.group(1), 0)
+            steps.append({"name": "read_article", "arguments": {"index": index}})
+        url_match = re.search(r"https?://[^\s]+", text)
+        if url_match and re.search(r"\b(read|explain|summarize|open)\b", lower) and "open https" not in lower:
+            steps.append({"name": "read_article", "arguments": {"url": url_match.group(0).rstrip(".,)")}})
 
         # Phase 17: Coding Agent commands
         # "create a python file", "create a file", "make a python file"
@@ -1897,7 +1916,29 @@ class LocalReasoner:
                     for item in items[:5]:
                         pub = (item.get("published_at") or "").replace("T", " ")[:16]
                         src = item.get("source") or "News"
-                        result_lines.append(f"  • [{src} | {pub}] {item.get('title')} — {item.get('url')}")
+                        snippet = (item.get("snippet") or "").strip()
+                        extra = f" — {snippet}" if snippet else ""
+                        result_lines.append(f"  • [{src} | {pub}] {item.get('title')} — {item.get('url')}{extra}")
+            elif name == "read_article":
+                if result.get("ok"):
+                    result_lines.append(f"- {result.get('summary') or result.get('text', '')[:400]}")
+                else:
+                    result_lines.append(f"- Could not read the article: {result.get('error') or result.get('status')}")
+            elif name == "build_project":
+                files = ", ".join(result.get("files") or [])
+                tests = result.get("tests") or {}
+                test_note = ""
+                if isinstance(tests, dict) and tests.get("code") == 0:
+                    test_note = " API tests passed."
+                elif isinstance(tests, dict) and tests.get("error"):
+                    test_note = f" Tests: {tests.get('error')}"
+                result_lines.append(f"- Built project `{result.get('name')}` ({files}). Preview: {result.get('preview')}.{test_note}")
+            elif name == "read_attachment":
+                if result.get("ok"):
+                    preview = (result.get("text") or "")[:500]
+                    result_lines.append(f"- {result.get('message')} {preview}")
+                else:
+                    result_lines.append(f"- Attachment: {result.get('error')}")
             elif name == "display_3d_object":
                 origin = "imported GLB/GLTF" if result.get("imported") else "procedural holographic model"
                 extra = ""
@@ -2052,38 +2093,64 @@ class LocalReasoner:
         if "device_control" in names or "open_settings" in names or "open_app" in names or "open_url" in names:
             last = results[-1] if results else {}
             return last.get("message") or last.get("reason") or "Done."
+        if "get_news" in names:
+            last = next((item for item in results if item.get("items") is not None), {})
+            items = last.get("items") or []
+            if not items:
+                return "I searched, but I couldn't reach readable news right now. I won't invent headlines."
+            first = items[0]
+            snippet = (first.get("snippet") or "").strip()
+            title = first.get("title") or "a story"
+            if snippet:
+                return f"Latest {last.get('query') or 'news'}: {title}. {snippet} I can open or read the first article if you want."
+            return f"I found {len(items)} stories on {last.get('query') or 'this topic'}, starting with {title}. Ask me to read the first article."
+        if "read_article" in names:
+            last = next((item for item in results if "summary" in item or "error" in item or "ok" in item), results[-1] if results else {})
+            if last.get("ok") and last.get("summary"):
+                return last["summary"]
+            return last.get("error") or "I couldn't retrieve readable article text, so I won't invent it."
+        if "build_project" in names:
+            last = next((item for item in results if item.get("preview") or item.get("name")), results[-1] if results else {})
+            name = last.get("name") or "project"
+            return (
+                f"I built {name}. The frontend and backend API are in the project folder, connected, and ready to preview. "
+                f"Open Coding to see the live preview."
+            )
+        if "read_attachment" in names:
+            last = results[-1] if results else {}
+            if last.get("ok") and last.get("text"):
+                return f"I read {last.get('name')}. {last.get('text')[:280]}"
+            return last.get("error") or last.get("message") or "I received the file but could not extract usable text."
         if "web_search" in names or "search_3d_asset" in names:
             return "Here is what I found."
+        if "remember" in names:
+            last = results[-1] if results else {}
+            return f"Got it. I'll remember {last.get('key')}."
+        if "recall" in names or "list_memory" in names:
+            last = results[-1] if results else {}
+            fact = last.get("fact") or {}
+            if fact:
+                return f"I remember {fact.get('key')} is {fact.get('value')}."
+            facts = last.get("facts") or []
+            if facts:
+                return "Here's what I remember: " + "; ".join(f"{item.get('key')} is {item.get('value')}" for item in facts[:5]) + "."
+            return "I don't have a matching memory for that yet."
+        if "forget" in names:
+            return "Okay, I forgot that."
         return f"Done. The {name} is ready. Anything else?"
 
     def _chat(self, message: str) -> str:
-        lower = message.lower().strip()
         scene = getattr(getattr(self.agent, "ctx", None), "scene", None)
         digest = scene.digest() if scene is not None else {}
-        if re.search(r"\b(anything else|what else|what next|continue)\b", lower):
-            kind = digest.get("selected_kind")
-            if kind:
-                return (
-                    f"The {kind} is still in the 3D Workshop. "
-                    "I can scale it, rotate it, recolor it, edit a part if the model exposes one, or load another object."
-                )
-            return "I am ready. Ask me to load an object, search the web, or control a permitted Android action."
-        if re.search(r"\b(hello|hi|hey)\b", lower):
-            return (
-                "Hello. I am KRYPTON, a local-first AI agent. "
-                "I can calculate, remember facts, plan tasks, check the time, search the web, "
-                "create holographic 3D models, and control permitted Android device actions."
-            )
-        if "who are you" in lower or "what are you" in lower:
-            return (
-                "I am KRYPTON. I run as a local-first agent with tools and SQLite memory. "
-                "Connect an OpenAI-compatible API key for full LLM reasoning, or keep using the local reasoner. "
-                "On-device LLM packaging is not included yet; normal operation does not require a paid API."
-            )
-        if "help" in lower or "tools" in lower:
-            names = ", ".join(tool.name for tool in self.agent.ctx.tools.list())
-            return f"Available tools: {names}. Try `calculate 12 * 8`, `remember that owner is Agni`, or `what time is it`."
-        return (
-            "I understood your message but did not need a tool. "
-            "Ask me to calculate, remember something, recall a fact, plan a goal, or search the web."
+        memories = []
+        try:
+            memories = self.agent.ctx.memory.search_facts("", limit=8)
+        except Exception:
+            memories = []
+        llm_configured = bool(getattr(self.agent.ctx.settings, "llm_configured", False))
+        return conversational_reply(
+            message,
+            memories=memories,
+            scene=digest,
+            llm_configured=llm_configured,
         )

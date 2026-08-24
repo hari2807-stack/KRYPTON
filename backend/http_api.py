@@ -105,9 +105,11 @@ class KryptonApi:
                 "signal",
                 "pulse",
                 "memory",
+                "files",
                 "plans",
                 "systems",
                 "settings",
+                "developer",
             ],
         }
 
@@ -133,6 +135,13 @@ class KryptonApi:
         files = ctx.workspace.list_tree()
         activity = ctx.memory.list_activity(limit=8)
         open_tasks = [item for item in tasks if item["status"] == "open"]
+        android = getattr(self.ctx, "android", None)
+        vitals = {}
+        if android is not None:
+            try:
+                vitals = android.device_status() or {}
+            except Exception:
+                vitals = {}
         return {
             "version": __version__,
             "mode": "llm" if settings.llm_configured else "local",
@@ -156,6 +165,17 @@ class KryptonApi:
             "pending_approvals": ctx.memory.list_pending_approvals(limit=8),
             "jobs": ctx.memory.list_jobs(limit=8),
             "scene": ctx.scene.digest() if getattr(ctx, "scene", None) is not None else {},
+            "vitals": {
+                "battery": vitals.get("battery_percent"),
+                "network": "Connected" if vitals.get("online", True) else "Offline",
+                "device": vitals.get("model") or "KRyPTON",
+                "memory": vitals.get("memory_percent"),
+                "cpu": vitals.get("cpu_percent"),
+                "ai": "Connected" if settings.llm_configured else "Local",
+                "flashlight": vitals.get("flashlight"),
+                "volume": vitals.get("volume_percent"),
+                "hotspot": vitals.get("hotspot"),
+            },
         }
 
     def get_policy(self) -> dict[str, Any]:
@@ -213,6 +233,12 @@ class KryptonApi:
         if not deleted:
             raise ApiError(404, "Session not found")
         return {"deleted": session_id}
+
+    def rename_session(self, session_id: str, title: str) -> dict[str, Any]:
+        session = self.ctx.memory.rename_session(session_id, title)
+        if not session:
+            raise ApiError(404, "Session not found")
+        return {"session": session}
 
     def list_memory(self, q: str = "", session_id: str | None = None, scope: str | None = None, category: str | None = None) -> dict[str, Any]:
         ctx = self.ctx
@@ -449,7 +475,35 @@ class KryptonApi:
         elif data.get("items"):
             self.ctx.resilience.record_success("news")
         self.ctx.telemetry.record("news_fetch", query=q, status=data.get("status"), count=len(data.get("items") or []))
+        self.ctx._last_news = data
         return data
+
+    def read_article(self, url: str = "", index: int | None = None) -> dict[str, Any]:
+        from .agent.articles import fetch_article
+
+        target = (url or "").strip()
+        if not target and index is not None:
+            items = (getattr(self.ctx, "_last_news", None) or {}).get("items") or []
+            try:
+                target = str(items[int(index)].get("url") or "")
+            except Exception:
+                target = ""
+        if not target:
+            raise ApiError(400, "Article URL is required")
+        result = fetch_article(target, timeout=self.settings.request_timeout_seconds)
+        return result
+
+    def ingest_attachment(self, body: dict[str, Any]) -> dict[str, Any]:
+        from .agent.attachments import from_client
+
+        return from_client(body)
+
+    def workspace_preview(self, path: str) -> dict[str, Any]:
+        try:
+            data = self.ctx.workspace.read_file(path)
+        except WorkspaceError as exc:
+            raise ApiError(404, str(exc)) from exc
+        return {"path": data["path"], "content": data["content"], "html": path.endswith(".html")}
 
     def get_settings(self) -> dict[str, Any]:
         settings = self.settings
@@ -464,7 +518,7 @@ class KryptonApi:
             "search_enabled": settings.search_enabled,
             "appearance": saved.get("appearance", "command-dark"),
             "reduce_motion": bool(saved.get("reduce_motion", False)),
-            "reveal_tool_details": bool(saved.get("reveal_tool_details", True)),
+            "reveal_tool_details": bool(saved.get("reveal_tool_details", False)),
             "local_only": bool(saved.get("local_only", True)),
             "llm_provider": saved.get("llm_provider") or settings.llm_provider,
             "provider": "openai-compatible" if settings.llm_configured else "krypton-local-reasoner",
@@ -545,8 +599,30 @@ class KryptonApi:
         payload["select"] = result
         return payload
 
-    def chat(self, message: str, session_id: str | None = None, policy: dict[str, Any] | None = None, source: str | None = None, modality: str | None = None) -> dict[str, Any]:
+    def scene_clear(self) -> dict[str, Any]:
+        scene = getattr(self.ctx, "scene", None)
+        if scene is None:
+            raise ApiError(404, "3D workspace is not available")
+        result = scene.edit("clear")
+        scene.remember_into(getattr(self.ctx, "memory", None))
+        payload = scene.snapshot()
+        payload["digest"] = scene.digest()
+        payload["clear"] = result
+        return payload
+
+    def chat(self, message: str, session_id: str | None = None, policy: dict[str, Any] | None = None, source: str | None = None, modality: str | None = None, attachments: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         text = (message or "").strip()
+        extras: list[str] = []
+        for item in attachments or []:
+            from .agent.attachments import from_client
+
+            parsed = from_client(item)
+            if parsed.get("text"):
+                extras.append(f"[Attached {parsed.get('name')}]\n{parsed.get('text')[:6000]}")
+            elif parsed.get("message"):
+                extras.append(parsed["message"])
+        if extras:
+            text = (text + "\n\n" + "\n\n".join(extras)).strip()
         if not text:
             raise ApiError(400, "Message is required")
         try:

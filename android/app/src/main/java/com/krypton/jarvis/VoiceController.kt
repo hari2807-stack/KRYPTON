@@ -94,7 +94,9 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
     override fun onInit(status: Int) {
         ttsReady = status == TextToSpeech.SUCCESS
         if (ttsReady) {
-            tts?.language = Locale.US
+            tts?.setPitch(0.85f)
+            tts?.setSpeechRate(0.96f)
+            pickMaleVoice(Locale.US)
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
                     main.post {
@@ -119,6 +121,36 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         }
         emitState(currentState())
         emitEngine()
+    }
+
+    private fun pickMaleVoice(locale: Locale) {
+        val engine = tts ?: return
+        try {
+            engine.language = locale
+        } catch (_: Exception) {
+        }
+        val voices = try {
+            engine.voices
+        } catch (_: Exception) {
+            null
+        } ?: return
+        val lang = locale.language
+        val ranked = voices.filter { it.locale.language.equals(lang, ignoreCase = true) }
+        val male = ranked.firstOrNull { voice ->
+            val name = voice.name.lowercase()
+            val features = voice.features?.joinToString(" ")?.lowercase().orEmpty()
+            ("male" in name || "male" in features || "rishi" in name || "david" in name || "daniel" in name) &&
+                "female" !in name && "woman" !in name
+        } ?: ranked.firstOrNull { voice ->
+            val name = voice.name.lowercase()
+            "female" !in name && "woman" !in name && "zira" !in name && "samantha" !in name
+        }
+        if (male != null) {
+            try {
+                engine.voice = male
+            } catch (_: Exception) {
+            }
+        }
     }
 
     fun available(): Boolean {
@@ -274,6 +306,11 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         lastUtteranceId = UUID.randomUUID().toString()
         speaking = true
         emitState("SPEAKING")
+        if (clean.any { Character.UnicodeBlock.of(it) == Character.UnicodeBlock.DEVANAGARI }) {
+            pickMaleVoice(Locale("hi", "IN"))
+        } else {
+            pickMaleVoice(Locale.US)
+        }
         val params = Bundle()
         val ok = engine.speak(clean, TextToSpeech.QUEUE_FLUSH, params, lastUtteranceId)
         if (ok != TextToSpeech.SUCCESS) {
@@ -500,6 +537,23 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         @JavascriptInterface
         fun requestPermission() {
             main.post { requestPermissionIfNeeded() }
+        }
+
+        @JavascriptInterface
+        fun setSpeechRate(rate: Float) {
+            main.post {
+                try {
+                    tts?.setSpeechRate(rate)
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun preferMale(on: Boolean) {
+            main.post {
+                if (on) pickMaleVoice(Locale.US)
+            }
         }
     }
 }

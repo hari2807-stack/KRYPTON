@@ -77,6 +77,18 @@ KIND_ALIASES = {
     "machine": "machine",
     "gadget": "machine",
     "contraption": "machine",
+    "pen": "pen",
+    "pencil": "pen",
+    "heart": "heart",
+    "brain": "brain",
+    "satellite": "satellite",
+    "atom": "atom",
+    "molecule": "atom",
+    "city": "city",
+    "skyline": "city",
+    "human": "human",
+    "person": "human",
+    "man": "human",
 }
 
 SPAWN_KINDS = {
@@ -107,6 +119,13 @@ SPAWN_KINDS = {
     "chair",
     "dinosaur",
     "machine",
+    "pen",
+    "heart",
+    "brain",
+    "satellite",
+    "atom",
+    "city",
+    "human",
 }
 
 PART_NAMES = (
@@ -288,6 +307,20 @@ def default_parts(kind: str) -> dict[str, Any]:
             "engine": {"visible": True, "scale": 1.0, "style": "futuristic"},
             "arms": {"visible": True, "scale": 1.0},
         }
+    if kind == "pen":
+        return {"body": {"visible": True, "scale": 1.0}, "tip": {"visible": True, "scale": 1.0}, "cap": {"visible": True, "scale": 1.0}}
+    if kind == "heart":
+        return {"body": {"visible": True, "scale": 1.0}}
+    if kind == "brain":
+        return {"body": {"visible": True, "scale": 1.0}}
+    if kind == "satellite":
+        return {"body": {"visible": True, "scale": 1.0}, "panels": {"visible": True, "scale": 1.0}, "antenna": {"visible": True, "scale": 1.0}}
+    if kind == "atom":
+        return {"nucleus": {"visible": True, "scale": 1.0}, "electrons": {"visible": True, "scale": 1.0}}
+    if kind == "city":
+        return {"buildings": {"visible": True, "scale": 1.0}}
+    if kind == "human":
+        return {"head": {"visible": True, "scale": 1.0}, "torso": {"visible": True, "scale": 1.0}, "arms": {"visible": True, "scale": 1.0}, "legs": {"visible": True, "scale": 1.0}}
     return {}
 
 
@@ -1344,6 +1377,10 @@ def _is_coding_file_request(lower: str) -> bool:
         return True
     if re.search(r"\bcreate a python file\b", lower):
         return True
+    if re.search(r"\b(website|web app|webapp|frontend|backend|calculator website)\b", lower):
+        return True
+    if re.search(r"\b(build|create|make)\b.{0,40}\b(calculator|todo app|notes app)\b", lower) and "hologram" not in lower and "3d" not in lower:
+        return True
     return False
 
 
@@ -1678,7 +1715,8 @@ _KIND_TOKEN_RE = re.compile(
     r"\b(train|locomotive|engine|earth|globe|planet|dna|helix|galaxy|solar(?:\s+system)?|"
     r"particle(?:s|\s+galaxy)?|rocket|house|home|motorcycle|motorbike|bike|turbine|"
     r"car|cube|sphere|pyramid|cylinder|torus|robot|building|tree|airplane|boat|model|mesh|object|"
-    r"phone|smartphone|chair|dinosaur|dino|spaceship|starship|machine)\b"
+    r"phone|smartphone|chair|dinosaur|dino|spaceship|starship|machine|"
+    r"pen|pencil|heart|brain|satellite|atom|molecule|city|skyline|human|person)\b"
 )
 _GENERIC_KINDS = {"model", "mesh", "object"}
 _SUBJECT_STOPWORDS = {

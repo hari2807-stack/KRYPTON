@@ -215,6 +215,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(200, api.session_execution(unquote(found.group(1))))
             return True
         found = match(r"/api/sessions/([^/]+)")
+        if method == "PATCH" and found:
+            self._send_json(200, api.rename_session(unquote(found.group(1)), self._read_json().get("title") or ""))
+            return True
         if method == "DELETE" and found:
             self._send_json(200, api.delete_session(unquote(found.group(1))))
             return True
@@ -306,6 +309,16 @@ class _Handler(BaseHTTPRequestHandler):
         if method == "GET" and path == "/api/news":
             self._send_json(200, api.news(params.get("q", ["artificial intelligence"])[0]))
             return True
+        if method == "POST" and path == "/api/news/read":
+            body = self._read_json()
+            self._send_json(200, api.read_article(body.get("url") or "", body.get("index")))
+            return True
+        if method == "POST" and path == "/api/attachments":
+            self._send_json(200, api.ingest_attachment(self._read_json()))
+            return True
+        if method == "GET" and path == "/api/workspace/preview":
+            self._send_json(200, api.workspace_preview(params.get("path", [""])[0]))
+            return True
         if method == "GET" and path == "/api/settings":
             self._send_json(200, api.get_settings())
             return True
@@ -325,6 +338,9 @@ class _Handler(BaseHTTPRequestHandler):
         if method == "POST" and path == "/api/scene/select":
             self._send_json(200, api.scene_select(self._read_json().get("target") or ""))
             return True
+        if method == "POST" and path == "/api/scene/clear":
+            self._send_json(200, api.scene_clear())
+            return True
         if method == "POST" and path == "/api/chat":
             body = self._read_json()
             self._send_json(
@@ -335,12 +351,27 @@ class _Handler(BaseHTTPRequestHandler):
                     policy=body.get("policy"),
                     source=body.get("source"),
                     modality=body.get("modality"),
+                    attachments=body.get("attachments"),
                 ),
             )
             return True
         if method == "POST" and path == "/api/chat/stream":
             body = self._read_json()
             message = (body.get("message") or "").strip()
+            attachments = body.get("attachments") or []
+            if attachments:
+                composed = api.chat  # reuse prepend via a local copy
+                extras = []
+                from .agent.attachments import from_client
+
+                for item in attachments:
+                    parsed = from_client(item)
+                    if parsed.get("text"):
+                        extras.append(f"[Attached {parsed.get('name')}]\n{parsed.get('text')[:6000]}")
+                    elif parsed.get("message"):
+                        extras.append(parsed["message"])
+                if extras:
+                    message = (message + "\n\n" + "\n\n".join(extras)).strip()
             if not message:
                 raise ApiError(400, "Message is required")
             self._send_sse(
