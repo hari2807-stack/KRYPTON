@@ -2039,6 +2039,16 @@ class LocalReasoner:
             return f"Done. I removed that from the workshop."
         if "duplicate" in ops:
             return f"Done. Duplicated the {name}."
+        if "device_status" in names:
+            last = results[-1] if results else {}
+            model = last.get("model") or "device"
+            version = last.get("android_version") or ""
+            battery = last.get("battery_percent")
+            volume = last.get("volume_percent")
+            return (
+                f"This {model} is on Android {version}, "
+                f"battery {battery} percent, media volume {volume} percent."
+            )
         if "device_control" in names or "open_settings" in names or "open_app" in names or "open_url" in names:
             last = results[-1] if results else {}
             return last.get("message") or last.get("reason") or "Done."
