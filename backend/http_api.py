@@ -7,6 +7,7 @@ APK can run without FastAPI or pydantic native wheels.
 from __future__ import annotations
 
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -156,6 +157,7 @@ class KryptonApi:
             "pending_approvals": ctx.memory.list_pending_approvals(limit=8),
             "jobs": ctx.memory.list_jobs(limit=8),
             "scene": ctx.scene.digest() if getattr(ctx, "scene", None) is not None else {},
+            "ai_mode": "cloud" if settings.llm_configured else "local",
         }
 
     def get_policy(self) -> dict[str, Any]:
@@ -464,9 +466,15 @@ class KryptonApi:
             "search_enabled": settings.search_enabled,
             "appearance": saved.get("appearance", "command-dark"),
             "reduce_motion": bool(saved.get("reduce_motion", False)),
-            "reveal_tool_details": bool(saved.get("reveal_tool_details", True)),
+            "reveal_tool_details": bool(saved.get("reveal_tool_details", False)),
             "local_only": bool(saved.get("local_only", True)),
             "llm_provider": saved.get("llm_provider") or settings.llm_provider,
+            "llm_temperature": float(saved.get("llm_temperature", getattr(settings, "llm_temperature", 0.6))),
+            "cloud_ai_enabled": bool(saved.get("cloud_ai_enabled", getattr(settings, "cloud_ai_enabled", True))),
+            "developer_mode": bool(saved.get("developer_mode", False)),
+            "voice_language": saved.get("voice_language", "auto"),
+            "hand_tracking": bool(saved.get("hand_tracking", False)),
+            "web_access": bool(saved.get("web_access", settings.search_enabled)),
             "provider": "openai-compatible" if settings.llm_configured else "krypton-local-reasoner",
             "local_inference": local_inference_status(settings),
             **self.android_health_flags(),
@@ -502,10 +510,85 @@ class KryptonApi:
         if body.get("llm_provider") is not None:
             settings.llm_provider = str(body["llm_provider"]).strip() or settings.llm_provider
             saved["llm_provider"] = settings.llm_provider
+        if body.get("llm_temperature") is not None:
+            try:
+                settings.llm_temperature = float(body["llm_temperature"])
+                saved["llm_temperature"] = settings.llm_temperature
+            except (TypeError, ValueError):
+                pass
+        if body.get("cloud_ai_enabled") is not None:
+            settings.cloud_ai_enabled = bool(body["cloud_ai_enabled"])
+            saved["cloud_ai_enabled"] = settings.cloud_ai_enabled
+        if body.get("developer_mode") is not None:
+            saved["developer_mode"] = bool(body["developer_mode"])
+        if body.get("voice_language") is not None:
+            saved["voice_language"] = str(body["voice_language"])
+        if body.get("hand_tracking") is not None:
+            saved["hand_tracking"] = bool(body["hand_tracking"])
+        if body.get("web_access") is not None:
+            saved["web_access"] = bool(body["web_access"])
+            settings.search_enabled = bool(body["web_access"]) if body.get("search_enabled") is None else settings.search_enabled
         self.ctx.settings_file.save(saved)
         self.agent.llm = LLMClient(settings)
         self.ctx.memory.log_activity("settings", "Updated model configuration", ok=True)
         return self.get_settings()
+
+    def test_provider(self) -> dict[str, Any]:
+        settings = self.settings
+        if not settings.llm_configured:
+            return {
+                "ok": False,
+                "mode": "local",
+                "message": "Cloud AI is off or not configured. Local KRYPTON is still available.",
+            }
+        try:
+            result = self.agent.llm.chat(
+                [{"role": "user", "content": "Reply with the single word pong."}],
+                [],
+            )
+            sample = (result.get("content") or "").strip()[:120]
+            return {
+                "ok": True,
+                "mode": "cloud",
+                "provider": result.get("provider") or "openai-compatible",
+                "model": settings.llm_model,
+                "sample": sample,
+            }
+        except Exception as exc:
+            return {"ok": False, "mode": "error", "message": str(exc)}
+
+    def ingest_attachment(self, body: dict[str, Any]) -> dict[str, Any]:
+        import base64
+
+        from .agent.intel import analyze_bytes
+
+        filename = str(body.get("filename") or "attachment.txt")
+        mime = str(body.get("mime") or "")
+        raw_b64 = str(body.get("content_base64") or "")
+        text = str(body.get("content") or "")
+        try:
+            payload = base64.b64decode(raw_b64) if raw_b64 else text.encode("utf-8")
+        except Exception as exc:
+            raise ApiError(400, f"Invalid attachment encoding: {exc}") from exc
+        if len(payload) > 4 * 1024 * 1024:
+            raise ApiError(413, "Attachment is larger than 4 MB.")
+        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", filename) or "attachment.txt"
+        path = f"uploads/{safe_name}"
+        try:
+            if mime.startswith("image/") or safe_name.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf")):
+                dest = self.ctx.workspace.resolve(path)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(payload)
+                stored = {"path": path, "bytes": len(payload)}
+            else:
+                stored = self.ctx.workspace.write_file(path, payload.decode("utf-8", errors="replace"))
+        except Exception as exc:
+            raise ApiError(400, str(exc)) from exc
+        analysis = analyze_bytes(safe_name, payload, mime)
+        analysis["path"] = path
+        analysis["stored"] = stored
+        self.ctx.memory.log_activity("attachment", f"Attached {safe_name}", analysis.get("kind") or "", ok=True)
+        return analysis
 
     def android_status(self) -> dict[str, Any]:
         controller = getattr(self.ctx, "android", None)

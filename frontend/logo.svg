@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="KRYPTON">
+  <rect width="512" height="512" fill="#000"/>
+  <g fill="#fff">
+    <polygon points="256,168 118,78 86,128 230,228"/>
+    <polygon points="256,168 394,78 426,128 282,228"/>
+  </g>
+  <path d="M156 248 C 214 292, 298 292, 356 248" fill="none" stroke="#fff" stroke-width="14" stroke-linecap="round"/>
+  <text x="256" y="390" text-anchor="middle" fill="#fff" font-family="Arial, Helvetica, sans-serif" font-size="52" font-weight="700" letter-spacing="10">KRYPTON</text>
+</svg>

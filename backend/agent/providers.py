@@ -157,7 +157,7 @@ class OpenAICompatibleProvider:
         payload: dict[str, Any] = {
             "model": self.settings.llm_model,
             "messages": messages,
-            "temperature": 0.2,
+            "temperature": float(getattr(self.settings, "llm_temperature", 0.6) or 0.6),
         }
         if tools:
             payload["tools"] = tools
@@ -199,7 +199,7 @@ class OpenAICompatibleProvider:
         payload: dict[str, Any] = {
             "model": self.settings.llm_model,
             "messages": messages,
-            "temperature": 0.2,
+            "temperature": float(getattr(self.settings, "llm_temperature", 0.6) or 0.6),
             "stream": True,
         }
         if tools:

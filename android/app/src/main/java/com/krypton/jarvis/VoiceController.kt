@@ -49,6 +49,7 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
     private var lastTranscriptAt = 0L
     private var lastUtteranceId = ""
     private var restartAttempts = 0
+    @Volatile private var speechLocale: Locale = Locale.US
 
     fun attach(view: WebView) {
         webView = WeakReference(view)
@@ -94,7 +95,7 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
     override fun onInit(status: Int) {
         ttsReady = status == TextToSpeech.SUCCESS
         if (ttsReady) {
-            tts?.language = Locale.US
+            applyTtsVoice(Locale.US)
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
                     main.post {
@@ -223,7 +224,8 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         stopSpeakingInternal()
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.US.toString())
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, speechLocale.toString())
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, speechLocale.toLanguageTag())
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, act.packageName)
@@ -274,8 +276,13 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         lastUtteranceId = UUID.randomUUID().toString()
         speaking = true
         emitState("SPEAKING")
+        applyTtsVoice(localeForText(clean))
         val params = Bundle()
-        val ok = engine.speak(clean, TextToSpeech.QUEUE_FLUSH, params, lastUtteranceId)
+        val ok = try {
+            engine.speak(clean, TextToSpeech.QUEUE_FLUSH, params, lastUtteranceId)
+        } catch (_: Exception) {
+            TextToSpeech.ERROR
+        }
         if (ok != TextToSpeech.SUCCESS) {
             speaking = false
             emit("onSpeakDone", "true")
@@ -498,8 +505,63 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         }
 
         @JavascriptInterface
+        fun setLanguage(code: String?) {
+            setLanguageFromJs(code ?: "auto")
+        }
+
+        @JavascriptInterface
         fun requestPermission() {
             main.post { requestPermissionIfNeeded() }
+        }
+    }
+
+    fun setLanguageFromJs(code: String) {
+        val next = when (code.trim().lowercase()) {
+            "hi", "hi-in", "hindi", "hinglish" -> Locale("hi", "IN")
+            "en", "en-us", "english" -> Locale.US
+            else -> speechLocale
+        }
+        speechLocale = if (code.trim().lowercase() in setOf("auto", "")) speechLocale else next
+        if (code.trim().lowercase() in setOf("hi", "hi-in", "hindi", "hinglish", "en", "en-us", "english")) {
+            speechLocale = next
+        }
+        main.post { applyTtsVoice(speechLocale) }
+    }
+
+    private fun localeForText(text: String): Locale {
+        val hindi = text.any { it in '\u0900'..'\u097F' } ||
+            Regex("\\b(hai|kya|namaste|kaise|bhai|theek|accha|yaar)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        return if (hindi || speechLocale.language == "hi") Locale("hi", "IN") else Locale.US
+    }
+
+    private fun applyTtsVoice(locale: Locale) {
+        val engine = tts ?: return
+        try {
+            val result = engine.setLanguage(locale)
+            if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                engine.language = Locale.US
+            }
+        } catch (_: Exception) {
+            try { engine.language = Locale.US } catch (_: Exception) {}
+        }
+        try {
+            engine.setPitch(0.9f)
+            engine.setSpeechRate(0.96f)
+        } catch (_: Exception) {}
+        try {
+            val voices = engine.voices ?: return
+            val lang = locale.language
+            val ranked = voices.sortedByDescending { voice ->
+                val name = voice.name.lowercase()
+                var score = voice.quality
+                if (voice.locale.language.equals(lang, ignoreCase = true)) score += 40
+                if (name.contains("male") || name.contains("ravi") || name.contains("david") || name.contains("daniel")) score += 25
+                if (name.contains("female") || name.contains("woman") || name.contains("zira") || name.contains("samantha")) score -= 40
+                if (voice.isNetworkConnectionRequired) score -= 8
+                score
+            }
+            if (ranked.isNotEmpty()) engine.voice = ranked.first()
+        } catch (_: Exception) {
         }
     }
 }

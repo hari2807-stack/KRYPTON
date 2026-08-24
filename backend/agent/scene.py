@@ -70,6 +70,17 @@ KIND_ALIASES = {
     "cellphone": "phone",
     "chair": "chair",
     "seat": "chair",
+    "heart": "heart",
+    "organ": "heart",
+    "molecule": "molecule",
+    "atom": "molecule",
+    "chemistry": "molecule",
+    "satellite": "satellite",
+    "sat": "satellite",
+    "human": "human",
+    "person": "human",
+    "man": "human",
+    "body": "human",
     "dinosaur": "dinosaur",
     "dino": "dinosaur",
     "t rex": "dinosaur",
@@ -105,6 +116,10 @@ SPAWN_KINDS = {
     "spaceship",
     "phone",
     "chair",
+    "heart",
+    "molecule",
+    "satellite",
+    "human",
     "dinosaur",
     "machine",
 }
@@ -273,6 +288,23 @@ def default_parts(kind: str) -> dict[str, Any]:
         return {
             "seat": {"visible": True, "scale": 1.0},
             "back": {"visible": True, "scale": 1.0},
+            "legs": {"visible": True, "scale": 1.0},
+        }
+    if kind == "heart":
+        return {"chambers": {"visible": True, "scale": 1.0}, "vessels": {"visible": True, "scale": 1.0}}
+    if kind == "molecule":
+        return {"atoms": {"visible": True, "count": 8}, "bonds": {"visible": True}}
+    if kind == "satellite":
+        return {
+            "body": {"visible": True, "scale": 1.0},
+            "panels": {"visible": True, "scale": 1.0},
+            "antenna": {"visible": True, "scale": 1.0},
+        }
+    if kind == "human":
+        return {
+            "head": {"visible": True, "scale": 1.0},
+            "torso": {"visible": True, "scale": 1.0},
+            "arms": {"visible": True, "scale": 1.0},
             "legs": {"visible": True, "scale": 1.0},
         }
     if kind == "dinosaur":
@@ -1335,7 +1367,20 @@ def _color_from_text(lower: str) -> str | None:
     return None
 
 
+def _is_web_app_request(lower: str) -> bool:
+    if re.search(r"\b(hologram|holographic|3d)\b", lower):
+        return False
+    return bool(
+        re.search(
+            r"\b(calculator|landing page|portfolio website|portfolio|dashboard|website|web app|small web app)\b",
+            lower,
+        )
+    )
+
+
 def _is_coding_file_request(lower: str) -> bool:
+    if _is_web_app_request(lower):
+        return True
     if re.search(r"\b(python|javascript|markdown|html|css|json)\s+file\b", lower):
         return True
     if re.search(r"\b(create|make|write|save|modify|update|edit|delete|read|open)\b.{0,24}\bfile\b", lower) and re.search(
@@ -1678,7 +1723,7 @@ _KIND_TOKEN_RE = re.compile(
     r"\b(train|locomotive|engine|earth|globe|planet|dna|helix|galaxy|solar(?:\s+system)?|"
     r"particle(?:s|\s+galaxy)?|rocket|house|home|motorcycle|motorbike|bike|turbine|"
     r"car|cube|sphere|pyramid|cylinder|torus|robot|building|tree|airplane|boat|model|mesh|object|"
-    r"phone|smartphone|chair|dinosaur|dino|spaceship|starship|machine)\b"
+    r"phone|smartphone|chair|heart|molecule|satellite|human|person|dinosaur|dino|spaceship|starship|machine)\b"
 )
 _GENERIC_KINDS = {"model", "mesh", "object"}
 _SUBJECT_STOPWORDS = {
@@ -1771,7 +1816,7 @@ def _mentioned_target(lower: str, scene: SceneGraph | None) -> str:
 def _spawn_request(lower: str) -> tuple[str, str] | None:
     if re.search(r"\b(show|display|render|spawn|create|view|load|place|bring|make|build)\b", lower) is None and "3d" not in lower:
         return None
-    if re.search(r"\b(python|javascript)\s+file\b", lower):
+    if re.search(r"\b(python|javascript)\s+file\b", lower) or _is_web_app_request(lower):
         return None
     if re.search(r"\b(separately|front view|moving wheels)\b", lower):
         return None

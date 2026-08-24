@@ -15,8 +15,10 @@ from urllib.parse import unquote
 
 import httpx
 
-from ..news import fetch_research
+from ..news import fetch_article, fetch_research
 from .events import sanitize_secret_content
+from .intel import analyze_bytes, fetch_webpage
+from .projects import scaffold_project as build_project
 from .scene import generate_scene_code, search_3d_assets
 
 if TYPE_CHECKING:
@@ -421,6 +423,52 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             "errors": data.get("errors", []),
         }
 
+    def read_webpage(url: str) -> dict[str, Any]:
+        return fetch_webpage(url, timeout=ctx.settings.request_timeout_seconds)
+
+    def read_article(url: str) -> dict[str, Any]:
+        return fetch_article(url, timeout=ctx.settings.request_timeout_seconds)
+
+    def analyze_file(path: str = "", filename: str = "", content: str = "") -> dict[str, Any]:
+        if path:
+            try:
+                file_info = ctx.workspace.read_file(path)
+            except Exception as exc:
+                return {"status": "error", "path": path, "error": str(exc)}
+            payload = (file_info.get("content") or "").encode("utf-8", errors="ignore")
+            result = analyze_bytes(file_info.get("path") or path, payload, "text/plain")
+            result["path"] = path
+            return result
+        raw = (content or "").encode("utf-8", errors="ignore")
+        return analyze_bytes(filename or "attachment.txt", raw, "")
+
+    def scaffold_project(kind: str = "webapp") -> dict[str, Any]:
+        payload = build_project(kind)
+        written = []
+        for rel, body in (payload.get("files") or {}).items():
+            ctx.workspace.write_file(rel, body)
+            written.append(rel)
+        return {
+            "status": "created",
+            "kind": payload.get("kind"),
+            "written": written,
+            "entry": payload.get("entry"),
+            "preview": payload.get("preview"),
+            "backend": payload.get("backend"),
+            "procedural": False,
+        }
+
+    def clear_memory(scope: str = "") -> dict[str, Any]:
+        facts = ctx.memory.search_facts("", scope=scope if scope else None, limit=200)
+        deleted = 0
+        for fact in facts:
+            key = fact.get("key") or ""
+            if key and ctx.memory.delete_fact(key):
+                deleted += 1
+        if hasattr(ctx, "record_memory_audit"):
+            ctx.record_memory_audit("memory_cleared", {"scope": scope or "all", "deleted": deleted})
+        return {"status": "cleared", "deleted": deleted, "scope": scope or "all"}
+
     def display_3d_object(name: str, category: str = "model", scale: float = 1.0, color: str = "#5fe0a5") -> dict[str, Any]:
         clean_name = (name or "object").strip().lower()
         scene = getattr(ctx, "scene", None)
@@ -782,6 +830,71 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
                 "required": ["query"],
             },
             handler=web_search,
+            timeout_seconds=20.0,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="read_webpage",
+            description="Open an accessible http(s) page, extract readable text, and return a summary. Does not invent content if the page cannot be read.",
+            parameters={
+                "type": "object",
+                "properties": {"url": {"type": "string"}},
+                "required": ["url"],
+            },
+            handler=read_webpage,
+            timeout_seconds=20.0,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="read_article",
+            description="Fetch an article URL and summarize the accessible text honestly.",
+            parameters={
+                "type": "object",
+                "properties": {"url": {"type": "string"}},
+                "required": ["url"],
+            },
+            handler=read_article,
+            timeout_seconds=20.0,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="analyze_file",
+            description="Analyze a workspace file or attached text/CSV/JSON/PDF. Does not invent image contents.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "filename": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+            },
+            handler=analyze_file,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="scaffold_project",
+            description="Create a coherent frontend (and optional local API) project in the workspace: calculator, landing, portfolio, dashboard, webapp, or api.",
+            parameters={
+                "type": "object",
+                "properties": {"kind": {"type": "string"}},
+                "required": ["kind"],
+            },
+            handler=scaffold_project,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="clear_memory",
+            description="Clear stored memories, optionally limited to a scope.",
+            parameters={
+                "type": "object",
+                "properties": {"scope": {"type": "string"}},
+            },
+            handler=clear_memory,
         )
     )
     registry.register(

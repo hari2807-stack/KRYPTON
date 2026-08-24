@@ -2,8 +2,12 @@ package com.krypton.jarvis
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.view.View
+import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
@@ -29,6 +33,7 @@ class MainActivity : Activity() {
 
         val app = application as KryptonApp
         app.bridge.hostActivity = WeakReference(this)
+        status.visibility = View.VISIBLE
         status.text = getString(R.string.agent_starting)
 
         voice = VoiceController(this)
@@ -39,17 +44,32 @@ class MainActivity : Activity() {
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.mediaPlaybackRequiresUserGesture = false
+        settings.allowContentAccess = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        }
         webView.addJavascriptInterface(voice.JsBridge(), "KryptonAndroidVoice")
+        webView.addJavascriptInterface(AppBridge(), "KryptonAndroid")
         webView.webViewClient = WebViewClient()
         webView.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
-                val needsAudio = request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
-                if (needsAudio && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                val needed = ArrayList<String>()
+                if (request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE) &&
+                    checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    needed.add(Manifest.permission.RECORD_AUDIO)
+                }
+                if (request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE) &&
+                    checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    needed.add(Manifest.permission.CAMERA)
+                }
+                if (needed.isNotEmpty()) {
                     pendingWebPermission = request
-                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), VOICE_REQUEST)
+                    requestPermissions(needed.toTypedArray(), MEDIA_REQUEST)
                     return
                 }
-                runOnUiThread { request.grant(request.resources) }
+                runOnUiThread { grantWebResources(request) }
             }
         }
         waitForAgentThenLoad()
@@ -72,6 +92,19 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (::webView.isInitialized) {
+            webView.evaluateJavascript(
+                "(function(){if(window.KryptonExit&&window.KryptonExit.request){window.KryptonExit.request();return true;}return false;})()",
+            ) { result ->
+                if (result == "false" || result == "null") confirmExitNative()
+            }
+        } else {
+            confirmExitNative()
+        }
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == VOICE_REQUEST) {
@@ -79,14 +112,61 @@ class MainActivity : Activity() {
             val request = pendingWebPermission
             pendingWebPermission = null
             if (::voice.isInitialized) voice.onPermissionResult(granted)
-            if (granted && request != null) {
-                request.grant(request.resources)
-            } else {
-                request?.deny()
-                if (!granted) {
-                    status.text = getString(R.string.voice_permission_denied)
+            if (request != null) {
+                if (granted) grantWebResources(request) else request.deny()
+            }
+            if (!granted) {
+                status.visibility = View.VISIBLE
+                status.text = getString(R.string.voice_permission_denied)
+            }
+            return
+        }
+        if (requestCode == MEDIA_REQUEST) {
+            val request = pendingWebPermission
+            pendingWebPermission = null
+            if (request == null) return
+            val allowed = request.resources.filter { resource ->
+                when (resource) {
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
+                        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
+                        checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                    else -> true
                 }
             }
+            if (allowed.isNotEmpty()) {
+                request.grant(allowed.toTypedArray())
+            } else {
+                request.deny()
+            }
+        }
+    }
+
+    private fun grantWebResources(request: PermissionRequest) {
+        val allowed = request.resources.filter { resource ->
+            when (resource) {
+                PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
+                    checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
+                    checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                else -> true
+            }
+        }
+        if (allowed.isNotEmpty()) request.grant(allowed.toTypedArray()) else request.deny()
+    }
+
+    private fun confirmExitNative() {
+        AlertDialog.Builder(this)
+            .setMessage(getString(R.string.exit_confirm))
+            .setNegativeButton(getString(R.string.exit_cancel), null)
+            .setPositiveButton(getString(R.string.exit_yes)) { _, _ -> finish() }
+            .show()
+    }
+
+    private inner class AppBridge {
+        @JavascriptInterface
+        fun exitApp() {
+            runOnUiThread { finish() }
         }
     }
 
@@ -96,6 +176,7 @@ class MainActivity : Activity() {
             while (tries < 80) {
                 if (agentHealthy()) {
                     runOnUiThread {
+                        status.visibility = View.GONE
                         status.text = getString(R.string.agent_ready)
                         webView.loadUrl(AGENT_URL)
                     }
@@ -103,7 +184,10 @@ class MainActivity : Activity() {
                 }
                 val err = AgentService.lastError
                 if (err.isNotBlank()) {
-                    runOnUiThread { status.text = getString(R.string.agent_start_failed, err) }
+                    runOnUiThread {
+                        status.visibility = View.VISIBLE
+                        status.text = getString(R.string.agent_start_failed, err)
+                    }
                     return@thread
                 }
                 tries += 1
@@ -113,7 +197,10 @@ class MainActivity : Activity() {
                     return@thread
                 }
             }
-            runOnUiThread { status.text = getString(R.string.agent_start_timeout) }
+            runOnUiThread {
+                status.visibility = View.VISIBLE
+                status.text = getString(R.string.agent_start_timeout)
+            }
         }
     }
 
@@ -132,5 +219,6 @@ class MainActivity : Activity() {
     companion object {
         const val AGENT_URL = "http://127.0.0.1:8000/"
         const val VOICE_REQUEST = 21
+        const val MEDIA_REQUEST = 22
     }
 }

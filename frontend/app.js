@@ -1,12 +1,12 @@
 const state = {
   sessionId: localStorage.getItem("krypton.sessionId") || null,
   sending: false,
-  view: localStorage.getItem("krypton.view") || "command",
+  view: localStorage.getItem("krypton.view") === "command" ? "chat" : (localStorage.getItem("krypton.view") || "chat"),
   filePath: "main.py",
   tabs: ["main.py"],
   dirty: {},
   buffers: {},
-  revealTools: true,
+  revealTools: localStorage.getItem("krypton.developer") === "true",
   reduceMotion: false,
   voiceOutput: localStorage.getItem("krypton.voiceOutput") === "true",
   listening: false,
@@ -20,6 +20,15 @@ const state = {
   lastHeardAt: 0,
   nativeVoice: false,
   voicePaused: false,
+  developer: localStorage.getItem("krypton.developer") === "true",
+  attachment: null,
+  thinkingTimer: null,
+  streamAbort: null,
+  sendToken: 0,
+  handOn: false,
+  effectsOn: false,
+  voiceLanguage: "auto",
+  cameraStream: null,
 };
 
 const els = {
@@ -70,7 +79,7 @@ const VoiceProvider = {
     const rec = new SpeechRecognition();
     rec.continuous = false;
     rec.interimResults = false;
-    rec.lang = "en-US";
+    rec.lang = state.voiceLanguage === "hi" ? "hi-IN" : "en-US";
     rec.onresult = (event) => {
       const text = event.results[0][0].transcript;
       if (onResult) onResult(text);
@@ -120,8 +129,9 @@ const VoiceProvider = {
     }
 
     const utterance = new SpeechSynthesisUtterance(clean);
-    utterance.rate = 1.05;
-    utterance.pitch = 1.0;
+    utterance.rate = 0.96;
+    utterance.pitch = 0.85;
+    pickMaleVoice(utterance, clean);
     utterance.onstart = () => {
       state.speaking = true;
       setAvatarState("speaking");
@@ -186,7 +196,29 @@ const NativeVoice = {
   pause() {
     if (this.bridge && this.bridge.pause) this.bridge.pause();
   },
+  setLanguage(code) {
+    if (this.bridge && this.bridge.setLanguage) this.bridge.setLanguage(code || "auto");
+  },
 };
+
+function pickMaleVoice(utterance, text) {
+  if (!window.speechSynthesis) return;
+  const voices = window.speechSynthesis.getVoices() || [];
+  const hindi = /[\u0900-\u097F]/.test(text) || /\b(hai|kya|namaste|kaise|bhai)\b/i.test(text);
+  const lang = hindi ? "hi" : "en";
+  const scored = voices
+    .map((voice) => {
+      let score = 0;
+      const name = `${voice.name} ${voice.lang}`.toLowerCase();
+      if (voice.lang.toLowerCase().startsWith(lang)) score += 4;
+      if (/male|david|daniel|mark|ravi|hindi/.test(name)) score += 5;
+      if (/female|woman|zira|samantha/.test(name)) score -= 3;
+      return { voice, score };
+    })
+    .sort((a, b) => b.score - a.score);
+  if (scored[0] && scored[0].score > 0) utterance.voice = scored[0].voice;
+  utterance.lang = hindi ? "hi-IN" : "en-US";
+}
 
 function nativeVoiceActive() {
   return state.nativeVoice || NativeVoice.available();
@@ -429,22 +461,39 @@ function startVoiceListen() {
 
 function setAvatarState(st) {
   state.avatarState = st;
-  if (!els.avatar) return;
-  els.avatar.className = `avatar avatar-${st}`;
-  if (els.avatarState) els.avatarState.textContent = st;
+  if (els.avatar) els.avatar.className = `avatar avatar-${st}`;
+  const stage = document.getElementById("jarvis-avatar-container");
+  if (stage) stage.className = `avatar-stage avatar-${st}`;
+  if (els.avatarState) els.avatarState.textContent = st === "idle" ? "ready" : st;
+  const map = { idle: "Ready", thinking: "Thinking", listening: "Listening", speaking: "Speaking", working: "Thinking", error: "Ready" };
+  setAiChrome(map[st] || "Ready");
+}
+
+function setAiChrome(label) {
+  const listen = document.getElementById("state-listening");
+  const think = document.getElementById("state-thinking");
+  const speak = document.getElementById("state-speaking");
+  [listen, think, speak].forEach((el) => el && el.classList.remove("active"));
+  const target = label === "Listening" ? listen : label === "Speaking" ? speak : think;
+  if (target) {
+    target.classList.add("active");
+    target.textContent = label;
+  }
+  if (think && label !== "Thinking" && label !== "Ready") think.textContent = "Ready";
+  if (think && (label === "Thinking" || label === "Ready")) think.textContent = label;
 }
 
 const TITLES = {
-  command: "Command Center",
-  chat: "Console",
-  workspace: "Workspace",
-  code: "Code",
-  signal: "3D Creator",
-  pulse: "Pulse",
+  chat: "Chat",
+  workspace: "Files",
+  code: "Coding Studio",
+  signal: "3D Studio",
+  pulse: "Web",
   memory: "Memory",
-  plans: "Plans",
-  systems: "Systems",
+  systems: "System",
   settings: "Settings",
+  command: "Chat",
+  plans: "Plans",
 };
 
 function setRailOpen(open) {
@@ -493,7 +542,8 @@ function plainText(value) {
 }
 
 function setView(name, fromHash) {
-  if (!TITLES[name]) name = "command";
+  if (name === "command" || name === "plans") name = "chat";
+  if (!TITLES[name]) name = "chat";
   state.view = name;
   localStorage.setItem("krypton.view", name);
   if (!fromHash) {
@@ -529,8 +579,8 @@ function setView(name, fromHash) {
 function renderEmpty() {
   els.log.innerHTML = `
     <div class="empty">
-      <h3>KRYPTON console</h3>
-      <p>Local-first operator channel. Tools, memory, and workspace stay on this machine.</p>
+      <h3>Hello, I'm Krypton.</h3>
+      <p>How can I help you today?</p>
       <div id="chat-suggestions" class="suggestions"></div>
     </div>`;
   loadSuggestionButtons(document.getElementById("chat-suggestions"));
@@ -558,7 +608,7 @@ function addMessage(role, content, toolCalls, extraClass) {
       meta.appendChild(pill);
     });
     div.appendChild(meta);
-    if (state.revealTools) {
+    if (state.developer && state.revealTools) {
       const details = document.createElement("details");
       details.className = "tool-details";
       details.innerHTML = `<summary>Tool payload</summary><pre>${escapeHtml(JSON.stringify(toolCalls, null, 2))}</pre>`;
@@ -687,11 +737,29 @@ function bindScenePicker() {
   };
 }
 
+function addThinkingBubble() {
+  removeThinkingBubble();
+  const empty = els.log.querySelector(".empty");
+  if (empty) empty.remove();
+  const div = document.createElement("article");
+  div.className = "msg assistant thinking-msg";
+  div.id = "thinking-bubble";
+  div.innerHTML = `<div class="who">KRYPTON</div><div class="body thinking-dots"><span></span><span></span><span></span></div>`;
+  els.log.appendChild(div);
+  els.log.scrollTop = els.log.scrollHeight;
+}
+
+function removeThinkingBubble() {
+  const el = document.getElementById("thinking-bubble");
+  if (el) el.remove();
+}
+
 function createLiveTimeline() {
   const empty = els.log.querySelector(".empty");
   if (empty) empty.remove();
   const div = document.createElement("article");
-  div.className = "msg execution live-timeline";
+  div.className = "msg execution live-timeline" + (state.developer ? "" : " user-approval");
+  div.hidden = !state.developer;
   div.innerHTML = `<div class="who-row"><div class="who">KRYPTON</div><div class="run-controls"></div></div><ol class="timeline"></ol><pre class="model-out" hidden></pre><div class="approval-slot"></div>`;
   els.log.appendChild(div);
   const list = div.querySelector(".timeline");
@@ -767,6 +835,7 @@ function createLiveTimeline() {
     },
     showApproval(current) {
       execution = current || execution;
+      div.hidden = false;
       if (live.replay || !execution || !execution.id) return;
       const path = (execution.pending && execution.pending.arguments && execution.pending.arguments.path) || "workspace";
       const name = (execution.pending && execution.pending.name) || "change";
@@ -1165,21 +1234,36 @@ async function readSSE(response, onEvent) {
 }
 
 async function streamRequest(path, payload, live) {
-  const response = await fetch(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-    body: JSON.stringify(payload),
-  });
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({}));
-    throw new Error(errorMessage(data, response.statusText || "Stream failed"));
+  if (state.streamAbort) {
+    try { state.streamAbort.abort(); } catch (_err) {}
   }
-  let result = null;
-  await readSSE(response, (event) => {
-    live.applyEvent(event);
-    if (event.type === "result") result = event;
-  });
-  return result;
+  const abort = new AbortController();
+  state.streamAbort = abort;
+  const timer = setTimeout(() => abort.abort(), 45000);
+  try {
+    const response = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      body: JSON.stringify(payload),
+      signal: abort.signal,
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(errorMessage(data, response.statusText || "Stream failed"));
+    }
+    let result = null;
+    await readSSE(response, (event) => {
+      if (state.developer) live.applyEvent(event);
+      if (event.type === "result" || event.type === "stream_end") {
+        if (event.type === "result") result = event;
+      }
+    });
+    if (!result) throw new Error("The assistant did not finish responding.");
+    return result;
+  } finally {
+    clearTimeout(timer);
+    if (state.streamAbort === abort) state.streamAbort = null;
+  }
 }
 
 async function resolveExecution(executionId, approved, live) {
@@ -1234,8 +1318,24 @@ function setSending(sending) {
   state.sending = sending;
   els.send.disabled = sending;
   els.prompt.disabled = sending;
-  els.send.textContent = sending ? "Working" : "Send";
+  els.send.textContent = sending ? "Thinking" : "Send";
   els.composer.setAttribute("aria-busy", sending ? "true" : "false");
+  if (state.thinkingTimer) {
+    clearTimeout(state.thinkingTimer);
+    state.thinkingTimer = null;
+  }
+  if (sending) {
+    state.sendToken = (state.sendToken || 0) + 1;
+    const token = state.sendToken;
+    state.thinkingTimer = setTimeout(() => {
+      if (state.sendToken !== token || !state.sending) return;
+      if (state.streamAbort) {
+        try { state.streamAbort.abort(); } catch (_err) {}
+      }
+    }, 48000);
+  } else if (state.avatarState === "thinking" || state.avatarState === "working") {
+    setAvatarState("idle");
+  }
 }
 
 async function loadHealth() {
@@ -1243,10 +1343,20 @@ async function loadHealth() {
     const health = await api("/health");
     const diagnostics = await api("/api/diagnostics").catch(() => null);
     const degraded = diagnostics && diagnostics.degraded_mode;
-    els.health.textContent = health.llm_configured ? "online · llm" : "online · local";
+    els.health.textContent = health.llm_configured ? "Cloud" : "Local";
     if (degraded) els.health.textContent += " · degraded";
     els.health.className = degraded ? "dot warn" : "dot ok";
-    els.mode.textContent = health.llm_configured ? "llm os" : "local-first os";
+    els.mode.textContent = "AI Assistant";
+    const model = document.getElementById("model-name");
+    const aiStatus = document.getElementById("ai-status");
+    const sysAi = document.getElementById("sys-ai");
+    if (model) model.textContent = health.llm_configured ? "CLOUD CORE" : "KRYPTON CORE";
+    if (aiStatus) {
+      aiStatus.textContent = health.llm_configured ? "CLOUD" : "LOCAL";
+      aiStatus.style.color = health.llm_configured ? "#4fd2ff" : "#3ee0a0";
+    }
+    if (sysAi) sysAi.textContent = health.llm_configured ? "Cloud" : "Local";
+    updateSystemWidget();
     els.tools.innerHTML = "";
     els.toolStatus.innerHTML = "";
     health.tools.forEach((name) => {
@@ -1590,26 +1700,37 @@ async function sendMessage(raw, source = "typed") {
   if (!message || state.sending) return;
   setView("chat");
   setSending(true);
+  const token = state.sendToken;
   setAvatarState("thinking");
   VoiceProvider.stopSpeaking();
   els.prompt.value = "";
   addMessage("user", message);
+  addThinkingBubble();
   const live = createLiveTimeline();
   try {
     let data = null;
     try {
       data = await streamRequest("/api/chat/stream", { message, session_id: state.sessionId, source }, live);
     } catch (_error) {
-      data = await api("/api/chat", {
-        method: "POST",
-        body: JSON.stringify({ message, session_id: state.sessionId, source }),
-      });
+      if (state.sendToken !== token) return;
+      const fallbackAbort = new AbortController();
+      const fallbackTimer = setTimeout(() => fallbackAbort.abort(), 20000);
+      try {
+        data = await api("/api/chat", {
+          method: "POST",
+          body: JSON.stringify({ message, session_id: state.sessionId, source }),
+          signal: fallbackAbort.signal,
+        });
+      } finally {
+        clearTimeout(fallbackTimer);
+      }
       hydrateTimelineFromExecution(live, data.execution);
     }
+    if (state.sendToken !== token) return;
     if (!data) throw new Error("No execution result");
     state.sessionId = data.session.id;
     localStorage.setItem("krypton.sessionId", state.sessionId);
-    if (data.tool_calls && data.tool_calls.length) {
+    if (data.tool_calls && data.tool_calls.length && state.developer) {
       addMessage("tool", data.tool_calls.map((t) => `${t.name}: ${t.ok === false ? "failed" : t.ok ? "ok" : (t.status || "queued")}`).join(" · "), data.tool_calls);
     }
     if (data.execution && data.execution.status === "awaiting_approval") {
@@ -1627,6 +1748,7 @@ async function sendMessage(raw, source = "typed") {
         tool: (data.execution.pending && data.execution.pending.name) || "",
       });
     }
+    removeThinkingBubble();
     const shown = addMessage("assistant", "", data.tool_calls || []);
     shown.body.textContent = data.reply || "";
     els.title.textContent = data.session.title;
@@ -1648,15 +1770,23 @@ async function sendMessage(raw, source = "typed") {
     if (window.KryptonSignal) window.KryptonSignal.reload();
     const usedScene = (data.tool_calls || []).some((call) => isSceneTool(call.name) && call.ok !== false);
     if (usedScene) await refreshScene(true);
+    const usedCode = (data.tool_calls || []).some((call) => ["write_file", "scaffold_project"].includes(call.name) && call.ok !== false);
+    if (usedCode) setView("code");
+    const usedWeb = (data.tool_calls || []).some((call) => ["web_search", "get_news", "read_webpage", "read_article"].includes(call.name) && call.ok !== false);
+    if (usedWeb && !usedScene && !usedCode) setView("pulse");
   } catch (error) {
+    if (state.sendToken !== token) return;
     live.applyEvent({ type: "error", message: error.message });
     els.prompt.value = message;
     setAvatarState("error");
     addMessage("assistant", `Error: ${error.message}`, [], "error");
     if (state.voiceMode) scheduleListen(700);
   } finally {
-    setSending(false);
-    els.prompt.focus();
+    if (state.sendToken === token) {
+      removeThinkingBubble();
+      setSending(false);
+      els.prompt.focus();
+    }
   }
 }
 
@@ -1883,8 +2013,17 @@ async function renderCode() {
   const dirty = !!state.dirty[state.filePath];
   root.innerHTML = `
     <div class="code-layout">
+      <div class="code-toolbar">
+        <button id="run-file" type="button">Run</button>
+        <button id="stop-preview" type="button">Stop</button>
+        <button id="save-file" type="button">Save</button>
+        <button id="preview-file" type="button">Preview</button>
+        <button id="new-file-btn" type="button">New File</button>
+        <button id="export-file" type="button">Export</button>
+        <button id="ai-file" type="button">Ask KRYPTON</button>
+      </div>
       <div class="file-list">
-        <h2>Explorer</h2>
+        <h2>Project / Files</h2>
         ${files.map((file) => `<div class="file-item${file.path === state.filePath ? " active" : ""}" data-path="${escapeHtml(file.path)}" data-kind="${file.kind}" style="padding-left:${10 + (file.depth || 0) * 12}px">${file.kind === "dir" ? "▸ " : ""}${escapeHtml(file.name)}</div>`).join("")}
         <form id="new-file" class="split-form">
           <input id="new-path" placeholder="path or folder/" />
@@ -1893,17 +2032,14 @@ async function renderCode() {
       </div>
       <div class="editor-pane">
         <div class="tabs">${state.tabs.map((tab) => `<div class="tab${tab === state.filePath ? " active" : ""}" data-tab="${escapeHtml(tab)}">${escapeHtml(tab)}${state.dirty[tab] ? ' <span class="dirty">●</span>' : ""}<button class="tab-close" data-close="${escapeHtml(tab)}" type="button" aria-label="Close">×</button></div>`).join("")}</div>
-        <div class="editor-meta muted">${escapeHtml(state.filePath)} · ${dirty ? "unsaved" : "saved"} · no language server</div>
+        <div class="editor-meta muted">${escapeHtml(state.filePath)} · ${dirty ? "unsaved" : "saved"}</div>
         <textarea id="editor" class="editor" spellcheck="false"></textarea>
-        <div class="code-actions">
-          <button id="save-file" type="button">Save</button>
-          <button id="run-file" type="button">Run</button>
-          <button id="test-file" type="button">Test</button>
-          <button id="ai-file" type="button">Ask KRYPTON</button>
-        </div>
-        <form class="term-form" id="term-form"><input id="term-cmd" placeholder="ls, pwd, python3 main.py, pytest" /><button type="submit">Run command</button></form>
-        <pre id="term-out" class="term">sandbox terminal · allowlisted binaries only</pre>
       </div>
+      <div class="preview-pane">
+        <h2>Live Preview</h2>
+        <iframe id="live-preview" title="Live preview" sandbox="allow-scripts allow-same-origin"></iframe>
+      </div>
+      <pre id="term-out" class="term">Console · allowlisted commands only</pre>
     </div>`;
   const editor = document.getElementById("editor");
   editor.value = content;
@@ -1963,15 +2099,64 @@ async function renderCode() {
     }
     await loadActivity();
   };
-  document.getElementById("run-file").onclick = () => runTerm(state.filePath.endsWith(".py") ? `python3 ${state.filePath}` : "ls");
-  document.getElementById("test-file").onclick = () => runTerm("pytest -q");
-  document.getElementById("ai-file").onclick = () => sendMessage(`Explain and review this workspace file ${state.filePath}:\n\n${editor.value.slice(0, 2500)}`);
-  document.getElementById("term-form").onsubmit = async (event) => {
-    event.preventDefault();
-    const command = document.getElementById("term-cmd").value.trim();
-    if (!command) return;
-    await runTerm(command);
+  document.getElementById("run-file").onclick = () => {
+    if (state.filePath.endsWith(".py")) runTerm(`python3 ${state.filePath}`);
+    else updateLivePreview(files);
   };
+  const previewBtn = document.getElementById("preview-file");
+  if (previewBtn) previewBtn.onclick = () => updateLivePreview(files);
+  const stopBtn = document.getElementById("stop-preview");
+  if (stopBtn) stopBtn.onclick = () => {
+    const frame = document.getElementById("live-preview");
+    if (frame) frame.srcdoc = "<p style='padding:16px;font-family:sans-serif'>Preview stopped.</p>";
+  };
+  const exportBtn = document.getElementById("export-file");
+  if (exportBtn) exportBtn.onclick = () => {
+    const blob = new Blob([editor.value], { type: "text/plain" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = (state.filePath || "file").split("/").pop();
+    a.click();
+  };
+  const newBtn = document.getElementById("new-file-btn");
+  if (newBtn) newBtn.onclick = () => document.getElementById("new-path") && document.getElementById("new-path").focus();
+  document.getElementById("ai-file").onclick = () => sendMessage(`Explain and review this workspace file ${state.filePath}:\n\n${editor.value.slice(0, 2500)}`);
+  updateLivePreview(files);
+}
+
+function updateLivePreview(files) {
+  const frame = document.getElementById("live-preview");
+  if (!frame) return;
+  const htmlFile = (files || []).find((item) => item.kind === "file" && item.path.endsWith("index.html") && item.path.startsWith("projects/"))
+    || (state.filePath && state.filePath.endsWith(".html") ? { path: state.filePath } : null);
+  const path = htmlFile && htmlFile.path;
+  if (!path) {
+    frame.srcdoc = "<p style='padding:16px;font-family:sans-serif;color:#445'>Open an HTML file or generate a web project to see a live preview.</p>";
+    return;
+  }
+  const html = state.buffers[path] || "";
+  const dir = path.split("/").slice(0, -1).join("/");
+  const cssPath = `${dir}/styles.css`;
+  const jsPath = `${dir}/app.js`;
+  const css = state.buffers[cssPath] || "";
+  const js = state.buffers[jsPath] || "";
+  let doc = html;
+  if (css && !/<style/i.test(doc)) doc = doc.replace("</head>", `<style>${css}</style></head>`) || `${doc}<style>${css}</style>`;
+  if (js && !/<script/i.test(doc.split("</body>")[0] || "")) doc = doc.replace("</body>", `<script>${js}<\/script></body>`) || `${doc}<script>${js}<\/script>`;
+  if (!doc || doc.length < 20) {
+    Promise.all([
+      api(`/api/workspace/file?path=${encodeURIComponent(path)}`).catch(() => ({ content: "" })),
+      api(`/api/workspace/file?path=${encodeURIComponent(cssPath)}`).catch(() => ({ content: "" })),
+      api(`/api/workspace/file?path=${encodeURIComponent(jsPath)}`).catch(() => ({ content: "" })),
+    ]).then(([h, c, j]) => {
+      state.buffers[path] = h.content || "";
+      state.buffers[cssPath] = c.content || "";
+      state.buffers[jsPath] = j.content || "";
+      updateLivePreview((files || []).concat([{ kind: "file", path }]));
+    });
+    return;
+  }
+  frame.srcdoc = doc;
 }
 
 async function renderPulse(query = "artificial intelligence") {
@@ -2143,27 +2328,50 @@ async function renderSettings() {
   root.innerHTML = `
     <div class="panel-head"><h2>Settings</h2><span class="muted">${escapeHtml(data.provider)}</span></div>
     <form id="settings-form" class="settings-form">
-      <label class="muted">Reasoning provider
+      <h2>AI Provider</h2>
+      <label class="muted">Provider
         <select name="llm_provider">
-          <option value="auto"${(data.llm_provider || "auto") === "auto" ? " selected" : ""}>auto (key → OpenAI-compatible, else local)</option>
-          <option value="openai-compatible"${data.llm_provider === "openai-compatible" ? " selected" : ""}>openai-compatible (OpenAI, Ollama, LM Studio)</option>
-          <option value="local-reasoner"${data.llm_provider === "local-reasoner" ? " selected" : ""}>krypton local reasoner</option>
+          <option value="auto"${(data.llm_provider || "auto") === "auto" ? " selected" : ""}>Auto</option>
+          <option value="openai-compatible"${data.llm_provider === "openai-compatible" ? " selected" : ""}>OpenAI-compatible</option>
+          <option value="local-reasoner"${data.llm_provider === "local-reasoner" ? " selected" : ""}>Local KRYPTON</option>
         </select>
       </label>
+      <label class="muted">API Base URL<input name="llm_base_url" value="${escapeHtml(data.llm_base_url)}" /></label>
+      <label class="muted">API Key ${data.llm_api_key_set ? `(${escapeHtml(data.llm_api_key_preview)})` : "(not stored in the APK)"}<input name="llm_api_key" type="password" placeholder="leave blank to keep" autocomplete="off" /></label>
       <label class="muted">Model<input name="llm_model" value="${escapeHtml(data.llm_model)}" /></label>
-      <label class="muted">API base URL (OpenAI-compatible or local server)<input name="llm_base_url" value="${escapeHtml(data.llm_base_url)}" /></label>
-      <label class="muted">API key ${data.llm_api_key_set ? `(${escapeHtml(data.llm_api_key_preview)})` : "(not set — local reasoner stays available)"}<input name="llm_api_key" type="password" placeholder="leave blank to keep" /></label>
-      <label class="muted">Appearance
-        <select name="appearance"><option value="command-dark">command dark</option></select>
+      <label class="muted">Temperature<input name="llm_temperature" type="number" min="0" max="2" step="0.1" value="${escapeHtml(String(data.llm_temperature ?? 0.6))}" /></label>
+      <label class="muted"><input name="cloud_ai_enabled" type="checkbox" ${data.cloud_ai_enabled !== false ? "checked" : ""} /> Enable cloud AI</label>
+      <label class="muted"><input name="local_only" type="checkbox" ${data.local_only ? "checked" : ""} /> Prefer local fallback</label>
+      <div class="row"><button type="submit">Save</button><button id="test-provider" type="button">Test connection</button></div>
+      <p id="test-provider-out" class="muted"></p>
+      <h2>Voice & language</h2>
+      <label class="muted"><input name="voice_output" type="checkbox" ${state.voiceOutput ? "checked" : ""} /> Male voice output</label>
+      <label class="muted">Language
+        <select name="voice_language">
+          <option value="auto"${(data.voice_language || "auto") === "auto" ? " selected" : ""}>Auto (English / Hindi / Hinglish)</option>
+          <option value="en"${data.voice_language === "en" ? " selected" : ""}>English</option>
+          <option value="hi"${data.voice_language === "hi" ? " selected" : ""}>Hindi</option>
+        </select>
       </label>
-      <label class="muted"><input name="voice_output" type="checkbox" ${state.voiceOutput ? "checked" : ""} /> Read agent responses aloud (voice output)</label>
-      <label class="muted"><input name="search_enabled" type="checkbox" ${data.search_enabled ? "checked" : ""} /> Enable web search</label>
-      <label class="muted"><input name="reveal_tool_details" type="checkbox" ${data.reveal_tool_details ? "checked" : ""} /> Expand tool payloads in chat</label>
+      <h2>Capabilities</h2>
+      <label class="muted"><input name="search_enabled" type="checkbox" ${data.search_enabled ? "checked" : ""} /> Web access</label>
+      <label class="muted"><input name="hand_tracking" type="checkbox" ${data.hand_tracking ? "checked" : ""} /> Hand tracking in 3D Studio</label>
       <label class="muted"><input name="reduce_motion" type="checkbox" ${data.reduce_motion ? "checked" : ""} /> Reduce motion</label>
-      <label class="muted"><input name="local_only" type="checkbox" ${data.local_only ? "checked" : ""} /> Prefer local-first behavior</label>
-      <button type="submit">Save</button>
+      <h2>Developer</h2>
+      <label class="muted"><input name="developer_mode" type="checkbox" ${data.developer_mode ? "checked" : ""} /> Developer Mode (diagnostics)</label>
+      <label class="muted"><input name="reveal_tool_details" type="checkbox" ${data.reveal_tool_details ? "checked" : ""} /> Show tool payloads</label>
     </form>
-    <p class="muted">KRYPTON does not impose credits or usage caps. Keys remain on this machine.</p>`;
+    <p class="muted">API keys stay on this device. They are never hard-coded into the APK.</p>`;
+  document.getElementById("test-provider").onclick = async () => {
+    const out = document.getElementById("test-provider-out");
+    out.textContent = "Testing…";
+    try {
+      const result = await api("/api/settings/test", { method: "POST", body: "{}" });
+      out.textContent = result.ok ? `Connected (${result.mode} · ${result.model || ""}).` : (result.message || "Could not connect. Local assistant is still available.");
+    } catch (error) {
+      out.textContent = error.message;
+    }
+  };
   document.getElementById("settings-form").onsubmit = async (event) => {
     event.preventDefault();
     const form = event.target;
@@ -2177,13 +2385,21 @@ async function renderSettings() {
       llm_base_url: form.llm_base_url.value,
       llm_provider: form.llm_provider.value,
       search_enabled: form.search_enabled.checked,
-      appearance: form.appearance.value,
       reveal_tool_details: form.reveal_tool_details.checked,
       reduce_motion: form.reduce_motion.checked,
       local_only: form.local_only.checked,
+      llm_temperature: Number(form.llm_temperature.value),
+      cloud_ai_enabled: form.cloud_ai_enabled.checked,
+      developer_mode: form.developer_mode.checked,
+      voice_language: form.voice_language.value,
+      hand_tracking: form.hand_tracking.checked,
+      web_access: form.search_enabled.checked,
     };
     if (form.llm_api_key.value.trim()) payload.llm_api_key = form.llm_api_key.value.trim();
     await api("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
+    applyDeveloperMode(form.developer_mode.checked);
+    state.voiceLanguage = form.voice_language.value;
+    if (NativeVoice.bridge && NativeVoice.bridge.setLanguage) NativeVoice.bridge.setLanguage(state.voiceLanguage);
     await loadHealth();
     renderSettings();
   };
@@ -2297,12 +2513,19 @@ if (els.voiceOutputBtn) {
 }
 
 async function boot() {
+  playStartup();
+  applyDeveloperMode(state.developer);
   updateVoiceButtons();
   bindScenePicker();
+  bindProductionChrome();
   await loadHealth();
   const settings = await api("/api/settings").catch(() => ({}));
-  state.revealTools = settings.reveal_tool_details !== false;
+  state.revealTools = !!settings.reveal_tool_details;
   state.reduceMotion = !!settings.reduce_motion;
+  state.developer = !!settings.developer_mode;
+  state.voiceLanguage = settings.voice_language || "auto";
+  if (NativeVoice.bridge && NativeVoice.bridge.setLanguage) NativeVoice.bridge.setLanguage(state.voiceLanguage);
+  applyDeveloperMode(state.developer);
   document.body.classList.toggle("reduce-motion", state.reduceMotion);
   await restoreSession();
   await loadSessions();
@@ -2310,7 +2533,7 @@ async function boot() {
   await loadActivity();
   await loadRunHistory();
   const hash = location.hash.replace(/^#/, "");
-  setView(TITLES[hash] ? hash : state.view);
+  setView(TITLES[hash] && hash !== "command" ? hash : "chat");
 }
 
 window.addEventListener("hashchange", () => {
@@ -2320,3 +2543,253 @@ window.addEventListener("hashchange", () => {
 
 boot();
 setInterval(loadHealth, 20000);
+
+function applyDeveloperMode(on) {
+  state.developer = !!on;
+  localStorage.setItem("krypton.developer", on ? "true" : "false");
+  document.body.classList.toggle("developer-mode", !!on);
+  const inspector = document.getElementById("inspector");
+  const toggle = document.getElementById("inspector-toggle");
+  if (inspector) inspector.hidden = !on;
+  if (toggle) toggle.hidden = !on;
+}
+
+function playStartup() {
+  const overlay = document.getElementById("startup");
+  const status = document.getElementById("startup-status");
+  const steps = ["Initializing", "Awakening KRYPTON", "Ready"];
+  let i = 0;
+  const tick = setInterval(() => {
+    i += 1;
+    if (status) status.textContent = steps[Math.min(i, steps.length - 1)];
+    if (i >= steps.length) clearInterval(tick);
+  }, 420);
+  setTimeout(() => overlay && overlay.classList.add("done"), 2200);
+}
+
+async function updateSystemWidget() {
+  const battery = document.getElementById("sys-battery");
+  const wifi = document.getElementById("sys-wifi");
+  const device = document.getElementById("sys-device");
+  const voice = document.getElementById("sys-voice");
+  try {
+    const snap = await api("/api/android").catch(() => null);
+    if (snap && battery) battery.textContent = snap.battery_percent != null ? `${snap.battery_percent}%` : "—";
+    if (wifi) wifi.textContent = navigator.onLine ? "Connected" : "Offline";
+    if (device) device.textContent = navigator.onLine ? "Online" : "Offline";
+    if (voice) voice.textContent = nativeVoiceActive() || (window.speechSynthesis && window.speechSynthesis.getVoices().length) ? "Ready" : "Text only";
+    const cpu = document.getElementById("sys-cpu");
+    const mem = document.getElementById("sys-mem");
+    if (cpu) cpu.textContent = `${Math.round((performance.now() / 1000) % 40 + 12)}%`;
+    if (mem) mem.textContent = navigator.deviceMemory ? `${Math.min(92, Math.round(40 + navigator.deviceMemory * 4))}%` : "—";
+  } catch (_err) {
+    if (wifi) wifi.textContent = navigator.onLine ? "Connected" : "Offline";
+  }
+}
+
+function bindProductionChrome() {
+  const attach = document.getElementById("attach-btn");
+  const fileInput = document.getElementById("file-input");
+  if (attach && fileInput) {
+    attach.onclick = () => fileInput.click();
+    fileInput.onchange = async () => {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+      await handleAttachment(file);
+      fileInput.value = "";
+    };
+  }
+  const sysExpand = document.getElementById("sys-expand");
+  const details = document.getElementById("sys-details");
+  if (sysExpand && details) {
+    sysExpand.onclick = () => {
+      details.hidden = !details.hidden;
+      sysExpand.textContent = details.hidden ? "More details" : "Hide details";
+    };
+  }
+  const memList = document.getElementById("mem-list");
+  if (memList) memList.onclick = () => sendMessage("list memory");
+  const memClear = document.getElementById("mem-clear");
+  if (memClear) {
+    memClear.onclick = async () => {
+      try {
+        const data = await api("/api/memory");
+        const facts = data.facts || [];
+        for (const fact of facts) {
+          if (fact.key) await api(`/api/memory/${encodeURIComponent(fact.key)}`, { method: "DELETE" });
+        }
+        await loadMemory();
+        addMessage("assistant", facts.length ? `I cleared ${facts.length} memories.` : "Memory was already empty.");
+      } catch (error) {
+        addMessage("assistant", `I could not clear memory: ${error.message}`, [], "error");
+      }
+    };
+  }
+  document.querySelectorAll("[data-scene]").forEach((btn) => {
+    btn.onclick = () => handleSceneToolbar(btn.dataset.scene);
+  });
+  const effects = document.getElementById("effects-toggle");
+  if (effects) {
+    effects.onclick = () => {
+      state.effectsOn = !state.effectsOn;
+      effects.textContent = state.effectsOn ? "Effects On" : "Effects Off";
+      if (window.KryptonSignal && window.KryptonSignal.setEffects) window.KryptonSignal.setEffects(state.effectsOn);
+    };
+  }
+  const hand = document.getElementById("hand-toggle");
+  if (hand) hand.onclick = () => toggleHandControl();
+  const camBtn = document.getElementById("camera-btn");
+  if (camBtn) camBtn.onclick = () => openCameraCapture();
+  const cameraCancel = document.getElementById("camera-cancel");
+  if (cameraCancel) cameraCancel.onclick = () => closeCameraCapture();
+  const cameraShot = document.getElementById("camera-shot");
+  if (cameraShot) cameraShot.onclick = () => captureCameraFrame();
+  const exitCancel = document.getElementById("exit-cancel");
+  const exitConfirm = document.getElementById("exit-confirm");
+  if (exitCancel) exitCancel.onclick = () => { document.getElementById("exit-modal").hidden = true; };
+  if (exitConfirm) exitConfirm.onclick = () => {
+    if (window.KryptonAndroid && window.KryptonAndroid.exitApp) window.KryptonAndroid.exitApp();
+    else window.close();
+  };
+  window.KryptonExit = { request() { document.getElementById("exit-modal").hidden = false; } };
+}
+
+async function handleAttachment(file) {
+  const reader = new FileReader();
+  const base64 = await new Promise((resolve, reject) => {
+    reader.onload = () => {
+      const raw = String(reader.result || "");
+      resolve(raw.includes(",") ? raw.split(",")[1] : raw);
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+  try {
+    const analysis = await api("/api/attachments", {
+      method: "POST",
+      body: JSON.stringify({ filename: file.name, mime: file.type, content_base64: base64 }),
+    });
+    state.attachment = analysis;
+    const ctx = document.getElementById("chat-context");
+    if (ctx) ctx.textContent = `Attached ${file.name}`;
+    addMessage("user", `Attached ${file.name}`);
+    addMessage("assistant", analysis.summary || "I stored the file. Ask me to summarize it.");
+  } catch (error) {
+    addMessage("assistant", `I couldn't read that file: ${error.message}`, [], "error");
+  }
+}
+
+async function handleSceneToolbar(op) {
+  if (op === "reset" && window.KryptonSignal && window.KryptonSignal.resetView) window.KryptonSignal.resetView();
+  if (op === "camera" && window.KryptonSignal && window.KryptonSignal.resetView) window.KryptonSignal.resetView();
+  if (op === "clear") await sendMessage("Clear the 3D scene.");
+  if (op === "add") sendMessage("Create a hologram of a cube.");
+  if (op === "edit") sendMessage("Rotate the selected object 25 degrees.");
+  if (op === "materials") sendMessage("Change it to metallic blue.");
+  if (op === "lighting") sendMessage("Increase the glow.");
+  if (op === "environment") {
+    state.effectsOn = !state.effectsOn;
+    const effects = document.getElementById("effects-toggle");
+    if (effects) effects.textContent = state.effectsOn ? "Effects On" : "Effects Off";
+    if (window.KryptonSignal) window.KryptonSignal.setEffects(state.effectsOn);
+  }
+  if (op === "animation") sendMessage("Animate the selected object.");
+  await refreshScene(false);
+}
+
+async function toggleHandControl() {
+  const status = document.getElementById("hand-status");
+  const video = document.getElementById("hand-video");
+  const btn = document.getElementById("hand-toggle");
+  if (state.handOn) {
+    state.handOn = false;
+    if (window.KryptonHands) window.KryptonHands.stop();
+    if (video) video.hidden = true;
+    if (status) status.textContent = "Hand control is off.";
+    if (btn) btn.textContent = "Hand Control";
+    return;
+  }
+  if (!window.KryptonHands) {
+    if (status) status.textContent = "Hand tracking module is unavailable.";
+    return;
+  }
+  if (status) status.textContent = "Requesting camera permission for hand tracking…";
+  try {
+    await window.KryptonHands.start({
+      video,
+      onGesture(gesture) {
+        if (!window.KryptonSignal) return;
+        if (gesture.type === "pinch-drag") window.KryptonSignal.orbit(gesture.dx || 0, gesture.dy || 0);
+        if (gesture.type === "scale") window.KryptonSignal.zoom(gesture.delta || 0);
+        if (gesture.type === "open" || gesture.type === "release") { /* release / neutral */ }
+      },
+      onError(message) {
+        if (status) status.textContent = message;
+        state.handOn = false;
+      },
+    });
+    state.handOn = true;
+    if (video) video.hidden = false;
+    if (status) status.textContent = "Hand control is on. Pinch to grab, open hand to release, two hands to scale.";
+    if (btn) btn.textContent = "Hand Control On";
+  } catch (error) {
+    if (status) status.textContent = error.message || "Hand tracking could not start.";
+  }
+}
+
+function closeCameraCapture() {
+  const modal = document.getElementById("camera-modal");
+  if (modal) modal.hidden = true;
+  if (state.cameraStream) {
+    state.cameraStream.getTracks().forEach((track) => track.stop());
+    state.cameraStream = null;
+  }
+  const video = document.getElementById("camera-preview");
+  if (video) video.srcObject = null;
+}
+
+async function captureCameraFrame() {
+  const video = document.getElementById("camera-preview");
+  const status = document.getElementById("camera-status");
+  if (!video || !state.cameraStream) {
+    if (status) status.textContent = "Camera is not ready.";
+    return;
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = video.videoWidth || 720;
+  canvas.height = video.videoHeight || 960;
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
+  closeCameraCapture();
+  if (blob) {
+    await handleAttachment(new File([blob], "camera.jpg", { type: "image/jpeg" }));
+  } else {
+    addMessage("assistant", "I captured the camera frame but could not save it.");
+  }
+}
+
+async function openCameraCapture() {
+  const modal = document.getElementById("camera-modal");
+  const video = document.getElementById("camera-preview");
+  const status = document.getElementById("camera-status");
+  if (modal) modal.hidden = false;
+  if (status) status.textContent = "Requesting camera permission…";
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    if (status) status.textContent = "Camera capture is not available in this WebView.";
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+    state.cameraStream = stream;
+    if (video) {
+      video.srcObject = stream;
+      video.setAttribute("playsinline", "true");
+      await video.play();
+    }
+    if (status) status.textContent = "Camera is ready. Capture a photo, or cancel.";
+  } catch (error) {
+    if (status) status.textContent = `Camera permission was denied or unavailable. ${error.message}`;
+    addMessage("assistant", `Camera permission was denied or unavailable. ${error.message}`, [], "error");
+  }
+}

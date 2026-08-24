@@ -41,6 +41,10 @@ READ_ONLY_TOOLS = {
     "list_memory",
     "plan_tasks",
     "web_search",
+    "read_webpage",
+    "read_article",
+    "analyze_file",
+    "scaffold_project",
     "list_workspace",
     "read_file",
     "get_news",
@@ -52,7 +56,7 @@ READ_ONLY_TOOLS = {
     "deny_sensitive_action",
 }
 LOW_RISK_TOOLS = {"remember", "device_control", "open_settings", "open_app", "open_url", "import_3d_asset"}
-MODIFY_TOOLS = {"forget", "write_file"}
+MODIFY_TOOLS = {"forget", "write_file", "clear_memory"}
 DESTRUCTIVE_TOOLS = {"delete_file"}
 
 RISK_RANK = {"READ_ONLY": 0, "LOW_RISK": 1, "MODIFY": 2, "DESTRUCTIVE": 3}

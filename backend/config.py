@@ -40,6 +40,8 @@ if BaseSettings is not None:
         request_timeout_seconds: float = 30.0
         llm_provider: str = "auto"
         android_bridge_url: str = ""
+        llm_temperature: float = 0.6
+        cloud_ai_enabled: bool = True
 
         def ensure_data_dir(self) -> Path:
             self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -47,6 +49,8 @@ if BaseSettings is not None:
 
         @property
         def llm_configured(self) -> bool:
+            if not getattr(self, "cloud_ai_enabled", True):
+                return False
             if self.llm_provider == "local-reasoner":
                 return False
             if self.llm_provider == "openai-compatible":
@@ -97,6 +101,8 @@ else:
             self.request_timeout_seconds = float(pick("request_timeout_seconds", 30.0))
             self.llm_provider = str(pick("llm_provider", "auto"))
             self.android_bridge_url = str(pick("android_bridge_url", ""))
+            self.llm_temperature = float(pick("llm_temperature", 0.6))
+            self.cloud_ai_enabled = bool(pick("cloud_ai_enabled", True))
 
         def ensure_data_dir(self) -> Path:
             self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -104,6 +110,8 @@ else:
 
         @property
         def llm_configured(self) -> bool:
+            if not getattr(self, "cloud_ai_enabled", True):
+                return False
             if self.llm_provider == "local-reasoner":
                 return False
             if self.llm_provider == "openai-compatible":
