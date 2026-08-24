@@ -17,6 +17,8 @@ dist/
 android/.gradle/
 android/build/
 android/app/build/
+android/app/src/main/python/backend/
+android/app/src/main/assets/www/
 android/local.properties
 android/*.iml
 .android-sdk/

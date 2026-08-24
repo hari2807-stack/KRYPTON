@@ -11,6 +11,10 @@ const state = {
   voiceOutput: localStorage.getItem("krypton.voiceOutput") === "true",
   listening: false,
   speaking: false,
+  voiceMode: false,
+  voiceTarget: null,
+  silenceRetries: 0,
+  listenTimer: null,
   avatarState: "idle",
 };
 
@@ -99,18 +103,17 @@ const VoiceProvider = {
     }
   },
 
-  speak(text, onStart, onEnd) {
-    if (!this.synthesis || !text) return;
+  speak(text, onStart, onEnd, onError) {
+    if (!this.synthesis || !text) {
+      if (onEnd) onEnd();
+      return;
+    }
     this.stopSpeaking();
-    // Clean text of markdown, code blocks, or URLs before speaking
-    const clean = text
-      .replace(/```[\s\S]*?```/g, " code block omitted ")
-      .replace(/`([^`]+)`/g, "$1")
-      .replace(/https?:\/\/\S+/g, "")
-      .replace(/[-*•#]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (!clean) return;
+    const clean = jarvisSpeakText(text);
+    if (!clean) {
+      if (onEnd) onEnd();
+      return;
+    }
 
     const utterance = new SpeechSynthesisUtterance(clean);
     utterance.rate = 1.05;
@@ -122,15 +125,21 @@ const VoiceProvider = {
     };
     utterance.onend = () => {
       state.speaking = false;
-      setAvatarState(state.sending ? "working" : "idle");
       if (onEnd) onEnd();
     };
     utterance.onerror = () => {
       state.speaking = false;
-      setAvatarState(state.sending ? "working" : "idle");
+      if (onError) onError();
+      else if (onEnd) onEnd();
     };
     this.currentUtterance = utterance;
-    this.synthesis.speak(utterance);
+    try {
+      this.synthesis.speak(utterance);
+    } catch (_error) {
+      state.speaking = false;
+      if (onError) onError();
+      else if (onEnd) onEnd();
+    }
   },
 
   stopSpeaking() {
@@ -143,6 +152,136 @@ const VoiceProvider = {
     }
   },
 };
+
+function jarvisSpeakText(reply) {
+  const text = String(reply || "")
+    .replace(/```[\s\S]*?```/g, " code block omitted ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/[-*•#]/g, " ")
+    .trim();
+  const cut = text.search(/\n(?:UNDERSTOOD:|PLAN:|ACTION:|RESULT:|NEXT:|POLICY:)/);
+  let spoken = (cut >= 0 ? text.slice(0, cut) : text.split("\n")[0] || text).replace(/\s+/g, " ").trim();
+  if (spoken.length > 420) spoken = spoken.slice(0, 420).replace(/\s+\S*$/, "");
+  return spoken;
+}
+
+function speakAssistantReply(reply) {
+  if (!state.voiceOutput && !state.voiceMode) {
+    setAvatarState(state.voiceMode ? "listening" : "idle");
+    return;
+  }
+  VoiceProvider.speak(
+    reply,
+    null,
+    () => onVoiceTurnComplete(),
+    () => onVoiceTurnComplete()
+  );
+}
+
+function onVoiceTurnComplete() {
+  state.speaking = false;
+  if (state.voiceMode && !state.sending) {
+    scheduleListen(280);
+  } else if (!state.listening) {
+    setAvatarState("idle");
+  }
+}
+
+function setVoiceChrome() {
+  const on = state.voiceMode || state.listening;
+  if (els.voiceInputBtn) {
+    els.voiceInputBtn.classList.toggle("recording", on);
+    els.voiceInputBtn.classList.toggle("voice-mode", state.voiceMode);
+    els.voiceInputBtn.title = state.voiceMode
+      ? "Voice mode on — tap to stop listening"
+      : "Start voice mode (does not record until you tap)";
+  }
+  if (els.chatVoiceBtn) {
+    els.chatVoiceBtn.classList.toggle("recording", on);
+    els.chatVoiceBtn.classList.toggle("voice-mode", state.voiceMode);
+  }
+}
+
+function stopVoiceMode(message) {
+  state.voiceMode = false;
+  state.listening = false;
+  state.silenceRetries = 0;
+  if (state.listenTimer) {
+    clearTimeout(state.listenTimer);
+    state.listenTimer = null;
+  }
+  VoiceProvider.stopListening();
+  VoiceProvider.stopSpeaking();
+  setVoiceChrome();
+  setAvatarState("idle");
+  if (message) addMessage("assistant", message, [], "error");
+}
+
+function scheduleListen(delayMs) {
+  if (!state.voiceMode || state.sending) return;
+  if (state.listenTimer) clearTimeout(state.listenTimer);
+  state.listenTimer = setTimeout(() => startVoiceListen(), delayMs || 0);
+}
+
+function startVoiceListen() {
+  if (!state.voiceMode || state.sending) return;
+  const target = state.voiceTarget || document.getElementById("omni-input") || els.prompt;
+  try {
+    state.listening = true;
+    setVoiceChrome();
+    setAvatarState("listening");
+    VoiceProvider.startListening(
+      (text) => {
+        state.listening = false;
+        state.silenceRetries = 0;
+        setVoiceChrome();
+        if (state.speaking) VoiceProvider.stopSpeaking();
+        const spoken = String(text || "").trim();
+        if (!spoken) {
+          scheduleListen(400);
+          return;
+        }
+        setAvatarState("thinking");
+        if (target) target.value = spoken;
+        sendMessage(spoken, "voice");
+      },
+      () => {
+        state.listening = false;
+        setVoiceChrome();
+        if (state.voiceMode && !state.sending && !state.speaking) {
+          state.silenceRetries += 1;
+          scheduleListen(state.silenceRetries > 3 ? 1600 : 450);
+        } else if (!state.speaking) {
+          setAvatarState("idle");
+        }
+      },
+      (err) => {
+        state.listening = false;
+        setVoiceChrome();
+        const name = (err && err.error) || "";
+        if (name === "not-allowed" || name === "service-not-allowed") {
+          stopVoiceMode("Microphone permission was denied. Voice mode is off. I am still available by text.");
+          return;
+        }
+        if (name === "aborted") {
+          if (state.voiceMode && !state.sending && !state.speaking) scheduleListen(300);
+          return;
+        }
+        if (state.voiceMode && !state.sending) {
+          state.silenceRetries += 1;
+          scheduleListen(name === "no-speech" ? 500 : 900);
+        } else {
+          setAvatarState("idle");
+        }
+      }
+    );
+  } catch (err) {
+    state.listening = false;
+    setVoiceChrome();
+    stopVoiceMode(`Voice input is unavailable: ${err.message || err}`);
+  }
+}
 
 function setAvatarState(st) {
   state.avatarState = st;
@@ -839,7 +978,7 @@ async function retryExecution(executionId, failedStep, live) {
     if (data && data.reply) {
       addMessage("assistant", data.reply, data.tool_calls || []);
       if (state.voiceOutput) {
-        VoiceProvider.speak(data.reply);
+        speakAssistantReply(data.reply);
       } else {
         setAvatarState("idle");
       }
@@ -917,7 +1056,7 @@ async function resolveExecution(executionId, approved, live) {
     if (data && data.reply) {
       addMessage("assistant", data.reply, data.tool_calls || []);
       if (state.voiceOutput) {
-        VoiceProvider.speak(data.reply);
+        speakAssistantReply(data.reply);
       } else {
         setAvatarState("idle");
       }
@@ -1349,11 +1488,10 @@ async function sendMessage(raw, source = "typed") {
     els.title.textContent = data.session.title;
     els.context.textContent = `Session · ${data.session.title}`;
 
-    // Voice output (TTS) integration if enabled
-    if (state.voiceOutput && data.reply) {
-      VoiceProvider.speak(data.reply);
+    if ((state.voiceOutput || state.voiceMode) && data.reply) {
+      speakAssistantReply(data.reply);
     } else {
-      setAvatarState("idle");
+      onVoiceTurnComplete();
     }
 
     await loadSessions();
@@ -1371,6 +1509,7 @@ async function sendMessage(raw, source = "typed") {
     els.prompt.value = message;
     setAvatarState("error");
     addMessage("assistant", `Error: ${error.message}`, [], "error");
+    if (state.voiceMode) scheduleListen(700);
   } finally {
     setSending(false);
     els.prompt.focus();
@@ -1964,50 +2103,21 @@ function updateVoiceButtons() {
 }
 
 function toggleVoiceInput(targetInputEl) {
-  if (state.listening) {
-    VoiceProvider.stopListening();
-    state.listening = false;
-    if (els.voiceInputBtn) els.voiceInputBtn.classList.remove("recording");
-    if (els.chatVoiceBtn) els.chatVoiceBtn.classList.remove("recording");
-    setAvatarState("idle");
+  state.voiceTarget = targetInputEl || document.getElementById("omni-input") || els.prompt;
+  if (state.voiceMode) {
+    stopVoiceMode();
     return;
   }
-
-  try {
-    state.listening = true;
-    if (els.voiceInputBtn) els.voiceInputBtn.classList.add("recording");
-    if (els.chatVoiceBtn) els.chatVoiceBtn.classList.add("recording");
-    setAvatarState("listening");
-
-    VoiceProvider.startListening(
-      (text) => {
-        state.listening = false;
-        if (els.voiceInputBtn) els.voiceInputBtn.classList.remove("recording");
-        if (els.chatVoiceBtn) els.chatVoiceBtn.classList.remove("recording");
-        setAvatarState("thinking");
-        if (targetInputEl) targetInputEl.value = text;
-        sendMessage(text, "voice");
-      },
-      () => {
-        state.listening = false;
-        if (els.voiceInputBtn) els.voiceInputBtn.classList.remove("recording");
-        if (els.chatVoiceBtn) els.chatVoiceBtn.classList.remove("recording");
-        if (!state.sending && !state.speaking) setAvatarState("idle");
-      },
-      (err) => {
-        state.listening = false;
-        if (els.voiceInputBtn) els.voiceInputBtn.classList.remove("recording");
-        if (els.chatVoiceBtn) els.chatVoiceBtn.classList.remove("recording");
-        setAvatarState("idle");
-      }
-    );
-  } catch (err) {
-    state.listening = false;
-    if (els.voiceInputBtn) els.voiceInputBtn.classList.remove("recording");
-    if (els.chatVoiceBtn) els.chatVoiceBtn.classList.remove("recording");
-    setAvatarState("idle");
-    addMessage("assistant", `Voice input error: ${err.message}`, [], "error");
+  state.voiceMode = true;
+  state.voiceOutput = true;
+  localStorage.setItem("krypton.voiceOutput", "true");
+  state.silenceRetries = 0;
+  updateVoiceButtons();
+  setVoiceChrome();
+  if (state.speaking) {
+    VoiceProvider.stopSpeaking();
   }
+  startVoiceListen();
 }
 
 if (els.voiceInputBtn) {

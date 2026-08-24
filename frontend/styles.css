@@ -426,6 +426,9 @@ body.rail-open { overflow: hidden; }
   background: rgba(224, 107, 115, 0.25); border-color: var(--danger); color: var(--danger);
   animation: pulse-ring 0.8s ease-in-out infinite alternate;
 }
+.icon-action-btn.voice-mode {
+  box-shadow: 0 0 0 1px var(--accent);
+}
 .read-aloud-btn {
   border: 1px solid var(--line); background: rgba(16, 21, 28, 0.6);
   font-size: 11px; padding: 3px 7px; border-radius: 6px; cursor: pointer;

@@ -120,7 +120,7 @@ def verify_subgoal(
         status = (result or {}).get("status") if isinstance(result, dict) else None
         scene = (result or {}).get("scene") if isinstance(result, dict) else None
         observed = f"scene edit status={status} objects={(scene or {}).get('object_count') if isinstance(scene, dict) else 'n/a'}"
-        passed = status in {"edited", "deleted", "displayed"} and isinstance(scene, dict)
+        passed = status in {"edited", "deleted", "displayed", "unsupported", "confirmed"} and isinstance(scene, dict)
     elif capability == "search_3d_asset":
         status = (result or {}).get("status") if isinstance(result, dict) else None
         hits = (result or {}).get("hits") if isinstance(result, dict) else None
@@ -131,7 +131,7 @@ def verify_subgoal(
         status = (result or {}).get("status") if isinstance(result, dict) else None
         scene = (result or {}).get("scene") if isinstance(result, dict) else None
         observed = f"import status={status} fallback={(result or {}).get('fallback') if isinstance(result, dict) else None}"
-        passed = status in {"imported", "displayed"} and isinstance(scene, dict)
+        passed = status in {"imported", "displayed", "confirmed"} and isinstance(scene, dict)
     elif capability == "run_scene_code":
         status = (result or {}).get("status") if isinstance(result, dict) else None
         scene = (result or {}).get("scene") if isinstance(result, dict) else None

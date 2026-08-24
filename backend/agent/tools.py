@@ -479,6 +479,7 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
         add: bool = False,
         animated: bool | None = None,
         count: int | None = None,
+        beside: str = "",
     ) -> dict[str, Any]:
         scene = getattr(ctx, "scene", None)
         if scene is None:
@@ -518,6 +519,8 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             kwargs["animated"] = animated
         if count is not None:
             kwargs["count"] = count
+        if beside:
+            kwargs["beside"] = beside
         result = scene.edit(op, **kwargs)
         scene.remember_into(getattr(ctx, "memory", None))
         result["rendered_in"] = "3D Workspace / Signal"
@@ -594,7 +597,7 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             parameters={
                 "type": "object",
                 "properties": {
-                    "op": {"type": "string", "description": "spawn, rotate, move, scale, color, material, glow, style, part, delete, duplicate, group, isolate, animate, camera, select"},
+                    "op": {"type": "string", "description": "spawn, rotate, move, scale, color, material, glow, style, part, delete, duplicate, group, isolate, animate, camera, select, place, hide, show"},
                     "target": {"type": "string"},
                     "part": {"type": "string"},
                     "degrees": {"type": "number"},
@@ -612,6 +615,7 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
                     "add": {"type": "boolean"},
                     "animated": {"type": "boolean"},
                     "count": {"type": "integer"},
+                    "beside": {"type": "string"},
                 },
                 "required": ["op"],
             },

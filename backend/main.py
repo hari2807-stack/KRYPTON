@@ -24,8 +24,9 @@ from .agent.resilience import SUBSYSTEMS
 from .config import Settings, load_settings
 from .news import fetch_research
 from .workspace import WorkspaceError
+from .http_api import frontend_dir, job_dispatch_message as _shared_job_dispatch_message
 
-FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+FRONTEND_DIR = frontend_dir()
 
 
 class ChatRequest(BaseModel):
@@ -140,18 +141,7 @@ class SceneSelectRequest(BaseModel):
     target: str = Field(min_length=1)
 
 
-def job_dispatch_message(title: str, notes: str = "") -> str:
-    """Build the operator message for a user-started job. Does not execute it."""
-    text = (title or "").strip()
-    extra = (notes or "").strip()
-    if extra and "not executed autonomously" not in extra.lower() and "recorded only" not in extra.lower():
-        text = f"{text}\n{extra}".strip()
-    lowered = text.lower()
-    for prefix in ("remind me to ", "remind me "):
-        if lowered.startswith(prefix):
-            text = text[len(prefix) :].strip()
-            break
-    return text or "continue recorded job"
+job_dispatch_message = _shared_job_dispatch_message
 
 
 class SettingsUpdateRequest(BaseModel):

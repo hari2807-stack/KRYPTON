@@ -50,6 +50,17 @@ KIND_ALIASES = {
     "tower": "building",
     "plane": "airplane",
     "ship": "boat",
+    "rocket": "rocket",
+    "missile": "rocket",
+    "spaceship": "rocket",
+    "house": "house",
+    "home": "house",
+    "cottage": "house",
+    "motorcycle": "motorcycle",
+    "motorbike": "motorcycle",
+    "bike": "motorcycle",
+    "turbine": "turbine",
+    "jet": "turbine",
 }
 
 SPAWN_KINDS = {
@@ -71,9 +82,38 @@ SPAWN_KINDS = {
     "solar_system",
     "galaxy",
     "engine",
+    "rocket",
+    "house",
+    "motorcycle",
+    "turbine",
 }
 
-PART_NAMES = ("engine", "wheels", "front_wheels", "cabin", "carriage", "carriages", "body")
+PART_NAMES = (
+    "engine",
+    "wheels",
+    "front_wheels",
+    "cabin",
+    "carriage",
+    "carriages",
+    "body",
+    "roof",
+    "wings",
+    "fins",
+    "nose",
+    "tail",
+    "door",
+    "windows",
+    "walls",
+    "blades",
+    "housing",
+    "shaft",
+    "handlebars",
+    "engines",
+    "head",
+    "torso",
+    "arms",
+    "legs",
+)
 
 CAMERA_VIEWS = {
     "front": {"yaw": 0.0, "pitch": 0.05, "distance": 3.1},
@@ -134,6 +174,62 @@ def default_parts(kind: str) -> dict[str, Any]:
         return {"strands": 2}
     if kind == "solar_system":
         return {"planets": 6}
+    if kind == "car":
+        return {
+            "engine": {"visible": True, "scale": 1.0, "style": "classic"},
+            "body": {"visible": True, "scale": 1.0},
+            "roof": {"visible": True, "scale": 1.0},
+            "wheels": {"visible": True, "animated": False, "count": 4},
+        }
+    if kind == "rocket":
+        return {
+            "nose": {"visible": True, "scale": 1.0},
+            "body": {"visible": True, "scale": 1.0},
+            "fins": {"visible": True, "scale": 1.0},
+            "wings": {"visible": True, "scale": 1.0},
+            "engine": {"visible": True, "scale": 1.0, "style": "classic"},
+        }
+    if kind == "house":
+        return {
+            "roof": {"visible": True, "scale": 1.0},
+            "walls": {"visible": True, "scale": 1.0},
+            "door": {"visible": True, "scale": 1.0},
+            "windows": {"visible": True, "scale": 1.0},
+        }
+    if kind == "motorcycle":
+        return {
+            "engine": {"visible": True, "scale": 1.0},
+            "wheels": {"visible": True, "animated": False, "count": 2},
+            "body": {"visible": True, "scale": 1.0},
+            "handlebars": {"visible": True, "scale": 1.0},
+        }
+    if kind == "turbine":
+        return {
+            "blades": {"visible": True, "animated": False, "count": 8},
+            "housing": {"visible": True, "scale": 1.0},
+            "shaft": {"visible": True, "scale": 1.0},
+            "engine": {"visible": True, "scale": 1.0},
+        }
+    if kind == "airplane":
+        return {
+            "body": {"visible": True, "scale": 1.0},
+            "wings": {"visible": True, "scale": 1.0},
+            "tail": {"visible": True, "scale": 1.0},
+            "engines": {"visible": True, "scale": 1.0},
+        }
+    if kind == "robot":
+        return {
+            "head": {"visible": True, "scale": 1.0},
+            "torso": {"visible": True, "scale": 1.0},
+            "arms": {"visible": True, "scale": 1.0},
+            "legs": {"visible": True, "scale": 1.0},
+        }
+    if kind == "building":
+        return {
+            "roof": {"visible": True, "scale": 1.0},
+            "walls": {"visible": True, "scale": 1.0},
+            "windows": {"visible": True, "scale": 1.0},
+        }
     return {}
 
 
@@ -260,6 +356,9 @@ class SceneGraph:
                 "camera": self._camera,
                 "select": self._select,
                 "clear": self._clear,
+                "place": self._place,
+                "hide": self._hide,
+                "show": self._show,
             }.get((op or "").strip().lower())
             if handler is None:
                 return {
@@ -273,7 +372,7 @@ class SceneGraph:
             self.revision += 1
             result["scene"] = self._snapshot_unlocked()
             result.setdefault("op", op)
-            result.setdefault("executed", result.get("status") not in {"error", "missing"})
+            result.setdefault("executed", result.get("status") not in {"error", "missing", "unsupported"})
             return result
 
     def apply_ops(self, ops: list[dict[str, Any]]) -> dict[str, Any]:
@@ -527,10 +626,60 @@ class SceneGraph:
         self.selected_id = obj["id"]
         return {"status": "edited", "object": json.loads(json.dumps(obj)), "message": f"Moved {obj['name']} {direction}."}
 
+    def _part_slot(self, obj: dict[str, Any], part: str | None) -> dict[str, Any] | None:
+        if not part or not isinstance(obj.get("parts"), dict):
+            return None
+        slot = obj["parts"].get(part)
+        return slot if isinstance(slot, dict) else None
+
+    def _editable_part_names(self, obj: dict[str, Any]) -> list[str]:
+        parts = obj.get("parts") or {}
+        if not isinstance(parts, dict):
+            return []
+        names = []
+        for key, value in parts.items():
+            if key in {"style"}:
+                continue
+            if isinstance(value, dict) or key in PART_NAMES:
+                names.append(key)
+        return names
+
+    def _require_part(self, obj: dict[str, Any], part: str | None, op: str) -> dict[str, Any] | None:
+        if not part:
+            return None
+        names = self._editable_part_names(obj)
+        if part in names or self._part_slot(obj, part) is not None:
+            return None
+        imported = obj.get("source") == "imported"
+        available = ", ".join(names) if names else "none — this is a single mesh"
+        if imported and not names:
+            message = (
+                f"The imported {obj.get('kind')} is a single mesh, so `{part}` cannot be edited as a separate component. "
+                "I can scale, recolor, rotate, or rebuild a procedural version instead."
+            )
+        else:
+            message = (
+                f"The {obj.get('kind')} has no editable `{part}` component. "
+                f"Available parts: {available}."
+            )
+        return {
+            "status": "unsupported",
+            "executed": False,
+            "op": op,
+            "part": part,
+            "available_parts": names,
+            "single_mesh": imported and not names,
+            "error": message,
+            "message": message,
+        }
+
     def _scale(self, target: str | None = None, factor: float | None = None, part: str | None = None, **_: Any) -> dict[str, Any]:
         obj, part = self._resolve(target, part)
         if obj is None:
             return {"status": "missing", "error": "No object is selected."}
+        denied = self._require_part(obj, part, "scale")
+        if denied:
+            return denied
         mul = float(factor) if factor is not None else 2.0
         if part and isinstance(obj.get("parts"), dict) and part in obj["parts"] and isinstance(obj["parts"][part], dict):
             current = float(obj["parts"][part].get("scale") or 1.0)
@@ -540,12 +689,18 @@ class SceneGraph:
             obj["scale"] = [max(0.05, v * mul) for v in obj["scale"]]
             message = f"Scaled {obj['name']} by {mul}."
         self.selected_id = obj["id"]
-        return {"status": "edited", "object": json.loads(json.dumps(obj)), "message": message}
+        payload = {"status": "edited", "object": json.loads(json.dumps(obj)), "message": message}
+        if part:
+            payload["part"] = part
+        return payload
 
     def _color(self, target: str | None = None, color: str = "#ff4d4d", part: str | None = None, **_: Any) -> dict[str, Any]:
         obj, part = self._resolve(target, part)
         if obj is None:
             return {"status": "missing", "error": "No object is selected."}
+        denied = self._require_part(obj, part, "color")
+        if denied:
+            return denied
         if part and isinstance(obj.get("parts"), dict) and part in obj["parts"] and isinstance(obj["parts"][part], dict):
             obj["parts"][part]["color"] = color
             message = f"Set {obj['name']} {part} color to {color}."
@@ -553,7 +708,10 @@ class SceneGraph:
             obj["color"] = color
             message = f"Set {obj['name']} color to {color}."
         self.selected_id = obj["id"]
-        return {"status": "edited", "object": json.loads(json.dumps(obj)), "message": message}
+        payload = {"status": "edited", "object": json.loads(json.dumps(obj)), "message": message}
+        if part:
+            payload["part"] = part
+        return payload
 
     def _material(self, target: str | None = None, material: str = "hologram", metallic: float | None = None, **_: Any) -> dict[str, Any]:
         obj, _ = self._resolve(target)
@@ -581,6 +739,9 @@ class SceneGraph:
         obj, part = self._resolve(target, part)
         if obj is None:
             return {"status": "missing", "error": "No object is selected."}
+        denied = self._require_part(obj, part, "style")
+        if denied:
+            return denied
         look = (style or "futuristic").strip().lower()
         if part and isinstance(obj.get("parts"), dict):
             slot = obj["parts"].setdefault(part, {})
@@ -595,7 +756,10 @@ class SceneGraph:
             obj["glow"] = max(float(obj.get("glow") or 0), 0.95)
             obj["material"] = "hologram"
         self.selected_id = obj["id"]
-        return {"status": "edited", "object": json.loads(json.dumps(obj)), "message": f"Set {obj['name']} {part or 'style'} to {look}."}
+        payload = {"status": "edited", "object": json.loads(json.dumps(obj)), "message": f"Set {obj['name']} {part or 'style'} to {look}."}
+        if part:
+            payload["part"] = part
+        return payload
 
     def _part(self, target: str | None = None, part: str = "", visible: bool | None = None, add: bool = False, **kwargs: Any) -> dict[str, Any]:
         obj, part = self._resolve(target, part)
@@ -610,6 +774,10 @@ class SceneGraph:
             parts["particles"] = int(kwargs["count"])
             message = f"Set {obj['name']} particle count to {parts['particles']}."
         elif part:
+            if not add:
+                denied = self._require_part(obj, part, "part")
+                if denied:
+                    return denied
             slot = parts.get(part)
             if not isinstance(slot, dict):
                 slot = {"visible": True}
@@ -628,26 +796,64 @@ class SceneGraph:
         else:
             return {"status": "error", "error": "Part name is required."}
         self.selected_id = obj["id"]
-        return {"status": "edited", "object": json.loads(json.dumps(obj)), "message": message}
+        payload = {"status": "edited", "object": json.loads(json.dumps(obj)), "message": message}
+        if part:
+            payload["part"] = part
+        return payload
 
     def _delete(self, target: str | None = None, part: str | None = None, **_: Any) -> dict[str, Any]:
         obj, part = self._resolve(target, part)
         if obj is None:
             return {"status": "missing", "error": "No object is selected."}
-        if part and isinstance(obj.get("parts"), dict) and part in obj["parts"]:
+        if part:
+            denied = self._require_part(obj, part, "delete")
+            if denied:
+                return denied
             slot = obj["parts"][part]
             if isinstance(slot, dict):
                 slot["visible"] = False
             else:
                 obj["parts"][part] = False
             self.selected_id = obj["id"]
-            return {"status": "edited", "object": json.loads(json.dumps(obj)), "message": f"Removed {part} from {obj['name']}."}
+            payload = {"status": "edited", "object": json.loads(json.dumps(obj)), "message": f"Removed {part} from {obj['name']}.", "part": part}
+            return payload
         oid = obj["id"]
         self.objects.pop(oid, None)
         self.order = [item for item in self.order if item != oid]
         if self.selected_id == oid:
             self.selected_id = self.order[-1] if self.order else None
         return {"status": "deleted", "deleted": oid, "name": obj.get("name"), "message": f"Deleted {obj.get('name')}."}
+
+    def _place(self, target: str | None = None, beside: str | None = None, **_: Any) -> dict[str, Any]:
+        obj, _ = self._resolve(target)
+        if obj is None:
+            return {"status": "missing", "error": "No object is selected."}
+        other, _ = self._resolve(beside)
+        if other is None or other["id"] == obj["id"]:
+            return {"status": "missing", "error": "No second object to place beside."}
+        obj["position"] = [other["position"][0] + 1.15, other["position"][1], other["position"][2]]
+        self.selected_id = obj["id"]
+        return {
+            "status": "edited",
+            "object": json.loads(json.dumps(obj)),
+            "message": f"Placed {obj['name']} beside {other['name']}.",
+        }
+
+    def _hide(self, target: str | None = None, **_: Any) -> dict[str, Any]:
+        obj, _ = self._resolve(target)
+        if obj is None:
+            return {"status": "missing", "error": "No object is selected."}
+        obj["visible"] = False
+        self.selected_id = obj["id"]
+        return {"status": "edited", "object": json.loads(json.dumps(obj)), "message": f"Hid {obj['name']}."}
+
+    def _show(self, target: str | None = None, **_: Any) -> dict[str, Any]:
+        obj, _ = self._resolve(target)
+        if obj is None:
+            return {"status": "missing", "error": "No object is selected."}
+        obj["visible"] = True
+        self.selected_id = obj["id"]
+        return {"status": "edited", "object": json.loads(json.dumps(obj)), "message": f"Showed {obj['name']}."}
 
     def _duplicate(self, target: str | None = None, **_: Any) -> dict[str, Any]:
         obj, _ = self._resolve(target)
@@ -976,6 +1182,8 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
     lower = text.lower()
     if not lower:
         return []
+    if re.search(r"\b(anything else|what else|what next)\b", lower):
+        return []
     if _is_coding_file_request(lower):
         return []
     if _is_device_request(lower) and not re.search(r"\b(hologram|3d|train|engine|dna|galaxy)\b", lower):
@@ -1008,7 +1216,7 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
 
     steps: list[dict[str, Any]] = []
 
-    if re.search(r"\b(find|search)\b.{0,24}\b(3d|glb|gltf|model|hologram|engine|train|earth)\b", lower) or re.search(
+    if re.search(r"\b(find|search)\b.{0,24}\b(3d|glb|gltf|model|hologram|engine|train|earth|rocket|car)\b", lower) or re.search(
         r"\b(3d model|glb|gltf)\b", lower
     ) and re.search(r"\b(find|search|look)\b", lower):
         query = re.sub(r"^(please\s+)?(find|search for|search|look up)\s+", "", text, flags=re.I).strip()
@@ -1108,6 +1316,37 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
         part = "front_wheels" if "front" in lower else "wheels"
         steps.append(edit_step("delete", part=part))
 
+    beside = re.search(
+        r"\b(?:put|place|move) (?:the )?([a-z0-9_\-]+) (?:beside|next to|alongside) (?:the )?([a-z0-9_\-]+)\b",
+        lower,
+    )
+    if beside:
+        steps.append(edit_step("place", target=beside.group(1), beside=beside.group(2)))
+
+    generic_part = None
+    part_match = re.search(
+        r"\b(engine|wings?|roof|door|fins?|blades?|wheels?|cabin|nose|tail|windows?|handlebars|head|arms?|legs?)\b",
+        lower,
+    )
+    if part_match:
+        token = part_match.group(1)
+        generic_part = {
+            "wing": "wings",
+            "wings": "wings",
+            "fin": "fins",
+            "fins": "fins",
+            "blade": "blades",
+            "blades": "blades",
+            "window": "windows",
+            "windows": "windows",
+            "wheel": "wheels",
+            "wheels": "wheels",
+            "arm": "arms",
+            "arms": "arms",
+            "leg": "legs",
+            "legs": "legs",
+        }.get(token, token)
+
     if re.search(r"\b(replace|change).{0,24}\bengine\b", lower) or re.search(r"\bmake the engine\b", lower) or re.search(
         r"\bengine (futuristic|larger|bigger|red)\b", lower
     ):
@@ -1121,17 +1360,25 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
             steps.append(edit_step("color", color=color, part="engine"))
         if not any(step["arguments"].get("op") in {"style", "scale", "color"} for step in steps if step["name"] == "edit_3d_scene"):
             steps.append(edit_step("style", style="futuristic", part="engine"))
+    elif generic_part and generic_part != "engine" and re.search(r"\b(change|modify|edit|remove|make)\b", lower):
+        if re.search(r"\b(remove|delete|hide)\b", lower):
+            steps.append(edit_step("delete", part=generic_part))
+        elif re.search(r"\b(bigger|larger|twice)\b", lower):
+            factor = 2.0 if "twice" in lower else 1.4
+            steps.append(edit_step("scale", factor=factor, part=generic_part))
+        else:
+            steps.append(edit_step("style", style="updated", part=generic_part))
 
     if re.search(r"\bfuturistic\b", lower) and not any(step.get("arguments", {}).get("op") == "style" for step in steps):
         part = "engine" if "engine" in lower else None
         steps.append(edit_step("style", style="futuristic", part=part))
 
     if re.search(r"\btwice as large\b", lower) or re.search(r"\bmake it (twice as )?(large|larger|bigger)\b", lower) or re.search(
-        r"\bmake (the )?(train|object|model) (twice as )?(large|larger|bigger)\b", lower
-    ):
+        r"\bmake (the )?(train|object|model|car|rocket|house) (twice as )?(large|larger|bigger)\b", lower
+    ) or re.search(r"\bmake it bigger\b", lower):
         if not any(step.get("arguments", {}).get("op") == "scale" for step in steps):
             factor = 2.0 if "twice" in lower else 1.5
-            part = "engine" if "engine" in lower else None
+            part = "engine" if re.search(r"\bengine\b", lower) else None
             steps.append(edit_step("scale", factor=factor, part=part))
 
     if re.search(r"\bmetallic\b", lower) or re.search(r"\bchange the material\b", lower):
@@ -1146,13 +1393,15 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
         degrees = float(rotate_match.group(1) or 45)
         steps.append(edit_step("rotate", degrees=degrees, axis="y"))
 
-    if re.search(r"\bmove it to the left\b", lower) or re.search(r"\bmove (it|the \w+) left\b", lower):
+    if re.search(r"\bmove it to the left\b", lower) or re.search(r"\bmove (it|the \w+) left\b", lower) or re.search(
+        r"\bmove it left\b", lower
+    ):
         steps.append(edit_step("move", direction="left"))
-    elif re.search(r"\bmove it to the right\b", lower):
+    elif re.search(r"\bmove it to the right\b", lower) or re.search(r"\bmove it right\b", lower):
         steps.append(edit_step("move", direction="right"))
 
     color = _color_from_text(lower)
-    if color and re.search(r"\b(make|paint|color|colour)\b", lower) and not any(
+    if color and re.search(r"\b(make|paint|color|colour|change it to)\b", lower) and not any(
         step.get("arguments", {}).get("op") == "color" for step in steps
     ):
         part = "engine" if "engine" in lower else None
@@ -1162,7 +1411,11 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
         steps.append(edit_step("duplicate"))
     if re.search(r"\bgroup\b", lower):
         steps.append(edit_step("group"))
-    if re.search(r"\b(delete|remove) (it|the (train|object|model))\b", lower):
+    if re.search(r"\b(hide|conceal) (it|this)\b", lower):
+        steps.append(edit_step("hide"))
+    if re.search(r"\b(delete|remove) (it|this|the (train|object|model|car|rocket|house))\b", lower) and not removing_wheels and not (
+        generic_part and re.search(r"\b(remove|delete)\b.{0,16}\b" + re.escape(generic_part), lower)
+    ):
         steps.append(edit_step("delete"))
 
     unique: list[dict[str, Any]] = []
@@ -1178,8 +1431,8 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
 
 _KIND_TOKEN_RE = re.compile(
     r"\b(train|locomotive|engine|earth|globe|planet|dna|helix|galaxy|solar(?:\s+system)?|"
-    r"particle(?:s|\s+galaxy)?|car|cube|sphere|pyramid|cylinder|torus|robot|building|tree|"
-    r"airplane|boat|model|mesh|object)\b"
+    r"particle(?:s|\s+galaxy)?|rocket|house|home|motorcycle|motorbike|bike|turbine|"
+    r"car|cube|sphere|pyramid|cylinder|torus|robot|building|tree|airplane|boat|model|mesh|object)\b"
 )
 _GENERIC_KINDS = {"model", "mesh", "object"}
 
@@ -1257,7 +1510,7 @@ def _spawn_request(lower: str) -> tuple[str, str] | None:
 def selected_edit_language(lower: str) -> bool:
     return bool(
         re.search(
-            r"\b(larger|bigger|smaller|futuristic|glow|metallic|wheels|carriage|rotate|move|engine|twice|red|blue|green)\b",
+            r"\b(larger|bigger|smaller|futuristic|glow|metallic|wheels|carriage|rotate|move|engine|twice|red|blue|green|wings|roof|beside)\b",
             lower,
         )
     )

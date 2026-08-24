@@ -6,14 +6,13 @@ import threading
 from collections.abc import Callable, Iterator
 from typing import Any
 
-from fastapi.responses import StreamingResponse
-
 from .events import redact
 
 _DONE = object()
 
 
-def sse_response(run: Callable[[Callable[[dict[str, Any]], None]], dict[str, Any]]) -> StreamingResponse:
+def iter_sse(run: Callable[[Callable[[dict[str, Any]], None]], dict[str, Any]]) -> Iterator[str]:
+    """Yield SSE chunks without importing FastAPI (used by the in-process Android host)."""
     events: queue.Queue[Any] = queue.Queue()
     box: dict[str, Any] = {"result": None, "error": None}
 
@@ -31,33 +30,36 @@ def sse_response(run: Callable[[Callable[[dict[str, Any]], None]], dict[str, Any
 
     threading.Thread(target=worker, daemon=True).start()
 
-    def generate() -> Iterator[str]:
-        while True:
-            item = events.get()
-            if item is _DONE:
-                break
-            yield f"data: {json.dumps(item, default=str)}\n\n"
-        if box["result"] is not None:
-            payload = redact(
-                {
-                    "type": "result",
-                    "session": box["result"].get("session"),
-                    "message": box["result"].get("message"),
-                    "reply": box["result"].get("reply"),
-                    "mode": box["result"].get("mode"),
-                    "tool_calls": box["result"].get("tool_calls"),
-                    "execution": box["result"].get("execution"),
-                    "dispatch": box["result"].get("dispatch"),
-                    "error": box["result"].get("error"),
-                }
-            )
-            yield f"data: {json.dumps(payload, default=str)}\n\n"
-        elif box["error"]:
-            yield f"data: {json.dumps({'type': 'result', 'error': box['error']})}\n\n"
-        yield 'data: {"type":"stream_end"}\n\n'
+    while True:
+        item = events.get()
+        if item is _DONE:
+            break
+        yield f"data: {json.dumps(item, default=str)}\n\n"
+    if box["result"] is not None:
+        payload = redact(
+            {
+                "type": "result",
+                "session": box["result"].get("session"),
+                "message": box["result"].get("message"),
+                "reply": box["result"].get("reply"),
+                "mode": box["result"].get("mode"),
+                "tool_calls": box["result"].get("tool_calls"),
+                "execution": box["result"].get("execution"),
+                "dispatch": box["result"].get("dispatch"),
+                "error": box["result"].get("error"),
+            }
+        )
+        yield f"data: {json.dumps(payload, default=str)}\n\n"
+    elif box["error"]:
+        yield f"data: {json.dumps({'type': 'result', 'error': box['error']})}\n\n"
+    yield 'data: {"type":"stream_end"}\n\n'
+
+
+def sse_response(run: Callable[[Callable[[dict[str, Any]], None]], dict[str, Any]]):
+    from fastapi.responses import StreamingResponse
 
     return StreamingResponse(
-        generate(),
+        iter_sse(run),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",

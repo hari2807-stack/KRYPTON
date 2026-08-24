@@ -30,9 +30,12 @@ set -o pipefail
 "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" \
   "platform-tools" \
   "platforms;$PLATFORM" \
-  "build-tools;$BUILD_TOOLS"
+  "build-tools;$BUILD_TOOLS" \
+  "ndk;26.1.10909125"
 
 printf 'sdk.dir=%s\n' "$SDK_DIR" > "$ANDROID_DIR/local.properties"
+
+bash "$ROOT/scripts/sync-android-runtime.sh"
 
 GRADLE_DIR="${GRADLE_HOME:-$ROOT/.gradle-dist/gradle-$GRADLE_VERSION}"
 if [ ! -x "$GRADLE_DIR/bin/gradle" ]; then

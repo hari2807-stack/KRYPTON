@@ -22,6 +22,32 @@
     return [(num >> 16) / 255, ((num >> 8) & 255) / 255, (num & 255) / 255];
   }
 
+  function pushBox(tri, x0, y0, z0, x1, y1, z1) {
+    const p = [
+      [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+      [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+    ];
+    const faces = [
+      [0, 1, 2, 0, 2, 3],
+      [5, 4, 7, 5, 7, 6],
+      [4, 0, 3, 4, 3, 7],
+      [1, 5, 6, 1, 6, 2],
+      [3, 2, 6, 3, 6, 7],
+      [4, 5, 1, 4, 1, 0],
+    ];
+    faces.forEach((face) => face.forEach((idx) => tri.push(...p[idx])));
+  }
+
+  function pushBoxEdges(lines, x0, y0, z0, x1, y1, z1) {
+    const p = [
+      [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+      [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+    ];
+    [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]].forEach(([a, b]) => {
+      lines.push(...p[a], ...p[b]);
+    });
+  }
+
   function transformPoints(points, obj, spin = 0) {
     const pos = obj.position || [0, 0, 0];
     const rot = obj.rotation || [0, 0, 0];
@@ -50,6 +76,19 @@
     const lines = [];
     const triangles = [];
     const t = type.toLowerCase();
+    const parts = options.parts || {};
+    function partOn(name, fallback = true) {
+      if (options.isolate && options.isolate !== name) return false;
+      const slot = parts[name];
+      if (!slot) return fallback;
+      if (typeof slot === "object") return slot.visible !== false;
+      return slot !== false;
+    }
+    function partScale(name) {
+      const slot = parts[name];
+      if (slot && typeof slot === "object") return Number(slot.scale || 1);
+      return 1;
+    }
 
     if (t.includes("train") || t.includes("locomotive")) {
       const parts = options.parts || {};
@@ -68,6 +107,7 @@
           [-s * 0.8, -s * 0.2, s * 0.4], [s * 0.2, -s * 0.2, s * 0.4], [s * 0.2, s * 0.6, s * 0.4], [-s * 0.8, s * 0.6, s * 0.4],
         ];
         cabEdges.forEach(([a, b]) => lines.push(...cab[a], ...cab[b]));
+        pushBox(triangles, -s * 0.8, -s * 0.2, -s * 0.4, s * 0.2, s * 0.6, s * 0.4);
       }
       if (showEngine) {
         const es = s * engineScale;
@@ -275,6 +315,84 @@
       lines.push(-s * 0.7, s * 0.2, 0, s * 0.7, s * 0.2, 0);
       lines.push(-s * 0.7, -s * 0.2, 0, s * 0.7, -s * 0.2, 0);
       lines.push(s * 0.55, s * 0.35, 0, s * 0.95, s * 0.55, 0);
+      pushBox(triangles, -s * 0.45, -s * 0.55, -s * 0.45, s * 0.45, s * 0.55, s * 0.45);
+    } else if (t.includes("rocket") || t.includes("missile")) {
+      if (partOn("body")) {
+        pushBox(triangles, -s * 0.22, -s * 0.7, -s * 0.22, s * 0.22, s * 0.45, s * 0.22);
+        pushBoxEdges(lines, -s * 0.22, -s * 0.7, -s * 0.22, s * 0.22, s * 0.45, s * 0.22);
+      }
+      if (partOn("nose")) {
+        lines.push(0, s * 0.45, 0, 0, s * 1.05, 0);
+        lines.push(-s * 0.22, s * 0.45, 0, 0, s * 1.05, 0);
+        lines.push(s * 0.22, s * 0.45, 0, 0, s * 1.05, 0);
+        lines.push(0, s * 0.45, -s * 0.22, 0, s * 1.05, 0);
+        lines.push(0, s * 0.45, s * 0.22, 0, s * 1.05, 0);
+        triangles.push(-s * 0.22, s * 0.45, 0, s * 0.22, s * 0.45, 0, 0, s * 1.05, 0);
+        triangles.push(0, s * 0.45, -s * 0.22, 0, s * 0.45, s * 0.22, 0, s * 1.05, 0);
+      }
+      if (partOn("fins") || partOn("wings")) {
+        const fs = s * partScale("wings") * partScale("fins");
+        pushBox(triangles, -fs * 0.7, -s * 0.65, -s * 0.04, fs * 0.7, -s * 0.2, s * 0.04);
+        pushBoxEdges(lines, -fs * 0.7, -s * 0.65, -s * 0.04, fs * 0.7, -s * 0.2, s * 0.04);
+      }
+      if (partOn("engine")) {
+        pushBox(triangles, -s * 0.16, -s * 0.95, -s * 0.16, s * 0.16, -s * 0.7, s * 0.16);
+      }
+    } else if (t.includes("house") || t.includes("home") || t.includes("cottage")) {
+      if (partOn("walls")) {
+        pushBox(triangles, -s * 0.7, -s * 0.45, -s * 0.55, s * 0.7, s * 0.25, s * 0.55);
+        pushBoxEdges(lines, -s * 0.7, -s * 0.45, -s * 0.55, s * 0.7, s * 0.25, s * 0.55);
+      }
+      if (partOn("roof")) {
+        const rs = s * partScale("roof");
+        triangles.push(-s * 0.85, s * 0.25, -s * 0.65, s * 0.85, s * 0.25, -s * 0.65, 0, s * 0.25 + rs * 0.7, 0);
+        triangles.push(s * 0.85, s * 0.25, -s * 0.65, s * 0.85, s * 0.25, s * 0.65, 0, s * 0.25 + rs * 0.7, 0);
+        triangles.push(s * 0.85, s * 0.25, s * 0.65, -s * 0.85, s * 0.25, s * 0.65, 0, s * 0.25 + rs * 0.7, 0);
+        triangles.push(-s * 0.85, s * 0.25, s * 0.65, -s * 0.85, s * 0.25, -s * 0.65, 0, s * 0.25 + rs * 0.7, 0);
+        lines.push(-s * 0.85, s * 0.25, -s * 0.65, 0, s * 0.25 + rs * 0.7, 0);
+        lines.push(s * 0.85, s * 0.25, -s * 0.65, 0, s * 0.25 + rs * 0.7, 0);
+        lines.push(s * 0.85, s * 0.25, s * 0.65, 0, s * 0.25 + rs * 0.7, 0);
+        lines.push(-s * 0.85, s * 0.25, s * 0.65, 0, s * 0.25 + rs * 0.7, 0);
+      }
+      if (partOn("door")) {
+        pushBox(triangles, -s * 0.12, -s * 0.45, s * 0.55, s * 0.12, s * 0.05, s * 0.62);
+      }
+    } else if (t.includes("motorcycle") || t.includes("motorbike") || t.includes("bike")) {
+      if (partOn("body")) {
+        pushBox(triangles, -s * 0.55, -s * 0.05, -s * 0.12, s * 0.45, s * 0.18, s * 0.12);
+        pushBoxEdges(lines, -s * 0.55, -s * 0.05, -s * 0.12, s * 0.45, s * 0.18, s * 0.12);
+      }
+      if (partOn("engine")) {
+        pushBox(triangles, -s * 0.1, -s * 0.22, -s * 0.1, s * 0.22, s * 0.05, s * 0.1);
+      }
+      if (partOn("handlebars")) {
+        lines.push(s * 0.35, s * 0.18, -s * 0.22, s * 0.35, s * 0.18, s * 0.22);
+        lines.push(s * 0.35, s * 0.18, 0, s * 0.48, s * 0.32, 0);
+      }
+      if (partOn("wheels")) {
+        [-0.5, 0.45].forEach((wx) => {
+          const wr = s * 0.2;
+          for (let i = 0; i < 8; i++) {
+            const a1 = (i * Math.PI) / 4;
+            const a2 = ((i + 1) * Math.PI) / 4;
+            lines.push(wx * s + Math.cos(a1) * wr, -s * 0.22 + Math.sin(a1) * wr, 0, wx * s + Math.cos(a2) * wr, -s * 0.22 + Math.sin(a2) * wr, 0);
+          }
+        });
+      }
+    } else if (t.includes("turbine") || t.includes("jet")) {
+      if (partOn("housing")) {
+        pushBox(triangles, -s * 0.35, -s * 0.35, -s * 0.55, s * 0.35, s * 0.35, s * 0.55);
+        pushBoxEdges(lines, -s * 0.35, -s * 0.35, -s * 0.55, s * 0.35, s * 0.35, s * 0.55);
+      }
+      if (partOn("blades")) {
+        for (let i = 0; i < 6; i++) {
+          const a = (i * Math.PI) / 3 + (options.wheelSpin || 0);
+          lines.push(0, 0, -s * 0.2, Math.cos(a) * s * 0.55, Math.sin(a) * s * 0.55, s * 0.15);
+        }
+      }
+      if (partOn("shaft") || partOn("engine")) {
+        lines.push(0, 0, -s * 0.7, 0, 0, s * 0.7);
+      }
     } else {
       // Default / Cube / Generic 3D Mesh
       const cube = [
@@ -289,8 +407,12 @@
     for (let i = 0; i < lines.length / 3; i++) {
       lineCol.push(color[0], color[1], color[2]);
     }
+    const triCol = [];
+    for (let i = 0; i < triangles.length / 3; i++) {
+      triCol.push(color[0] * 0.72, color[1] * 0.78, color[2] * 0.85);
+    }
 
-    return { lines, lineCol };
+    return { lines, lineCol, triangles, triCol };
   }
 
   function set3DObject(name, category = "model", scale = 1.0, color = "#5fe0a5") {
@@ -351,6 +473,10 @@
   let posLoc = 0;
   let colLoc = 0;
   let mvpLoc = null;
+  let lightDirLoc = null;
+  let ambientLoc = null;
+  let timeLoc = null;
+  let alphaLoc = null;
   let posBuf = null;
   let colBuf = null;
 
@@ -359,17 +485,30 @@
       attribute vec3 aPos;
       attribute vec3 aCol;
       uniform mat4 uMVP;
+      uniform vec3 uLightDir;
+      uniform float uAmbient;
       varying vec3 vCol;
+      varying vec3 vPos;
       void main() {
         gl_Position = uMVP * vec4(aPos, 1.0);
-        vCol = aCol;
+        vPos = aPos;
+        vec3 n = length(aPos) > 0.0001 ? normalize(aPos) : vec3(0.0, 1.0, 0.0);
+        float ndl = max(0.0, dot(n, normalize(uLightDir)));
+        vCol = aCol * (uAmbient + (1.0 - uAmbient) * (0.45 + 0.55 * ndl));
       }
     `;
     const fs = `
       precision mediump float;
       varying vec3 vCol;
+      varying vec3 vPos;
+      uniform float uTime;
+      uniform float uAlpha;
       void main() {
-        gl_FragColor = vec4(vCol, 1.0);
+        float scan = 0.86 + 0.14 * sin(vPos.y * 26.0 + uTime * 2.8);
+        float band = 0.92 + 0.08 * sin(vPos.x * 18.0 + uTime);
+        float rim = pow(1.0 - abs(normalize(vPos + vec3(0.001)).z) * 0.5, 1.8);
+        vec3 col = vCol * scan * band + vec3(0.28, 0.78, 1.0) * rim * 0.22;
+        gl_FragColor = vec4(col, uAlpha);
       }
     `;
     function compile(type, src) {
@@ -389,6 +528,10 @@
       posLoc = gl.getAttribLocation(program, "aPos");
       colLoc = gl.getAttribLocation(program, "aCol");
       mvpLoc = gl.getUniformLocation(program, "uMVP");
+      lightDirLoc = gl.getUniformLocation(program, "uLightDir");
+      ambientLoc = gl.getUniformLocation(program, "uAmbient");
+      timeLoc = gl.getUniformLocation(program, "uTime");
+      alphaLoc = gl.getUniformLocation(program, "uAlpha");
       posBuf = gl.createBuffer();
       colBuf = gl.createBuffer();
     }
@@ -619,13 +762,13 @@
       const lx = (dir[0] / llen) * 1.65;
       const ly = (dir[1] / llen) * 1.65;
       const lz = (dir[2] / llen) * 1.65;
-      const grid = 1.35;
-      for (let g = -2; g <= 2; g += 1) {
-        const t = g * 0.45;
+      const grid = 1.05;
+      for (let g = -1; g <= 1; g += 1) {
+        const t = g * 0.52;
         linePos.push(-grid, -0.72, t, grid, -0.72, t);
-        lineCol.push(0.08, 0.18, 0.22, 0.08, 0.18, 0.22);
+        lineCol.push(0.06, 0.14, 0.18, 0.06, 0.14, 0.18);
         linePos.push(t, -0.72, -grid, t, -0.72, grid);
-        lineCol.push(0.08, 0.18, 0.22, 0.08, 0.18, 0.22);
+        lineCol.push(0.06, 0.14, 0.18, 0.06, 0.14, 0.18);
       }
       linePos.push(lx, ly, lz, 0, 0.2, 0);
       lineCol.push(1, 0.92, 0.62, 0.35, 0.28, 0.12);
@@ -655,6 +798,14 @@
           const lit = lightColor(base, xformed[i], xformed[i + 1], xformed[i + 2], glow, metallic);
           lineCol.push(lit[0], lit[1], lit[2]);
         }
+        if (geo.triangles && geo.triangles.length) {
+          const xtri = transformPoints(geo.triangles, moved, spin);
+          triPos.push(...xtri);
+          for (let i = 0; i < xtri.length; i += 3) {
+            const lit = lightColor(base, xtri[i], xtri[i + 1], xtri[i + 2], glow, metallic);
+            triCol.push(Math.min(1, lit[0] * 0.85), Math.min(1, lit[1] * 0.9), Math.min(1, lit[2] * 0.95));
+          }
+        }
         if (selectedObj) {
           const pos = moved.position || [0, 0, 0];
           const s = 0.12;
@@ -681,10 +832,17 @@
 
   function drawGl(geo, mvp) {
     gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.clearColor(0.03, 0.045, 0.06, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.disable(gl.DEPTH_TEST);
+    gl.clearColor(0.025, 0.04, 0.055, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.uniformMatrix4fv(mvpLoc, false, mvp);
+    const lighting = sceneLighting();
+    const dir = lighting.key_dir || [0.42, 0.85, 0.28];
+    if (lightDirLoc) gl.uniform3f(lightDirLoc, dir[0], dir[1], dir[2]);
+    if (ambientLoc) gl.uniform1f(ambientLoc, Number(lighting.ambient ?? 0.32));
+    if (timeLoc) gl.uniform1f(timeLoc, pulse);
     function bind(pos, col) {
       gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(pos), gl.DYNAMIC_DRAW);
@@ -695,10 +853,14 @@
       gl.vertexAttribPointer(colLoc, 3, gl.FLOAT, false, 0, 0);
       gl.enableVertexAttribArray(colLoc);
     }
+    if (geo.triPos && geo.triPos.length) {
+      if (alphaLoc) gl.uniform1f(alphaLoc, 0.72);
+      bind(geo.triPos, geo.triCol);
+      gl.drawArrays(gl.TRIANGLES, 0, geo.triPos.length / 3);
+    }
+    if (alphaLoc) gl.uniform1f(alphaLoc, 0.95);
     bind(geo.linePos, geo.lineCol);
     gl.drawArrays(gl.LINES, 0, geo.linePos.length / 3);
-    bind(geo.triPos, geo.triCol);
-    gl.drawArrays(gl.TRIANGLES, 0, geo.triPos.length / 3);
   }
 
   function draw2d(geo, mvp) {

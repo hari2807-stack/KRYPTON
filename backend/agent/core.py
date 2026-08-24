@@ -1972,7 +1972,8 @@ class LocalReasoner:
                 result_lines.append(f"- {name}: {json.dumps(result)}")
 
         if simple:
-            lines = ["KRYPTON local reasoner used tools to answer."]
+            spoken = self._jarvis_spoken(message, tool_trace)
+            lines = [spoken, "KRYPTON local reasoner used tools to answer."]
             lines.extend(result_lines)
             if re.match(r"^(hello|hi|hey)\b", lower) or "who are you" in lower:
                 lines.insert(0, "I am KRYPTON, your local-first AI agent.")
@@ -1982,7 +1983,9 @@ class LocalReasoner:
         failed = [call["name"] for call in tool_trace if not call.get("ok")]
         goal = plan.get("goal") or plan.get("intent") or "request"
         plan_names = [step.get("name") or step for step in (plan.get("steps") or [])]
+        spoken = self._jarvis_spoken(message, tool_trace)
         lines = [
+            spoken,
             f"UNDERSTOOD: {goal}",
             f"PLAN: {' → '.join(str(name) for name in plan_names) or 'no tools'}",
             "ACTION: executed "
@@ -2003,8 +2006,58 @@ class LocalReasoner:
             lines.insert(0, "I am KRYPTON, your local-first AI agent.")
         return "\n".join(lines)
 
+    def _jarvis_spoken(self, message: str, tool_trace: list[dict[str, Any]]) -> str:
+        scene = getattr(getattr(self.agent, "ctx", None), "scene", None)
+        digest = scene.digest() if scene is not None else {}
+        kind = digest.get("selected_kind") or "object"
+        name = digest.get("selected_name") or kind
+        names = [call.get("name") for call in tool_trace]
+        results = [call.get("result") or {} for call in tool_trace]
+        unsupported = next((item for item in results if item.get("status") == "unsupported"), None)
+        if unsupported:
+            return unsupported.get("message") or f"I can't edit that component on the {name}."
+        if any(name in {"import_3d_asset", "display_3d_object", "run_scene_code"} for name in names):
+            fallback = any(item.get("fallback") for item in results)
+            extra = " External GLB was unavailable, so I used a procedural hologram." if fallback else ""
+            return (
+                f"Sure. Loading a {kind} into the 3D Workshop.{extra} "
+                f"The {name} is ready. What would you like to change?"
+            )
+        ops = [item.get("op") for item in results]
+        if "scale" in ops:
+            return f"Sure. Scaling the {name}. Done. Anything else?"
+        if "rotate" in ops:
+            return f"Done. Rotated the {name}. Anything else?"
+        if "move" in ops or "place" in ops:
+            return f"Done. I moved the {name}."
+        if "style" in ops or "part" in ops:
+            part = next((item.get("part") for item in results if item.get("part")), "component")
+            return f"Got it. I'll modify the {part}. Done. The {part} has been updated."
+        if "color" in ops or "material" in ops or "glow" in ops:
+            return f"Done. Updated the look of the {name}. Anything else?"
+        if "delete" in ops:
+            return f"Done. I removed that from the workshop."
+        if "duplicate" in ops:
+            return f"Done. Duplicated the {name}."
+        if "device_control" in names or "open_settings" in names or "open_app" in names or "open_url" in names:
+            last = results[-1] if results else {}
+            return last.get("message") or last.get("reason") or "Done."
+        if "web_search" in names or "search_3d_asset" in names:
+            return "Here is what I found."
+        return f"Done. The {name} is ready. Anything else?"
+
     def _chat(self, message: str) -> str:
         lower = message.lower().strip()
+        scene = getattr(getattr(self.agent, "ctx", None), "scene", None)
+        digest = scene.digest() if scene is not None else {}
+        if re.search(r"\b(anything else|what else|what next|continue)\b", lower):
+            kind = digest.get("selected_kind")
+            if kind:
+                return (
+                    f"The {kind} is still in the 3D Workshop. "
+                    "I can scale it, rotate it, recolor it, edit a part if the model exposes one, or load another object."
+                )
+            return "I am ready. Ask me to load an object, search the web, or control a permitted Android action."
         if re.search(r"\b(hello|hi|hey)\b", lower):
             return (
                 "Hello. I am KRYPTON, a local-first AI agent. "
@@ -2013,7 +2066,7 @@ class LocalReasoner:
             )
         if "who are you" in lower or "what are you" in lower:
             return (
-                "I am KRYPTON. I run as a FastAPI agent with tools and SQLite memory. "
+                "I am KRYPTON. I run as a local-first agent with tools and SQLite memory. "
                 "Connect an OpenAI-compatible API key for full LLM reasoning, or keep using the local reasoner. "
                 "On-device LLM packaging is not included yet; normal operation does not require a paid API."
             )
