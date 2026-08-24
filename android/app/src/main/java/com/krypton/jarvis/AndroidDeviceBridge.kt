@@ -2,12 +2,15 @@ package com.krypton.jarvis
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -275,6 +278,8 @@ class AndroidDeviceBridge private constructor(private val app: Context) {
         val volume = Math.round(audio.getStreamVolume(AudioManager.STREAM_MUSIC) * 100.0f / max)
         val apps = JSONArray()
         installedLauncherPackages().forEach { apps.put(it) }
+        val network = networkSnapshot()
+        val memory = memorySnapshot()
         return JSONObject()
             .put("status", "executed")
             .put("capability", "device_status")
@@ -292,14 +297,66 @@ class AndroidDeviceBridge private constructor(private val app: Context) {
             .put("flashlight", flashlightOn)
             .put("volume_percent", volume)
             .put("brightness_percent", currentBrightnessPercent())
-            .put("wifi_enabled", false)
-            .put("bluetooth_enabled", false)
-            .put("hotspot_enabled", false)
+            .put("wifi_enabled", JSONObject.NULL)
+            .put("wifi_connected", network.opt("wifi_connected"))
+            .put("network_type", network.opt("network_type"))
+            .put("memory_available_mb", memory.opt("available_mb"))
+            .put("memory_total_mb", memory.opt("total_mb"))
+            .put("bluetooth_enabled", JSONObject.NULL)
+            .put("hotspot_enabled", JSONObject.NULL)
             .put("permissions", JSONObject()
                 .put(Manifest.permission.CAMERA, app.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
                 .put("android.permission.WRITE_SETTINGS", Settings.System.canWrite(app)))
             .put("installed_apps", apps)
             .put("message", "Read permitted device information only.")
+    }
+
+    private fun networkSnapshot(): JSONObject {
+        val payload = JSONObject()
+            .put("wifi_connected", JSONObject.NULL)
+            .put("network_type", JSONObject.NULL)
+        return try {
+            val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val network = cm.activeNetwork
+            val caps = network?.let { cm.getNetworkCapabilities(it) }
+            if (caps == null) {
+                payload.put("network_type", "offline")
+                payload.put("wifi_connected", false)
+                return payload
+            }
+            val wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            val cellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+            val ethernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            payload.put("wifi_connected", wifi)
+            payload.put(
+                "network_type",
+                when {
+                    wifi -> "wifi"
+                    cellular -> "cellular"
+                    ethernet -> "ethernet"
+                    else -> "other"
+                },
+            )
+            payload
+        } catch (_: Exception) {
+            payload
+        }
+    }
+
+    private fun memorySnapshot(): JSONObject {
+        val payload = JSONObject()
+            .put("available_mb", JSONObject.NULL)
+            .put("total_mb", JSONObject.NULL)
+        return try {
+            val am = app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val info = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(info)
+            payload.put("available_mb", Math.round(info.availMem / 1024.0 / 1024.0))
+            payload.put("total_mb", Math.round(info.totalMem / 1024.0 / 1024.0))
+            payload
+        } catch (_: Exception) {
+            payload
+        }
     }
 
     private fun permissionStatus(permission: String): JSONObject {

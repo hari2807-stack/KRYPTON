@@ -2070,9 +2070,15 @@ class LocalReasoner:
             return "I am ready. Ask me to load an object, search the web, or control a permitted Android action."
         if re.search(r"\b(hello|hi|hey)\b", lower):
             return (
-                "Hello. I am KRYPTON, a local-first AI agent. "
+                "Hello. I'm Krypton. How can I help you? "
+                "I am KRYPTON, a local-first AI agent. "
                 "I can calculate, remember facts, plan tasks, check the time, search the web, "
                 "create holographic 3D models, and control permitted Android device actions."
+            )
+        if re.search(r"\b(say something|tell me something|talk to me|speak)\b", lower):
+            return (
+                "I'm here. KRYPTON is ready on this device. "
+                "Ask me to create a hologram, write code, search the web, remember a fact, or control a permitted Android action."
             )
         if "who are you" in lower or "what are you" in lower:
             return (
@@ -2080,10 +2086,20 @@ class LocalReasoner:
                 "Connect an OpenAI-compatible API key for full LLM reasoning, or keep using the local reasoner. "
                 "On-device LLM packaging is not included yet; normal operation does not require a paid API."
             )
-        if "help" in lower or "tools" in lower:
+        if (
+            "help" in lower
+            or "tools" in lower
+            or "what can you do" in lower
+            or "what do you do" in lower
+            or "capabilities" in lower
+        ):
             names = ", ".join(tool.name for tool in self.agent.ctx.tools.list())
-            return f"Available tools: {names}. Try `calculate 12 * 8`, `remember that owner is Agni`, or `what time is it`."
+            return (
+                "I can chat, run tools, create holographic 3D scenes, write and review code, "
+                "search the web, read news, store memory, and control permitted Android actions. "
+                f"Available tools: {names}. Try `calculate 12 * 8`, `create a hologram of a train`, or `what time is it`."
+            )
         return (
             "I understood your message but did not need a tool. "
-            "Ask me to calculate, remember something, recall a fact, plan a goal, or search the web."
+            "Ask me to calculate, remember something, recall a fact, plan a goal, create a hologram, or search the web."
         )

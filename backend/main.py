@@ -141,6 +141,13 @@ class SceneSelectRequest(BaseModel):
     target: str = Field(min_length=1)
 
 
+class SceneEditRequest(BaseModel):
+    op: str = Field(min_length=1)
+    target: str | None = None
+    view: str | None = None
+    glow: float | None = None
+
+
 job_dispatch_message = _shared_job_dispatch_message
 
 
@@ -224,6 +231,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "local_first": True,
             "creator_workspace": True,
             "jarvis_pipeline": True,
+            "thinking_watchdog": True,
+            "dispatch_timeout_seconds": 90,
             "modules": [
                 "command",
                 "chat",
@@ -727,6 +736,59 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         payload["select"] = result
         return payload
 
+    @app.post("/api/scene/edit")
+    def scene_edit(body: SceneEditRequest) -> dict[str, Any]:
+        scene = getattr(ctx, "scene", None)
+        if scene is None:
+            raise HTTPException(status_code=404, detail="3D workspace is not available")
+        arguments: dict[str, Any] = {}
+        if body.target:
+            arguments["target"] = body.target
+        if body.view:
+            arguments["view"] = body.view
+        if body.glow is not None:
+            arguments["glow"] = body.glow
+        result = scene.edit(body.op, **arguments)
+        if result.get("status") in {"missing", "error"}:
+            raise HTTPException(status_code=400, detail=result.get("error") or result.get("message") or "Scene edit failed")
+        scene.remember_into(getattr(ctx, "memory", None))
+        payload = scene.snapshot()
+        payload["digest"] = scene.digest()
+        payload["edit"] = result
+        return payload
+
+    @app.get("/api/live")
+    def host_live() -> dict[str, Any]:
+        import os
+        import resource
+
+        usage = resource.getrusage(resource.RUSAGE_SELF)
+        memory_kb = float(usage.ru_maxrss or 0)
+        controller = getattr(ctx, "android", None)
+        android = controller.snapshot() if controller is not None else {}
+        bound = bool(android.get("android_bound"))
+        return {
+            "krypton_core": "online",
+            "embedded_runtime": False,
+            "android_bound": bound,
+            "android_runtime": android.get("runtime") or "unavailable",
+            "device": {
+                "battery": android.get("battery_percent") if bound else None,
+                "charging": android.get("charging") if bound else None,
+                "model": android.get("model") if bound else None,
+                "manufacturer": android.get("manufacturer") if bound else None,
+                "wifi": android.get("wifi_connected") if bound else None,
+                "network": android.get("network_type") if bound else None,
+                "memory_available_mb": android.get("memory_available_mb") if bound else None,
+                "cpu_cores": android.get("cpu_cores") if bound else None,
+            },
+            "process": {
+                "pid": os.getpid(),
+                "cpu_cores": os.cpu_count(),
+                "memory_mb": round(memory_kb / 1024.0, 1) if memory_kb else None,
+            },
+        }
+
     @app.post("/api/chat")
     def chat(body: ChatRequest) -> dict[str, Any]:
         message = body.message.strip()
@@ -797,6 +859,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "telemetry": telemetry,
             "policy_audit_count": len(getattr(ctx, "policy_audit", [])),
             "memory_audit_count": len(getattr(ctx, "memory_audit", [])),
+            "host_live": host_live(),
         }
 
     @app.get("/api/resilience")
@@ -990,6 +1053,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         @app.get("/favicon.ico")
         def favicon_ico() -> FileResponse:
             return FileResponse(FRONTEND_DIR / "favicon.svg", media_type="image/svg+xml")
+
+        @app.get("/krypton-logo.png")
+        def krypton_logo() -> FileResponse:
+            return FileResponse(FRONTEND_DIR / "krypton-logo.png", media_type="image/png")
 
     return app
 

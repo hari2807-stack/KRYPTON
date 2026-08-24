@@ -498,6 +498,17 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         }
 
         @JavascriptInterface
+        fun setProcessing(on: Boolean) {
+            main.post {
+                processing = on
+                if (!on && voiceMode && !paused && !speaking) {
+                    emitState("IDLE")
+                    startListeningInternal()
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun requestPermission() {
             main.post { requestPermissionIfNeeded() }
         }
