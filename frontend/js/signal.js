@@ -38,6 +38,35 @@
     faces.forEach((face) => face.forEach((idx) => tri.push(...p[idx])));
   }
 
+  function pushTri(tri, ax, ay, az, bx, by, bz, cx, cy, cz) {
+    tri.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+  }
+
+  function pushSphere(tri, r, ox = 0, oy = 0, oz = 0, stacks = 6, slices = 8) {
+    for (let i = 0; i < stacks; i += 1) {
+      const phi1 = (i / stacks) * Math.PI - Math.PI / 2;
+      const phi2 = ((i + 1) / stacks) * Math.PI - Math.PI / 2;
+      const y1 = Math.sin(phi1) * r + oy;
+      const y2 = Math.sin(phi2) * r + oy;
+      const r1 = Math.cos(phi1) * r;
+      const r2 = Math.cos(phi2) * r;
+      for (let j = 0; j < slices; j += 1) {
+        const a1 = (j / slices) * Math.PI * 2;
+        const a2 = ((j + 1) / slices) * Math.PI * 2;
+        const x11 = Math.cos(a1) * r1 + ox;
+        const z11 = Math.sin(a1) * r1 + oz;
+        const x12 = Math.cos(a2) * r1 + ox;
+        const z12 = Math.sin(a2) * r1 + oz;
+        const x21 = Math.cos(a1) * r2 + ox;
+        const z21 = Math.sin(a1) * r2 + oz;
+        const x22 = Math.cos(a2) * r2 + ox;
+        const z22 = Math.sin(a2) * r2 + oz;
+        pushTri(tri, x11, y1, z11, x21, y2, z21, x22, y2, z22);
+        pushTri(tri, x11, y1, z11, x22, y2, z22, x12, y1, z12);
+      }
+    }
+  }
+
   function pushBoxEdges(lines, x0, y0, z0, x1, y1, z1) {
     const p = [
       [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
@@ -117,6 +146,7 @@
           [s * 0.2, -es * 0.2, es * 0.35], [s * nose, -es * 0.2, es * 0.35], [s * nose, es * 0.35, es * 0.35], [s * 0.2, es * 0.35, es * 0.35],
         ];
         cabEdges.forEach(([a, b]) => lines.push(...boiler[a], ...boiler[b]));
+        pushBox(triangles, s * 0.2, -es * 0.2, -es * 0.35, s * nose, es * 0.35, es * 0.35);
         if (futuristic) {
           lines.push(s * nose, es * 0.1, -es * 0.2, s * (nose + 0.35), es * 0.0, 0);
           lines.push(s * nose, es * 0.1, es * 0.2, s * (nose + 0.35), es * 0.0, 0);
@@ -137,6 +167,7 @@
             [ox - s * 0.5, -s * 0.2, s * 0.38], [ox + s * 0.5, -s * 0.2, s * 0.38], [ox + s * 0.5, s * 0.35, s * 0.38], [ox - s * 0.5, s * 0.35, s * 0.38],
           ];
           cabEdges.forEach(([a, b]) => lines.push(...box[a], ...box[b]));
+          pushBox(triangles, ox - s * 0.5, -s * 0.2, -s * 0.38, ox + s * 0.5, s * 0.35, s * 0.38);
         }
       }
       if (showWheels) {
@@ -270,7 +301,7 @@
         pushBox(triangles, s * 0.45, -s * 0.05, -s * 0.08, s * 0.75, s * 0.22, s * 0.08);
       }
     } else if (t.includes("sphere") || t.includes("orb") || t.includes("planet") || t.includes("earth") || t.includes("globe")) {
-      // Wireframe sphere with latitude and longitude rings
+      pushSphere(triangles, s);
       const rings = 6;
       for (let i = 0; i < rings; i++) {
         const phi = (i * Math.PI) / rings - Math.PI / 2;
@@ -282,15 +313,6 @@
           lines.push(Math.cos(a1) * r, y, Math.sin(a1) * r, Math.cos(a2) * r, y, Math.sin(a2) * r);
         }
       }
-      for (let j = 0; j < 4; j++) {
-        const a = (j * Math.PI) / 4;
-        for (let i = 0; i < 12; i++) {
-          const p1 = (i * Math.PI) / 6;
-          const p2 = ((i + 1) * Math.PI) / 6;
-          lines.push(Math.cos(p1) * s * Math.cos(a), Math.sin(p1) * s, Math.cos(p1) * s * Math.sin(a),
-                     Math.cos(p2) * s * Math.cos(a), Math.sin(p2) * s, Math.cos(p2) * s * Math.sin(a));
-        }
-      }
     } else if (t.includes("pyramid")) {
       const top = [0, s * 0.8, 0];
       const b0 = [-s * 0.6, -s * 0.4, -s * 0.6];
@@ -299,6 +321,12 @@
       const b3 = [-s * 0.6, -s * 0.4, s * 0.6];
       lines.push(...b0, ...b1, ...b1, ...b2, ...b2, ...b3, ...b3, ...b0);
       lines.push(...top, ...b0, ...top, ...b1, ...top, ...b2, ...top, ...b3);
+      pushTri(triangles, ...top, ...b0, ...b1);
+      pushTri(triangles, ...top, ...b1, ...b2);
+      pushTri(triangles, ...top, ...b2, ...b3);
+      pushTri(triangles, ...top, ...b3, ...b0);
+      pushTri(triangles, ...b0, ...b1, ...b2);
+      pushTri(triangles, ...b0, ...b2, ...b3);
     } else if (t.includes("cylinder")) {
       for (let j = 0; j < 8; j++) {
         const a1 = (j * Math.PI) / 4;
@@ -308,19 +336,17 @@
         lines.push(x1, s * 0.6, z1, x2, s * 0.6, z2);
         lines.push(x1, -s * 0.6, z1, x2, -s * 0.6, z2);
         lines.push(x1, s * 0.6, z1, x1, -s * 0.6, z1);
+        pushTri(triangles, x1, s * 0.6, z1, x2, s * 0.6, z2, x2, -s * 0.6, z2);
+        pushTri(triangles, x1, s * 0.6, z1, x2, -s * 0.6, z2, x1, -s * 0.6, z1);
       }
     } else if (t.includes("building") || t.includes("tower")) {
-      const b = [
-        [-s * 0.4, -s * 0.6, -s * 0.4], [s * 0.4, -s * 0.6, -s * 0.4], [s * 0.4, s * 0.9, -s * 0.4], [-s * 0.4, s * 0.9, -s * 0.4],
-        [-s * 0.4, -s * 0.6, s * 0.4], [s * 0.4, -s * 0.6, s * 0.4], [s * 0.4, s * 0.9, s * 0.4], [-s * 0.4, s * 0.9, s * 0.4],
-      ];
-      const edges = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
-      edges.forEach(([a, b_idx]) => lines.push(...b[a], ...b[b_idx]));
+      pushBox(triangles, -s * 0.4, -s * 0.6, -s * 0.4, s * 0.4, s * 0.9, s * 0.4);
+      pushBoxEdges(lines, -s * 0.4, -s * 0.6, -s * 0.4, s * 0.4, s * 0.9, s * 0.4);
       lines.push(0, s * 0.9, 0, 0, s * 1.2, 0);
     } else if (t.includes("tree")) {
-      // Trunk + foliage cones
+      pushBox(triangles, -s * 0.08, -s * 0.6, -s * 0.08, s * 0.08, 0, s * 0.08);
+      pushBox(triangles, -s * 0.35, -s * 0.05, -s * 0.35, s * 0.35, s * 0.55, s * 0.35);
       lines.push(0, -s * 0.6, 0, 0, 0, 0);
-      [-s * 0.1, s * 0.1].forEach(ox => lines.push(ox, -s * 0.6, 0, ox, 0, 0));
       for (let layer = 0; layer < 3; layer++) {
         const ly = -0.1 + layer * 0.35;
         const lw = s * (0.6 - layer * 0.15);
@@ -328,7 +354,6 @@
           const a1 = (j * Math.PI) / 3;
           const a2 = ((j + 1) * Math.PI) / 3;
           lines.push(Math.cos(a1) * lw, ly * s, Math.sin(a1) * lw, Math.cos(a2) * lw, ly * s, Math.sin(a2) * lw);
-          lines.push(Math.cos(a1) * lw, ly * s, Math.sin(a1) * lw, 0, (ly + 0.4) * s, 0);
         }
       }
     } else if (t.includes("dna") || t.includes("helix")) {
@@ -342,9 +367,11 @@
         lines.push(Math.cos(a1 + Math.PI) * r, y1, Math.sin(a1 + Math.PI) * r, Math.cos(a2 + Math.PI) * r, y2, Math.sin(a2 + Math.PI) * r);
         if (i % 2 === 0) {
           lines.push(Math.cos(a1) * r, y1, Math.sin(a1) * r, Math.cos(a1 + Math.PI) * r, y1, Math.sin(a1 + Math.PI) * r);
+          pushBox(triangles, Math.cos(a1) * r - s * 0.04, y1 - s * 0.03, Math.sin(a1) * r - s * 0.04, Math.cos(a1) * r + s * 0.04, y1 + s * 0.03, Math.sin(a1) * r + s * 0.04);
         }
       }
     } else if (t.includes("solar")) {
+      pushSphere(triangles, s * 0.18);
       for (let j = 0; j < 10; j++) {
         const a1 = (j * Math.PI) / 5;
         const a2 = ((j + 1) * Math.PI) / 5;
@@ -357,9 +384,10 @@
           lines.push(Math.cos(a1) * s * ring, 0, Math.sin(a1) * s * ring, Math.cos(a2) * s * ring, 0, Math.sin(a2) * s * ring);
         }
         const ang = idx * 0.9;
-        lines.push(Math.cos(ang) * s * ring, 0, Math.sin(ang) * s * ring, Math.cos(ang) * s * ring + 0.04, 0.04, Math.sin(ang) * s * ring);
+        pushSphere(triangles, s * 0.06, Math.cos(ang) * s * ring, 0, Math.sin(ang) * s * ring, 4, 6);
       });
     } else if (t.includes("galaxy") || t.includes("particle")) {
+      pushSphere(triangles, s * 0.12);
       for (let arm = 0; arm < 3; arm++) {
         for (let i = 0; i < 24; i++) {
           const u = i / 24;

@@ -1645,6 +1645,9 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
         part = "engine" if "engine" in lower else None
         steps.append(edit_step("color", color=color, part=part))
 
+    if re.search(r"\bselect (the )?(previous|new)( object| one)?\b", lower):
+        which = "previous" if "previous" in lower else "new"
+        steps.append(edit_step("select", target=which))
     if re.search(r"\bduplicate\b", lower):
         steps.append(edit_step("duplicate"))
     if re.search(r"\bgroup\b", lower):

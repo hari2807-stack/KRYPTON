@@ -178,7 +178,10 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
     }
 
     fun startListeningFromJs() {
-        main.post { startListeningInternal() }
+        main.post {
+            processing = false
+            startListeningInternal()
+        }
     }
 
     fun stopListeningFromJs() {

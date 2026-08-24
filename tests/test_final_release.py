@@ -8,6 +8,7 @@ from pathlib import Path
 from backend import __version__
 from backend.agent import AgentContext, KryptonAgent
 from backend.agent.android import CAMERA_PERMISSION
+from backend.agent.android_platform import RealAndroidPlatform, UnboundDriver
 from backend.agent.dispatch import classify_modality
 from backend.agent.scene import SceneGraph, fetch_model_asset, plan_scene_steps, search_3d_assets
 from backend.android_host import serve_in_thread
@@ -410,9 +411,52 @@ def test_final_continuous_voice_and_hologram_contracts() -> None:
     assert '"LOW"' in signal or "return \"LOW\"" in signal
     assert "uQuality" in signal
     assert "pushBox(triangles" in signal
+    assert "pushSphere" in signal
     assert "spaceship" in signal and "dinosaur" in signal and "phone" in signal
+    assert "weakGpu" in signal and "mali-4" in signal
+    assert "not-allowed" in app_js
+    assert "text composer" in app_js.lower()
+    assert "processing = false" in voice
     assert classify_modality("Show me a phone.") == "visual_3d"
     assert classify_modality("Show me a dinosaur.") == "visual_3d"
+
+
+def test_final_select_previous_via_language(tmp_path: Path) -> None:
+    agent = make_agent(tmp_path)
+    agent.run(None, "Show me a train.")
+    train_id = agent.ctx.scene.digest()["selected_id"]
+    agent.run(None, "Show me a car.")
+    selected = agent.run(None, "Select the previous object.")
+    assert "select" in _ops(selected)
+    assert agent.ctx.scene.digest()["selected_id"] == train_id
+
+
+def test_final_android_bridge_failure() -> None:
+    unbound = RealAndroidPlatform(driver=UnboundDriver())
+    missing = unbound.control("flashlight", on=True)
+    assert missing["status"] == "unavailable"
+    assert missing["executed"] is False
+
+    class BoomDriver:
+        def is_bound(self) -> bool:
+            return True
+
+        def execute(self, command: dict) -> dict:
+            raise RuntimeError("bridge socket closed")
+
+    boom = RealAndroidPlatform(driver=BoomDriver())
+    failed = boom.control("volume", percent=20)
+    assert failed["status"] == "unavailable"
+    assert failed["executed"] is False
+    assert "bridge" in (failed.get("reason") or failed.get("message") or "").lower()
+
+
+def test_final_solar_system_is_generic(tmp_path: Path) -> None:
+    agent = make_agent(tmp_path)
+    created = agent.run(None, "Create a solar system.")
+    kind = agent.ctx.scene.digest()["selected_kind"]
+    assert kind == "solar_system"
+    assert created["execution"]["status"] == "complete"
 
 
 def test_final_visibility_orbit_zoom(tmp_path: Path) -> None:
