@@ -17,6 +17,7 @@ import httpx
 
 from ..news import fetch_research
 from .events import sanitize_secret_content
+from .scene import generate_scene_code, search_3d_assets
 
 if TYPE_CHECKING:
     from .runtime import AgentContext
@@ -422,6 +423,26 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
 
     def display_3d_object(name: str, category: str = "model", scale: float = 1.0, color: str = "#5fe0a5") -> dict[str, Any]:
         clean_name = (name or "object").strip().lower()
+        scene = getattr(ctx, "scene", None)
+        if scene is None:
+            return {
+                "status": "displayed",
+                "name": clean_name,
+                "category": category or "model",
+                "scale": scale,
+                "color": color,
+                "rendered_in": "3D Workspace / Signal",
+            }
+        spawned = scene.spawn(
+            name=clean_name,
+            kind=clean_name,
+            category=category or "model",
+            scale=scale,
+            color=color or "#5fe0a5",
+            holographic=True,
+            source="procedural",
+        )
+        scene.remember_into(getattr(ctx, "memory", None))
         return {
             "status": "displayed",
             "name": clean_name,
@@ -429,7 +450,104 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             "scale": scale,
             "color": color,
             "rendered_in": "3D Workspace / Signal",
+            "object_id": spawned.get("id"),
+            "kind": spawned.get("kind"),
+            "source": spawned.get("source") or "procedural",
+            "fallback": bool((spawned.get("asset") or {}).get("fallback")),
+            "imported": spawned.get("source") == "imported",
+            "holographic": True,
+            "scene": spawned.get("scene"),
+            "selected_id": spawned.get("id"),
         }
+
+    def edit_3d_scene(
+        op: str,
+        target: str = "",
+        part: str = "",
+        degrees: float | None = None,
+        axis: str = "y",
+        direction: str = "",
+        factor: float | None = None,
+        color: str = "",
+        material: str = "",
+        glow: float | None = None,
+        style: str = "",
+        animation: str = "",
+        speed: float = 1.0,
+        view: str = "",
+        visible: bool | None = None,
+        add: bool = False,
+    ) -> dict[str, Any]:
+        scene = getattr(ctx, "scene", None)
+        if scene is None:
+            raise ToolError("3D workspace is not available in this runtime")
+        kwargs: dict[str, Any] = {}
+        if target:
+            kwargs["target"] = target
+        if part:
+            kwargs["part"] = part
+        if degrees is not None:
+            kwargs["degrees"] = degrees
+        if axis:
+            kwargs["axis"] = axis
+        if direction:
+            kwargs["direction"] = direction
+        if factor is not None:
+            kwargs["factor"] = factor
+        if color:
+            kwargs["color"] = color
+        if material:
+            kwargs["material"] = material
+        if glow is not None:
+            kwargs["glow"] = glow
+        if style:
+            kwargs["style"] = style
+        if animation:
+            kwargs["animation"] = animation
+        if speed is not None:
+            kwargs["speed"] = speed
+        if view:
+            kwargs["view"] = view
+        if visible is not None:
+            kwargs["visible"] = visible
+        if add:
+            kwargs["add"] = True
+        result = scene.edit(op, **kwargs)
+        scene.remember_into(getattr(ctx, "memory", None))
+        result["rendered_in"] = "3D Workspace / Signal"
+        return result
+
+    def search_3d_asset(query: str, limit: int = 5) -> dict[str, Any]:
+        scene = getattr(ctx, "scene", None)
+        payload = search_3d_assets(query, search_enabled=ctx.settings.search_enabled, web_search=web_search)
+        if scene is not None:
+            scene.last_search = payload
+        return payload
+
+    def import_3d_asset(name: str = "", url: str = "", kind: str = "") -> dict[str, Any]:
+        scene = getattr(ctx, "scene", None)
+        if scene is None:
+            raise ToolError("3D workspace is not available in this runtime")
+        asset_url = (url or "").strip()
+        if not asset_url and scene.last_search:
+            hits = scene.last_search.get("hits") or []
+            if hits:
+                asset_url = str(hits[0].get("url") or "")
+        result = scene.import_asset(asset_url, name=name or kind or "model", kind=kind or name, timeout=ctx.settings.request_timeout_seconds)
+        scene.remember_into(getattr(ctx, "memory", None))
+        result["rendered_in"] = "3D Workspace / Signal"
+        return result
+
+    def run_scene_code(code: str = "", kind: str = "") -> dict[str, Any]:
+        scene = getattr(ctx, "scene", None)
+        if scene is None:
+            raise ToolError("3D workspace is not available in this runtime")
+        source = (code or "").strip() or generate_scene_code(kind or "galaxy")
+        result = scene.run_code(source, kind_hint=kind or None)
+        scene.remember_into(getattr(ctx, "memory", None))
+        result["rendered_in"] = "3D Workspace / Signal"
+        result["kind"] = kind or (result.get("selected") or {}).get("kind")
+        return result
 
     registry.register(
         ToolSpec(
@@ -461,6 +579,79 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
                 "required": ["name"],
             },
             handler=display_3d_object,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="edit_3d_scene",
+            description="Modify the current holographic 3D scene: transform, material, parts, animation, camera, isolate, delete, duplicate, or group.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "op": {"type": "string", "description": "spawn, rotate, move, scale, color, material, glow, style, part, delete, duplicate, group, isolate, animate, camera, select"},
+                    "target": {"type": "string"},
+                    "part": {"type": "string"},
+                    "degrees": {"type": "number"},
+                    "axis": {"type": "string"},
+                    "direction": {"type": "string"},
+                    "factor": {"type": "number"},
+                    "color": {"type": "string"},
+                    "material": {"type": "string"},
+                    "glow": {"type": "number"},
+                    "style": {"type": "string"},
+                    "animation": {"type": "string"},
+                    "speed": {"type": "number"},
+                    "view": {"type": "string"},
+                    "visible": {"type": "boolean"},
+                    "add": {"type": "boolean"},
+                },
+                "required": ["op"],
+            },
+            handler=edit_3d_scene,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="search_3d_asset",
+            description="Search public web results for a compatible GLB/GLTF 3D asset. Does not download or execute code. Falls back to procedural models when nothing usable is found.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["query"],
+            },
+            handler=search_3d_asset,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="import_3d_asset",
+            description="Import a GLB/GLTF URL into the 3D workspace after validation. On failure, create a procedural holographic approximation and report the fallback.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "url": {"type": "string"},
+                    "kind": {"type": "string"},
+                },
+            },
+            handler=import_3d_asset,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="run_scene_code",
+            description="Validate and run restricted 3D scene DSL/code to create or modify the holographic workspace without requiring the user to copy/paste.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "code": {"type": "string"},
+                    "kind": {"type": "string"},
+                },
+            },
+            handler=run_scene_code,
         )
     )
     registry.register(

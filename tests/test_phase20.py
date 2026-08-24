@@ -282,7 +282,7 @@ def test_phase20_health_apk_foundation_and_host_is_simulator(tmp_path: Path) -> 
     client = make_client(tmp_path)
     health = client.get("/health").json()
     assert health["version"] == __version__
-    assert health["version"] == "20.0.0"
+    assert health["version"] == "21.0.0"
     assert health["android_control"] is True
     assert health["apk_foundation"] is True
     assert health["android_bound"] is False
@@ -414,7 +414,7 @@ def test_phase20_apk_sources_use_official_apis() -> None:
     assert (ANDROID_ROOT / "settings.gradle.kts").exists()
     gradle = (ANDROID_ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
     assert 'applicationId = "com.krypton.jarvis"' in gradle
-    assert "versionName = \"20.0.0\"" in gradle
+    assert "versionName = \"21.0.0\"" in gradle
 
 
 def test_phase20_command_planning_and_verification() -> None:

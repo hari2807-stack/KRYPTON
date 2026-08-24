@@ -13,6 +13,7 @@
   }
 
   let activeModel = null;
+  let sceneState = null;
 
   function hexToRgb(hex) {
     let c = hex.replace("#", "");
@@ -21,46 +22,98 @@
     return [(num >> 16) / 255, ((num >> 8) & 255) / 255, (num & 255) / 255];
   }
 
-  function getProceduralModelGeometry(type, scale = 1.0, color = [0.37, 0.95, 0.66]) {
+  function transformPoints(points, obj, spin = 0) {
+    const pos = obj.position || [0, 0, 0];
+    const rot = obj.rotation || [0, 0, 0];
+    const scl = obj.scale || [1, 1, 1];
+    const rx = (rot[0] || 0) * Math.PI / 180;
+    const ry = ((rot[1] || 0) + spin) * Math.PI / 180;
+    const rz = (rot[2] || 0) * Math.PI / 180;
+    const cx = Math.cos(rx), sx = Math.sin(rx);
+    const cy = Math.cos(ry), sy = Math.sin(ry);
+    const cz = Math.cos(rz), sz = Math.sin(rz);
+    const out = [];
+    for (let i = 0; i < points.length; i += 3) {
+      let x = points[i] * (scl[0] || 1);
+      let y = points[i + 1] * (scl[1] || 1);
+      let z = points[i + 2] * (scl[2] || 1);
+      let y1 = y * cx - z * sx; let z1 = y * sx + z * cx; y = y1; z = z1;
+      let x2 = x * cy + z * sy; let z2 = -x * sy + z * cy; x = x2; z = z2;
+      let x3 = x * cz - y * sz; let y3 = x * sz + y * cz; x = x3; y = y3;
+      out.push(x + pos[0], y + pos[1], z + pos[2]);
+    }
+    return out;
+  }
+
+  function getProceduralModelGeometry(type, scale = 1.0, color = [0.37, 0.95, 0.66], options = {}) {
     const s = 0.35 * scale;
     const lines = [];
     const triangles = [];
     const t = type.toLowerCase();
 
     if (t.includes("train") || t.includes("locomotive")) {
-      // Procedural Train Model: Locomotive body, cabin, smokestack, wheels, cowcatcher
-      // Cabin (box)
-      const cab = [
-        [-s * 0.8, -s * 0.2, -s * 0.4], [s * 0.2, -s * 0.2, -s * 0.4], [s * 0.2, s * 0.6, -s * 0.4], [-s * 0.8, s * 0.6, -s * 0.4],
-        [-s * 0.8, -s * 0.2, s * 0.4], [s * 0.2, -s * 0.2, s * 0.4], [s * 0.2, s * 0.6, s * 0.4], [-s * 0.8, s * 0.6, s * 0.4],
-      ];
+      const parts = options.parts || {};
+      const isolate = options.isolate;
+      const enginePart = parts.engine || {};
+      const engineScale = Number(enginePart.scale || 1);
+      const futuristic = (enginePart.style || parts.style) === "futuristic";
+      const showCabin = (!isolate || isolate === "cabin") && (parts.cabin ? parts.cabin.visible !== false : true);
+      const showEngine = (!isolate || isolate === "engine") && (enginePart.visible !== false);
+      const showWheels = (!isolate || isolate === "wheels") && (parts.wheels ? parts.wheels.visible !== false : true);
+      const showFrontWheels = showWheels && (parts.front_wheels ? parts.front_wheels.visible !== false : true);
       const cabEdges = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
-      cabEdges.forEach(([a, b]) => lines.push(...cab[a], ...cab[b]));
-      // Boiler (cylinder/box extending forward)
-      const boiler = [
-        [s * 0.2, -s * 0.2, -s * 0.35], [s * 1.2, -s * 0.2, -s * 0.35], [s * 1.2, s * 0.35, -s * 0.35], [s * 0.2, s * 0.35, -s * 0.35],
-        [s * 0.2, -s * 0.2, s * 0.35], [s * 1.2, -s * 0.2, s * 0.35], [s * 1.2, s * 0.35, s * 0.35], [s * 0.2, s * 0.35, s * 0.35],
-      ];
-      cabEdges.forEach(([a, b]) => lines.push(...boiler[a], ...boiler[b]));
-      // Smokestack (vertical funnel)
-      lines.push(s * 0.9, s * 0.35, 0, s * 0.9, s * 0.75, 0);
-      lines.push(s * 0.8, s * 0.75, 0, s * 1.0, s * 0.75, 0);
-      // Cowcatcher (front triangle)
-      lines.push(s * 1.2, -s * 0.2, -s * 0.35, s * 1.5, -s * 0.3, 0);
-      lines.push(s * 1.2, -s * 0.2, s * 0.35, s * 1.5, -s * 0.3, 0);
-      lines.push(s * 1.2, s * 0.1, 0, s * 1.5, -s * 0.3, 0);
-      // Wheels (circles / octagons)
-      [-0.5, 0, 0.6, 1.0].forEach((wx) => {
-        const wr = s * 0.18;
-        const wy = -s * 0.25;
-        [-s * 0.42, s * 0.42].forEach((wz) => {
-          for (let i = 0; i < 6; i++) {
-            const a1 = (i * Math.PI) / 3;
-            const a2 = ((i + 1) * Math.PI) / 3;
-            lines.push(wx * s + Math.cos(a1) * wr, wy + Math.sin(a1) * wr, wz, wx * s + Math.cos(a2) * wr, wy + Math.sin(a2) * wr, wz);
-          }
+      if (showCabin && isolate !== "engine") {
+        const cab = [
+          [-s * 0.8, -s * 0.2, -s * 0.4], [s * 0.2, -s * 0.2, -s * 0.4], [s * 0.2, s * 0.6, -s * 0.4], [-s * 0.8, s * 0.6, -s * 0.4],
+          [-s * 0.8, -s * 0.2, s * 0.4], [s * 0.2, -s * 0.2, s * 0.4], [s * 0.2, s * 0.6, s * 0.4], [-s * 0.8, s * 0.6, s * 0.4],
+        ];
+        cabEdges.forEach(([a, b]) => lines.push(...cab[a], ...cab[b]));
+      }
+      if (showEngine) {
+        const es = s * engineScale;
+        const nose = futuristic ? 1.55 : 1.2;
+        const boiler = [
+          [s * 0.2, -es * 0.2, -es * 0.35], [s * nose, -es * 0.2, -es * 0.35], [s * nose, es * 0.35, -es * 0.35], [s * 0.2, es * 0.35, -es * 0.35],
+          [s * 0.2, -es * 0.2, es * 0.35], [s * nose, -es * 0.2, es * 0.35], [s * nose, es * 0.35, es * 0.35], [s * 0.2, es * 0.35, es * 0.35],
+        ];
+        cabEdges.forEach(([a, b]) => lines.push(...boiler[a], ...boiler[b]));
+        if (futuristic) {
+          lines.push(s * nose, es * 0.1, -es * 0.2, s * (nose + 0.35), es * 0.0, 0);
+          lines.push(s * nose, es * 0.1, es * 0.2, s * (nose + 0.35), es * 0.0, 0);
+          lines.push(s * 0.5, es * 0.35, 0, s * 0.5, es * 0.7, 0);
+        } else {
+          lines.push(s * 0.9, es * 0.35, 0, s * 0.9, es * 0.75, 0);
+          lines.push(s * 0.8, es * 0.75, 0, s * 1.0, es * 0.75, 0);
+          lines.push(s * nose, -es * 0.2, -es * 0.35, s * (nose + 0.3), -es * 0.3, 0);
+          lines.push(s * nose, -es * 0.2, es * 0.35, s * (nose + 0.3), -es * 0.3, 0);
+        }
+      }
+      const carriages = Number(parts.carriages || 1);
+      if (isolate !== "engine") {
+        for (let c = 1; c < carriages; c += 1) {
+          const ox = -s * (1.1 * c + 0.9);
+          const box = [
+            [ox - s * 0.5, -s * 0.2, -s * 0.38], [ox + s * 0.5, -s * 0.2, -s * 0.38], [ox + s * 0.5, s * 0.35, -s * 0.38], [ox - s * 0.5, s * 0.35, -s * 0.38],
+            [ox - s * 0.5, -s * 0.2, s * 0.38], [ox + s * 0.5, -s * 0.2, s * 0.38], [ox + s * 0.5, s * 0.35, s * 0.38], [ox - s * 0.5, s * 0.35, s * 0.38],
+          ];
+          cabEdges.forEach(([a, b]) => lines.push(...box[a], ...box[b]));
+        }
+      }
+      if (showWheels) {
+        const spin = options.wheelSpin || 0;
+        const xs = showFrontWheels ? [-0.5, 0, 0.6, 1.0] : [-0.5, 0];
+        xs.forEach((wx) => {
+          const wr = s * 0.18;
+          const wy = -s * 0.25;
+          [-s * 0.42, s * 0.42].forEach((wz) => {
+            for (let i = 0; i < 6; i++) {
+              const a1 = (i * Math.PI) / 3 + spin;
+              const a2 = ((i + 1) * Math.PI) / 3 + spin;
+              lines.push(wx * s + Math.cos(a1) * wr, wy + Math.sin(a1) * wr, wz, wx * s + Math.cos(a2) * wr, wy + Math.sin(a2) * wr, wz);
+            }
+          });
         });
-      });
+      }
     } else if (t.includes("car") || t.includes("vehicle")) {
       // Procedural Car: chassis, roof, wheels
       const chassis = [
@@ -108,7 +161,7 @@
       lines.push(s * 0.2, -s * 0.2, 0, s * 0.2, -s * 0.7, 0);
       // Antenna
       lines.push(0, s * 0.7, 0, 0, s * 0.9, 0);
-    } else if (t.includes("sphere") || t.includes("orb") || t.includes("planet")) {
+    } else if (t.includes("sphere") || t.includes("orb") || t.includes("planet") || t.includes("earth") || t.includes("globe")) {
       // Wireframe sphere with latitude and longitude rings
       const rings = 6;
       for (let i = 0; i < rings; i++) {
@@ -170,6 +223,58 @@
           lines.push(Math.cos(a1) * lw, ly * s, Math.sin(a1) * lw, 0, (ly + 0.4) * s, 0);
         }
       }
+    } else if (t.includes("dna") || t.includes("helix")) {
+      for (let i = 0; i < 28; i++) {
+        const a1 = i * 0.45;
+        const a2 = (i + 1) * 0.45;
+        const y1 = (i / 28 - 0.5) * s * 2.4;
+        const y2 = ((i + 1) / 28 - 0.5) * s * 2.4;
+        const r = s * 0.35;
+        lines.push(Math.cos(a1) * r, y1, Math.sin(a1) * r, Math.cos(a2) * r, y2, Math.sin(a2) * r);
+        lines.push(Math.cos(a1 + Math.PI) * r, y1, Math.sin(a1 + Math.PI) * r, Math.cos(a2 + Math.PI) * r, y2, Math.sin(a2 + Math.PI) * r);
+        if (i % 2 === 0) {
+          lines.push(Math.cos(a1) * r, y1, Math.sin(a1) * r, Math.cos(a1 + Math.PI) * r, y1, Math.sin(a1 + Math.PI) * r);
+        }
+      }
+    } else if (t.includes("solar")) {
+      for (let j = 0; j < 10; j++) {
+        const a1 = (j * Math.PI) / 5;
+        const a2 = ((j + 1) * Math.PI) / 5;
+        lines.push(Math.cos(a1) * s * 0.18, 0, Math.sin(a1) * s * 0.18, Math.cos(a2) * s * 0.18, 0, Math.sin(a2) * s * 0.18);
+      }
+      [0.4, 0.62, 0.85, 1.08, 1.32].forEach((ring, idx) => {
+        for (let j = 0; j < 18; j++) {
+          const a1 = (j * Math.PI) / 9;
+          const a2 = ((j + 1) * Math.PI) / 9;
+          lines.push(Math.cos(a1) * s * ring, 0, Math.sin(a1) * s * ring, Math.cos(a2) * s * ring, 0, Math.sin(a2) * s * ring);
+        }
+        const ang = idx * 0.9;
+        lines.push(Math.cos(ang) * s * ring, 0, Math.sin(ang) * s * ring, Math.cos(ang) * s * ring + 0.04, 0.04, Math.sin(ang) * s * ring);
+      });
+    } else if (t.includes("galaxy") || t.includes("particle")) {
+      for (let arm = 0; arm < 3; arm++) {
+        for (let i = 0; i < 24; i++) {
+          const u = i / 24;
+          const a = u * 4.2 + arm * 2.1;
+          const r = s * (0.15 + u * 1.1);
+          const a2 = a + 0.18;
+          const r2 = s * (0.15 + (u + 0.04) * 1.1);
+          lines.push(Math.cos(a) * r, (u - 0.5) * s * 0.15, Math.sin(a) * r, Math.cos(a2) * r2, (u - 0.46) * s * 0.15, Math.sin(a2) * r2);
+        }
+      }
+    } else if (t.includes("engine") || t.includes("motor")) {
+      for (let j = 0; j < 10; j++) {
+        const a1 = (j * Math.PI) / 5;
+        const a2 = ((j + 1) * Math.PI) / 5;
+        const x1 = Math.cos(a1) * s * 0.45, z1 = Math.sin(a1) * s * 0.45;
+        const x2 = Math.cos(a2) * s * 0.45, z2 = Math.sin(a2) * s * 0.45;
+        lines.push(x1, s * 0.55, z1, x2, s * 0.55, z2);
+        lines.push(x1, -s * 0.55, z1, x2, -s * 0.55, z2);
+        lines.push(x1, s * 0.55, z1, x1, -s * 0.55, z1);
+      }
+      lines.push(-s * 0.7, s * 0.2, 0, s * 0.7, s * 0.2, 0);
+      lines.push(-s * 0.7, -s * 0.2, 0, s * 0.7, -s * 0.2, 0);
+      lines.push(s * 0.55, s * 0.35, 0, s * 0.95, s * 0.55, 0);
     } else {
       // Default / Cube / Generic 3D Mesh
       const cube = [
@@ -201,6 +306,25 @@
       scale: Number(scale) || 1.0,
       color: col,
     };
+    updateHud();
+  }
+
+  function applyScene(snapshot) {
+    sceneState = snapshot && typeof snapshot === "object" ? snapshot : null;
+    if (sceneState && sceneState.camera) {
+      if (typeof sceneState.camera.yaw === "number") yaw = sceneState.camera.yaw;
+      if (typeof sceneState.camera.pitch === "number") pitch = sceneState.camera.pitch;
+      if (typeof sceneState.camera.distance === "number") distance = sceneState.camera.distance;
+    }
+    if (sceneState && sceneState.selected) {
+      const sel = sceneState.selected;
+      activeModel = {
+        name: sel.name,
+        category: sel.category || "model",
+        scale: Array.isArray(sel.scale) ? Number(sel.scale[0]) || 1 : Number(sel.scale) || 1,
+        color: hexToRgb(sel.color || "#5fe0a5"),
+      };
+    }
     updateHud();
   }
   let particles = [];
@@ -354,6 +478,11 @@
 
   function updateHud() {
     const mode = useGl ? "webgl" : "canvas";
+    if (sceneState && (sceneState.objects || []).length) {
+      const sel = sceneState.selected || sceneState.objects[sceneState.objects.length - 1];
+      hud.textContent = `Hologram: ${(sel.name || "object").toUpperCase()} · ${sel.material || "hologram"} · ${mode} · drag orbit / wheel zoom / voice edits the same scene`;
+      return;
+    }
     if (activeModel) {
       hud.textContent = `3D Object: ${activeModel.name.toUpperCase()} (scale ${activeModel.scale}) · ${mode} · drag to orbit / wheel to zoom`;
       return;
@@ -445,7 +574,28 @@
         triCol.push(node.c[0], node.c[1], node.c[2]);
       });
     });
-    if (activeModel) {
+    if (sceneState && (sceneState.objects || []).length) {
+      sceneState.objects.forEach((obj) => {
+        if (obj.visible === false) return;
+        const col = hexToRgb(obj.color || "#5fe0a5");
+        const glow = Math.min(1.4, Math.max(0.35, Number(obj.glow) || 0.65));
+        const lit = [Math.min(1, col[0] * (0.55 + glow)), Math.min(1, col[1] * (0.55 + glow)), Math.min(1, col[2] * (0.55 + glow))];
+        const wheelAnim = (obj.animations || []).some((item) => item.type === "wheels" || item.name === "wheels");
+        const geo = getProceduralModelGeometry(obj.kind || obj.name, 1.0, lit, {
+          parts: obj.parts || {},
+          isolate: obj.isolate,
+          wheelSpin: wheelAnim ? pulse * 6 * ((obj.animations || []).find((item) => item.type === "wheels") || {}).speed || 1 : 0,
+        });
+        const spin = (obj.animations || []).some((item) => item.type === "rotate") ? pulse * 40 : 0;
+        const moved = JSON.parse(JSON.stringify(obj));
+        if ((obj.animations || []).some((item) => item.type === "move")) {
+          moved.position = [Math.sin(pulse * 1.4) * 0.45, obj.position[1], obj.position[2]];
+        }
+        const xformed = transformPoints(geo.lines, moved, spin);
+        linePos.push(...xformed);
+        for (let i = 0; i < xformed.length / 3; i += 1) lineCol.push(lit[0], lit[1], lit[2]);
+      });
+    } else if (activeModel) {
       const modelGeo = getProceduralModelGeometry(activeModel.name, activeModel.scale, activeModel.color);
       linePos.push(...modelGeo.lines);
       lineCol.push(...modelGeo.lineCol);
@@ -517,7 +667,8 @@
     if (useGl) drawGl(geo, mvp);
     else draw2d(geo, mvp);
     if (!dragging && !document.body.classList.contains("reduce-motion")) {
-      yaw += 0.0018 + activityLevel * 0.001;
+      const locked = sceneState && sceneState.camera && ["front", "side", "top", "back", "left"].includes(sceneState.camera.view);
+      if (!locked) yaw += 0.0018 + activityLevel * 0.001;
     }
     requestAnimationFrame(draw);
   }
@@ -572,7 +723,7 @@
   }
   window.addEventListener("resize", resize);
 
-  window.KryptonSignal = { resize, reload: loadNodes, set3DObject };
+  window.KryptonSignal = { resize, reload: loadNodes, set3DObject, applyScene };
   seedParticles();
   resize();
   updateHud();

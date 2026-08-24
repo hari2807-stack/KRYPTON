@@ -196,6 +196,7 @@ def build_operator_context(
         "pending_approvals": pending_approvals,
         "jobs": jobs,
         "workspace": {"file_count": len(files), "files": workspace_items},
+        "scene": getattr(ctx, "scene").digest() if getattr(ctx, "scene", None) is not None else {},
         "tools": tools,
         "capabilities": [item["name"] for item in capabilities],
         "capability_details": capabilities,
@@ -223,6 +224,11 @@ def compact_context_for_llm(context: dict[str, Any]) -> str:
         f"Workspace files ({(context.get('workspace') or {}).get('file_count') or 0}): "
         + ", ".join(item.get("path") or "" for item in ((context.get("workspace") or {}).get("files") or [])[:8]),
     ]
+    scene = context.get("scene") or {}
+    if scene:
+        lines.append(
+            f"3D scene: {scene.get('object_count') or 0} objects, selected={scene.get('selected_name') or 'none'} kind={scene.get('selected_kind') or '-'}"
+        )
     memories = context.get("memories") or []
     if memories:
         lines.append("Persistent memory: " + "; ".join(f"{item['key']}={item['value']}" for item in memories[:4]))
@@ -261,6 +267,7 @@ def context_event_payload(context: dict[str, Any]) -> dict[str, Any]:
         "failed_runs": len(context.get("failed_runs") or []),
         "pending_approvals": len(context.get("pending_approvals") or []),
         "jobs": len(context.get("jobs") or []),
+        "scene_objects": (context.get("scene") or {}).get("object_count") or 0,
         "run_state": context.get("run_state"),
         "continuation": bool(context.get("continuation")),
         "bounded": True,

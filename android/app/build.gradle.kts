@@ -11,8 +11,8 @@ android {
         applicationId = "com.krypton.jarvis"
         minSdk = 26
         targetSdk = 34
-        versionCode = 20
-        versionName = "20.0.0"
+        versionCode = 21
+        versionName = "21.0.0"
     }
 
     buildTypes {

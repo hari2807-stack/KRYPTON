@@ -25,7 +25,10 @@ SOURCES = ("typed", "voice", "ui", "job", "api")
 _JOB_RE = re.compile(r"\b(remind me|continue later|watch)\b", re.I)
 _NEWS_RE = re.compile(r"\b(news|headlines)\b", re.I)
 _VISUAL_RE = re.compile(
-    r"\b(3d|three[- ]dimensional)\b|\b(show|display|render|spawn|view)\b.{0,24}\b(train|car|cube|sphere|pyramid|cylinder|torus|robot|building|tree|airplane|boat|model|mesh|object)\b",
+    r"\b(3d|three[- ]dimensional|hologram|holographic|glb|gltf)\b|"
+    r"\b(show|display|render|spawn|view|bring|create|make|build)\b.{0,40}\b(train|car|cube|sphere|pyramid|cylinder|torus|robot|building|tree|airplane|boat|model|mesh|object|earth|dna|galaxy|engine|solar)\b|"
+    r"\b(rotate it|move it|make it glow|make it metallic|twice as large|front view|moving wheels|engine separately|current simulation)\b|"
+    r"\b(particle simulation|particle galaxy|solar system|dna model)\b",
     re.I,
 )
 _CODE_RE = re.compile(

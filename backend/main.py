@@ -228,6 +228,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             **android_health_flags(),
             "local_inference": False,
             "local_first": True,
+            "creator_workspace": True,
+            "jarvis_pipeline": True,
             "modules": [
                 "command",
                 "chat",
@@ -252,6 +254,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "search_enabled": settings.search_enabled,
             **android_health_flags(),
             "local_inference": local_inference_status(settings),
+            "creator_workspace": True,
         }
 
     @app.get("/api/status")
@@ -284,6 +287,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "policy": getattr(ctx, "policy", DEFAULT_POLICY),
             "pending_approvals": ctx.memory.list_pending_approvals(limit=8),
             "jobs": ctx.memory.list_jobs(limit=8),
+            "scene": ctx.scene.digest() if getattr(ctx, "scene", None) is not None else {},
         }
 
     @app.get("/api/policy")
@@ -705,6 +709,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         result = controller.set_permission(body.permission, body.granted)
         ctx.memory.log_activity("android", f"Permission {body.permission}={'granted' if body.granted else 'revoked'}", ok=True)
         return result
+
+    @app.get("/api/scene")
+    def scene_status() -> dict[str, Any]:
+        scene = getattr(ctx, "scene", None)
+        if scene is None:
+            raise HTTPException(status_code=404, detail="3D workspace is not available")
+        payload = scene.snapshot()
+        payload["digest"] = scene.digest()
+        return payload
 
     @app.post("/api/chat")
     def chat(body: ChatRequest) -> dict[str, Any]:
