@@ -248,10 +248,7 @@ class MainActivity : Activity() {
         fun saveSecret(name: String?, value: String?) {
             val key = name?.trim().orEmpty()
             if (key.isEmpty()) return
-            getSharedPreferences("krypton.secure", MODE_PRIVATE)
-                .edit()
-                .putString(key, value ?: "")
-                .apply()
+            SecureStore.put(this@MainActivity, key, value ?: "")
         }
     }
 

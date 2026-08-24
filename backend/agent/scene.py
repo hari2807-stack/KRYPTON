@@ -56,6 +56,7 @@ KIND_ALIASES = {
     "missile": "rocket",
     "spaceship": "spaceship",
     "starship": "spaceship",
+    "spacecraft": "spaceship",
     "house": "house",
     "home": "house",
     "cottage": "house",
@@ -76,10 +77,11 @@ KIND_ALIASES = {
     "atom": "molecule",
     "chemistry": "molecule",
     "satellite": "satellite",
-    "sat": "satellite",
+    "saturn": "earth",
     "human": "human",
     "person": "human",
     "man": "human",
+    "woman": "human",
     "body": "human",
     "dinosaur": "dinosaur",
     "dino": "dinosaur",
@@ -195,12 +197,21 @@ def normalize_kind(name: str) -> str:
         return KIND_ALIASES[raw]
     if raw in SPAWN_KINDS:
         return raw
-    for key, mapped in KIND_ALIASES.items():
-        if key in raw:
+    tokens = [part for part in raw.split("_") if part]
+    for token in tokens:
+        if token in KIND_ALIASES:
+            return KIND_ALIASES[token]
+        if token in SPAWN_KINDS:
+            return token
+    ranked = sorted(
+        [(key, mapped) for key, mapped in KIND_ALIASES.items() if len(key) >= 4]
+        + [(kind, kind) for kind in SPAWN_KINDS if len(kind) >= 4],
+        key=lambda item: len(item[0]),
+        reverse=True,
+    )
+    for key, mapped in ranked:
+        if re.search(rf"(^|_){re.escape(key)}(_|$)", raw):
             return mapped
-    for kind in SPAWN_KINDS:
-        if kind in raw:
-            return kind
     return raw or "model"
 
 
@@ -1732,8 +1743,8 @@ _KIND_TOKEN_RE = re.compile(
     r"\b(train|locomotive|engine|earth|globe|planet|dna|helix|galaxy|solar(?:\s+system)?|"
     r"particle(?:s|\s+galaxy)?|rocket|house|home|motorcycle|motorbike|bike|turbine|"
     r"car|cube|sphere|pyramid|cylinder|torus|robot|building|tree|airplane|boat|model|mesh|object|"
-    r"phone|smartphone|chair|heart|molecule|satellite|human|person|dinosaur|dino|spaceship|starship|machine|"
-    r"pen|pencil|moon|brain|atom)\b"
+    r"phone|smartphone|chair|heart|molecule|satellite|human|person|dinosaur|dino|spaceship|starship|spacecraft|machine|"
+    r"pen|pencil|moon|brain|atom|saturn)\b"
 )
 _GENERIC_KINDS = {"model", "mesh", "object"}
 _SUBJECT_STOPWORDS = {

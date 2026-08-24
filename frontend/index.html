@@ -6,7 +6,7 @@
     <meta name="description" content="KRYPTON personal AI assistant" />
     <title>KRYPTON</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/assets/styles.css?v=24.0.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=25.0.0" />
   </head>
   <body>
     <div id="startup" class="startup" role="dialog" aria-label="KRYPTON startup">
@@ -112,11 +112,12 @@
                   <div id="jarvis-avatar" class="avatar avatar-idle" aria-hidden="true">
                     <div class="avatar-ring avatar-ring-1"></div>
                     <div class="avatar-ring avatar-ring-2"></div>
+                    <span class="avatar-mouth" aria-hidden="true"></span>
                   </div>
                   <span id="jarvis-avatar-state" class="avatar-state-text">ready</span>
                 </div>
                 <aside class="version-card glass">
-                  <div>VERSION 24.0.0</div>
+                  <div>VERSION 25.0.0</div>
                   <div>MODEL: <span id="model-name">KRYPTON CORE</span></div>
                   <div>STATUS: <b id="ai-status">LOCAL</b></div>
                 </aside>
@@ -146,6 +147,7 @@
                 <button id="hand-toggle" type="button">Hand Control</button>
                 <button data-scene="add" type="button">Add</button>
                 <button data-scene="edit" type="button">Edit</button>
+                <button data-scene="duplicate" type="button">Duplicate</button>
                 <button data-scene="materials" type="button">Materials</button>
                 <button data-scene="lighting" type="button">Lighting</button>
                 <button data-scene="environment" type="button">Environment</button>

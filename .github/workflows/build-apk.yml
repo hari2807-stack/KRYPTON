@@ -59,11 +59,11 @@ jobs:
           RELEASE_SIGNED="android/app/build/outputs/apk/release/app-release.apk"
           test -f "$DEBUG_APK"
           mkdir -p dist
-          cp "$DEBUG_APK" dist/krypton-24.0.0-debug.apk
+          cp "$DEBUG_APK" dist/krypton-25.0.0-debug.apk
           if [ -f "$RELEASE_UNSIGNED" ]; then
-            cp "$RELEASE_UNSIGNED" dist/krypton-24.0.0-release-unsigned.apk
+            cp "$RELEASE_UNSIGNED" dist/krypton-25.0.0-release-unsigned.apk
           elif [ -f "$RELEASE_SIGNED" ]; then
-            cp "$RELEASE_SIGNED" dist/krypton-24.0.0-release.apk
+            cp "$RELEASE_SIGNED" dist/krypton-25.0.0-release.apk
           else
             echo "Release APK was not produced; debug APK is still available."
           fi
@@ -72,13 +72,13 @@ jobs:
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: krypton-24.0.0-debug
-          path: dist/krypton-24.0.0-debug.apk
+          name: krypton-25.0.0-debug
+          path: dist/krypton-25.0.0-debug.apk
           if-no-files-found: error
 
       - name: Upload unsigned release APK
         uses: actions/upload-artifact@v4
         with:
-          name: krypton-24.0.0-release-unsigned
-          path: dist/krypton-24.0.0-release-unsigned.apk
+          name: krypton-25.0.0-release-unsigned
+          path: dist/krypton-25.0.0-release-unsigned.apk
           if-no-files-found: warn

@@ -30,13 +30,13 @@ def make_client(tmp_path: Path) -> TestClient:
 def test_phase24_version(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "24.0.0"
+    assert health["version"] == "25.0.0"
     assert health["version"] == __version__
     gradle = (ROOT / "android/app/build.gradle.kts").read_text(encoding="utf-8")
-    assert "versionCode = 24" in gradle
-    assert 'versionName = "24.0.0"' in gradle
+    assert "versionCode = 25" in gradle
+    assert 'versionName = "25.0.0"' in gradle
     workflow = (ROOT / ".github/workflows/build-apk.yml").read_text(encoding="utf-8")
-    assert "krypton-24.0.0-debug.apk" in workflow
+    assert "krypton-25.0.0-debug.apk" in workflow
 
 
 def test_phase24_calculator_prompt_is_not_a_filename(tmp_path: Path) -> None:
@@ -141,7 +141,7 @@ def test_phase24_frontend_viewers_audio_and_startup() -> None:
     service = (ROOT / "android/app/src/main/java/com/krypton/jarvis/AgentService.kt").read_text(encoding="utf-8")
     assert "startup-logo" in html
     assert 'src="/assets/logo.svg"' in html
-    assert "VERSION 24.0.0" in html
+    assert "VERSION 25.0.0" in html
     assert "logoAssemble" in css
     assert "lightSweep" in css
     assert "speakAloud" in app

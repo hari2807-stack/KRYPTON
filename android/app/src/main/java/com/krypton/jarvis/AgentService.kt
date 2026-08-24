@@ -80,6 +80,10 @@ class AgentService : Service() {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            builder.setCategory(Notification.CATEGORY_SERVICE)
+        }
+        builder.setDefaults(0)
         return builder
             .setContentTitle("KRYPTON")
             .setContentText(text)

@@ -2535,7 +2535,7 @@ async function renderSettings() {
       <h2>Notifications</h2>
       <p class="muted">KRYPTON only shows a quiet local-agent notice while the app is running. It does not send promotional notifications.</p>
       <h2>About</h2>
-      <p class="muted">KRYPTON ${escapeHtml(data.version || "24.0.0")} · local personal AI assistant. API keys are stored in app-private storage and are never packed into the APK.</p>
+      <p class="muted">KRYPTON ${escapeHtml(data.version || "25.0.0")} · local personal AI assistant. API keys stay in Android Keystore-backed app storage and are never packed into the APK.</p>
       <h2>Developer</h2>
       <label class="muted"><input name="developer_mode" type="checkbox" ${data.developer_mode ? "checked" : ""} /> Developer Mode (diagnostics)</label>
       <div id="developer-extra" ${data.developer_mode ? "" : "hidden"}>
@@ -2919,6 +2919,7 @@ async function handleSceneToolbar(op) {
   if (op === "clear") await sendMessage("Clear the 3D scene.");
   if (op === "add") sendMessage("Create a hologram of a cube.");
   if (op === "edit") sendMessage("Rotate the selected object 25 degrees.");
+  if (op === "duplicate") sendMessage("Duplicate the selected object.");
   if (op === "materials") sendMessage("Change it to metallic blue.");
   if (op === "lighting") sendMessage("Increase the glow.");
   if (op === "environment") {
@@ -2953,8 +2954,14 @@ async function toggleHandControl() {
       video,
       onGesture(gesture) {
         if (!window.KryptonSignal) return;
-        if (gesture.type === "pinch-drag") window.KryptonSignal.orbit(gesture.dx || 0, gesture.dy || 0);
-        if (gesture.type === "scale") window.KryptonSignal.zoom(gesture.delta || 0);
+        if (gesture.type === "pinch-drag") {
+          if (window.KryptonSignal.nudgeSelected) window.KryptonSignal.nudgeSelected(gesture.dx || 0, gesture.dy || 0);
+          else window.KryptonSignal.orbit(gesture.dx || 0, gesture.dy || 0);
+        }
+        if (gesture.type === "scale") {
+          if (window.KryptonSignal.scaleSelected) window.KryptonSignal.scaleSelected(gesture.delta || 0);
+          else window.KryptonSignal.zoom(gesture.delta || 0);
+        }
         if (gesture.type === "open" || gesture.type === "release") { /* release / neutral */ }
       },
       onError(message) {

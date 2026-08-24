@@ -1,3 +1,3 @@
 """KRYPTON AI agent backend."""
 
-__version__ = "24.0.0"
+__version__ = "25.0.0"

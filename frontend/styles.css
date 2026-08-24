@@ -216,7 +216,28 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .avatar-listening .avatar-face { filter: drop-shadow(0 0 34px rgba(70,255,210,.55)); }
 .avatar-stage.avatar-thinking .avatar-face { filter: drop-shadow(0 0 30px rgba(79,210,255,.7)); }
 @keyframes pulse { 50% { transform: scale(1.06); opacity: .4; } }
-@keyframes speakGlow { from { filter: drop-shadow(0 0 16px rgba(70,180,255,.35)); } to { filter: drop-shadow(0 0 36px rgba(120,220,255,.8)); } }
+@keyframes speakGlow { from { filter: drop-shadow(0 0 16px rgba(70,180,255,.35)); transform: scale(1); } to { filter: drop-shadow(0 0 36px rgba(120,220,255,.8)); transform: scale(1.03); } }
+.avatar-mouth {
+  display: none;
+  position: absolute;
+  left: 50%;
+  bottom: 22%;
+  width: 28%;
+  height: 8%;
+  margin-left: -14%;
+  border-radius: 50%;
+  background: rgba(90, 210, 255, 0.55);
+  box-shadow: 0 0 12px rgba(90, 210, 255, 0.7);
+}
+.avatar-stage.avatar-speaking .avatar-mouth,
+.avatar-speaking .avatar-mouth {
+  display: block;
+  animation: speakMouth 0.28s ease-in-out infinite alternate;
+}
+@keyframes speakMouth {
+  from { transform: scaleX(0.7) scaleY(0.35); opacity: .4; }
+  to { transform: scaleX(1) scaleY(1.15); opacity: .95; }
+}
 .avatar-state-text { font-size: 11px; letter-spacing: .16em; text-transform: uppercase; color: var(--accent-2); }
 .version-card { padding: 10px 12px; font-size: 11px; letter-spacing: .08em; border-radius: 14px; }
 .version-card b { color: var(--ok); }
