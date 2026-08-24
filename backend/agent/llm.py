@@ -4,17 +4,17 @@ from collections.abc import Callable
 from typing import Any
 
 from ..config import Settings
-from .providers import LLMError, OpenAICompatibleProvider
+from .providers import LLMError, build_provider
 
 __all__ = ["LLMClient", "LLMError"]
 
 
 class LLMClient:
-    """Compatibility wrapper around the OpenAI-compatible provider."""
+    """Provider-backed chat client. Default is OpenAI-compatible or the local reasoner."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self.provider = OpenAICompatibleProvider(settings)
+        self.provider = build_provider(settings)
 
     @property
     def available(self) -> bool:

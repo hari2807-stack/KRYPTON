@@ -8,6 +8,13 @@ import httpx
 
 from ..config import Settings
 
+LOCAL_INFERENCE_REMAINING = [
+    "Select a target Android LLM runtime (llama.cpp, MLC-LLM, ExecuTorch, or MediaPipe).",
+    "Package quantized model weights with the Android app for the chosen SoC.",
+    "Bind the runtime (JNI/NDK or vendor API) to LocalInferenceRuntime.",
+    "Enforce memory, thermal, and battery budgets before marking on-device inference ready.",
+]
+
 
 class LLMError(Exception):
     pass
@@ -20,6 +27,107 @@ class ModelProvider(Protocol):
     def available(self) -> bool: ...
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]: ...
+
+
+class LocalInferenceRuntime(Protocol):
+    """On-device completion backend. Phase 19 ships the interface, not a packaged model."""
+
+    name: str
+
+    def is_ready(self) -> bool: ...
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]: ...
+
+    def status(self) -> dict[str, Any]: ...
+
+
+class UnpackagedLocalRuntime:
+    """Default runtime until an Android model/runtime is packaged. Never calls a paid API."""
+
+    name = "unpackaged"
+
+    def is_ready(self) -> bool:
+        return False
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
+        raise LLMError(
+            "On-device local inference is not packaged yet. "
+            "KRYPTON continues with the built-in local reasoner. "
+            "No KRYPTON cloud server and no paid AI API are required for normal operation."
+        )
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "ready": False,
+            "runtime": self.name,
+            "provider": "on-device",
+            "phase": 19,
+            "implemented": [
+                "ModelProvider abstraction",
+                "LocalInferenceRuntime interface",
+                "on-device provider selection without a KRYPTON cloud server",
+                "normal operation without a paid AI API",
+            ],
+            "remaining": list(LOCAL_INFERENCE_REMAINING),
+        }
+
+
+class LocalOnDeviceProvider:
+    """Local-first LLM provider for on-device inference.
+
+    available is False until a runtime binary and model weights are present.
+    This provider never contacts a KRYPTON cloud and never requires a paid API.
+    """
+
+    id = "on-device"
+
+    def __init__(self, settings: Settings, runtime: LocalInferenceRuntime | None = None) -> None:
+        self.settings = settings
+        self.runtime = runtime or UnpackagedLocalRuntime()
+
+    @property
+    def available(self) -> bool:
+        return bool(self.runtime.is_ready())
+
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
+        if not self.available:
+            raise LLMError(
+                "On-device local inference is not packaged yet. "
+                "Use the built-in local reasoner until a device runtime is bound."
+            )
+        result = self.runtime.complete(messages, tools)
+        result.setdefault("provider", self.id)
+        result.setdefault("model", getattr(self.settings, "llm_model", "on-device"))
+        result.setdefault("streamed", False)
+        return result
+
+    def status(self) -> dict[str, Any]:
+        payload = self.runtime.status()
+        payload["available"] = self.available
+        payload["provider"] = self.id
+        return payload
+
+
+def build_provider(settings: Settings) -> ModelProvider:
+    """Select a completion provider. Default remains OpenAI-compatible / local reasoner."""
+    name = (getattr(settings, "llm_provider", None) or "auto").strip().lower()
+    if name == "on-device":
+        return LocalOnDeviceProvider(settings)
+    if name == "auto":
+        local = LocalOnDeviceProvider(settings)
+        if local.available:
+            return local
+        return OpenAICompatibleProvider(settings)
+    return OpenAICompatibleProvider(settings)
+
+
+def local_inference_status(settings: Settings | None = None) -> dict[str, Any]:
+    if settings is None:
+        payload = UnpackagedLocalRuntime().status()
+        payload["available"] = False
+        payload["provider"] = "on-device"
+        return payload
+    return LocalOnDeviceProvider(settings).status()
 
 
 class OpenAICompatibleProvider:

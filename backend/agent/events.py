@@ -115,6 +115,18 @@ def summarize_tool(name: str, result: Any, ok: bool) -> str:
         return f"found {result.get('count', len(result.get('items') or []))} news items"
     if name == "display_3d_object":
         return f"displayed {result.get('name')} in 3D workspace"
+    if name == "device_control":
+        return str(result.get("message") or result.get("reason") or result.get("status") or "device")
+    if name == "open_settings":
+        return f"settings {result.get('settings_action') or result.get('panel') or 'opened'}"
+    if name == "open_app":
+        return f"app {result.get('app') or result.get('package') or result.get('status')}"
+    if name == "open_url":
+        return f"url {result.get('url') or result.get('status')}"
+    if name == "device_status":
+        return f"device {result.get('model')} battery={result.get('battery_percent')}"
+    if name == "deny_sensitive_action":
+        return "sensitive action refused"
     return "ok"
 
 
