@@ -226,12 +226,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "creator_workspace": True,
             "jarvis_pipeline": True,
             "modules": [
+                "command",
                 "chat",
+                "workspace",
                 "code",
                 "signal",
                 "pulse",
                 "memory",
                 "files",
+                "plans",
+                "systems",
                 "settings",
                 "developer",
             ],
@@ -281,6 +285,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "pending_approvals": ctx.memory.list_pending_approvals(limit=8),
             "jobs": ctx.memory.list_jobs(limit=8),
             "scene": ctx.scene.digest() if getattr(ctx, "scene", None) is not None else {},
+            "vitals": {
+                "battery": None,
+                "network": "Connected",
+                "device": "KRyPTON",
+                "memory": None,
+                "cpu": None,
+                "ai": "Connected" if settings.llm_configured else "Local",
+            },
         }
 
     @app.get("/api/policy")

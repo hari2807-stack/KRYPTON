@@ -139,7 +139,7 @@ def conversational_reply(
                 "Bas normally bolo — tool names ki zaroorat nahi."
             )
         return (
-            "Talk to me like a person. I can search the web, read articles and files, "
+            "Talk to me like a person. I can calculate, search the web, read articles and files, "
             "create and edit 3D holograms, build websites and APIs, remember facts, and speak aloud. "
             "You don't need tool names — just say what you want."
         )
