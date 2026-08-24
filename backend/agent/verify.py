@@ -116,6 +116,35 @@ def verify_subgoal(
         obj_name = (result or {}).get("name") if isinstance(result, dict) else None
         observed = f"3d object={obj_name} status={status}"
         passed = status == "displayed" and bool(obj_name)
+    elif capability == "device_control":
+        status = (result or {}).get("status") if isinstance(result, dict) else None
+        cap = (result or {}).get("capability") if isinstance(result, dict) else None
+        observed = f"device {cap} status={status}"
+        passed = status in {"executed", "needs_permission", "opens_system_ui", "denied"}
+    elif capability == "open_settings":
+        status = (result or {}).get("status") if isinstance(result, dict) else None
+        action = (result or {}).get("settings_action") if isinstance(result, dict) else None
+        observed = f"settings action={action} status={status}"
+        passed = status == "opens_system_ui" and bool(action)
+    elif capability == "open_app":
+        status = (result or {}).get("status") if isinstance(result, dict) else None
+        observed = f"open_app status={status} package={(result or {}).get('package') if isinstance(result, dict) else ''}"
+        passed = status in {"executed", "not_installed"} or (
+            status == "executed" and bool((result or {}).get("url") if isinstance(result, dict) else None)
+        )
+    elif capability == "open_url":
+        status = (result or {}).get("status") if isinstance(result, dict) else None
+        url = (result or {}).get("url") if isinstance(result, dict) else None
+        observed = f"open_url status={status} url={url}"
+        passed = (status == "executed" and bool(url)) or status == "denied"
+    elif capability == "device_status":
+        model = (result or {}).get("model") if isinstance(result, dict) else None
+        observed = f"device model={model} battery={(result or {}).get('battery_percent') if isinstance(result, dict) else None}"
+        passed = bool(model)
+    elif capability == "deny_sensitive_action":
+        status = (result or {}).get("status") if isinstance(result, dict) else None
+        observed = f"denied reason={(result or {}).get('reason') if isinstance(result, dict) else ''}"
+        passed = status == "denied"
     else:
         observed = _clip(result)
         passed = False

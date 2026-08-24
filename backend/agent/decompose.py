@@ -33,6 +33,12 @@ EXPECTED_RESULTS = {
     "delete_file": "path no longer present in the workspace tree",
     "get_news": "news articles or search items for query",
     "display_3d_object": "3D object displayed status with model name",
+    "device_control": "executed device change, permission request, or official Settings intent",
+    "open_settings": "official Android settings action",
+    "open_app": "launched package or browser fallback",
+    "open_url": "http(s) VIEW intent without autonomous browsing",
+    "device_status": "permitted device information snapshot",
+    "deny_sensitive_action": "explicit refusal of a sensitive device action",
 }
 
 TITLES = {
@@ -50,6 +56,12 @@ TITLES = {
     "delete_file": "Delete workspace file",
     "get_news": "Fetch latest news headlines",
     "display_3d_object": "Display 3D object in workspace",
+    "device_control": "Control Android device capability",
+    "open_settings": "Open Android settings panel",
+    "open_app": "Open installed Android app",
+    "open_url": "Open website in device browser",
+    "device_status": "Read Android device status",
+    "deny_sensitive_action": "Refuse sensitive device action",
 }
 
 

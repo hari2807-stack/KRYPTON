@@ -5,6 +5,7 @@ import re
 import time
 from typing import Any, Callable
 
+from .android import plan_device_steps
 from .context_engine import build_operator_context, compact_context_for_llm, context_event_payload
 from .decompose import PlanError, make_subgoal, registered_capabilities, subgoals_from_steps, topological_order
 from .events import make_event, redact, summarize_tool
@@ -29,8 +30,10 @@ from .verify import verify_subgoal
 
 SYSTEM_PROMPT = """You are KRYPTON, a precise local-first AI agent.
 Work in a loop: understand intent, plan, select tools, execute, observe, then continue or verify.
-Use tools when they improve correctness: math, time, memory, planning, workspace files, and web search.
+Use tools when they improve correctness: math, time, memory, planning, workspace files, web search, and Android device control.
 write_file and delete_file change the user's machine and will pause for approval.
+Android radios (Wi-Fi, Bluetooth, hotspot) must open official Settings; never bypass OS security.
+Opening a URL is allowed; do not autonomously act on websites.
 Remember durable user facts with the remember tool.
 If a tool fails, explain the error and continue with the best available answer.
 Keep replies concise, structured, and actionable.
@@ -1757,6 +1760,8 @@ class LocalReasoner:
             )
             steps.append({"name": "web_search", "arguments": {"query": query or text}})
 
+        steps.extend(plan_device_steps(text))
+
         unique: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
         for step in steps:
@@ -1906,6 +1911,43 @@ class LocalReasoner:
                         result_lines.append(f"  • [{src} | {pub}] {item.get('title')} — {item.get('url')}")
             elif name == "display_3d_object":
                 result_lines.append(f"- Displayed 3D {result.get('name')} in workspace.")
+            elif name == "device_control":
+                status = result.get("status")
+                cap = result.get("capability") or "device"
+                if status == "executed":
+                    result_lines.append(f"- {result.get('message') or cap + ' updated'}")
+                elif status == "needs_permission":
+                    result_lines.append(
+                        f"- {cap} needs Android permission `{result.get('permission')}`. Grant it in the system prompt, then retry."
+                    )
+                elif status == "opens_system_ui":
+                    result_lines.append(
+                        f"- {result.get('reason') or result.get('message') or 'Opened Android settings for confirmation.'}"
+                    )
+                else:
+                    result_lines.append(f"- {cap}: {result.get('reason') or result.get('message') or status}")
+            elif name == "open_settings":
+                result_lines.append(f"- Opened Android settings `{result.get('settings_action') or result.get('panel')}`.")
+            elif name == "open_app":
+                if result.get("fallback") == "url" or result.get("url"):
+                    result_lines.append(f"- {result.get('message') or 'Opened website because the app is not installed.'}")
+                elif result.get("status") == "executed":
+                    result_lines.append(f"- Opened app `{result.get('app') or result.get('package')}`.")
+                else:
+                    result_lines.append(f"- {result.get('message') or result.get('reason') or 'App was not opened.'}")
+            elif name == "open_url":
+                if result.get("status") == "executed":
+                    result_lines.append(f"- Opened {result.get('url')} in the browser. No further site actions were taken.")
+                else:
+                    result_lines.append(f"- URL not opened: {result.get('reason') or result.get('message')}")
+            elif name == "device_status":
+                result_lines.append(
+                    f"- Device {result.get('model')} Android {result.get('android_version')}, "
+                    f"battery {result.get('battery_percent')}%, volume {result.get('volume_percent')}%, "
+                    f"flashlight {'on' if result.get('flashlight') else 'off'}."
+                )
+            elif name == "deny_sensitive_action":
+                result_lines.append(f"- Refused: {result.get('reason')}")
             else:
                 result_lines.append(f"- {name}: {json.dumps(result)}")
 
@@ -1946,12 +1988,14 @@ class LocalReasoner:
         if re.search(r"\b(hello|hi|hey)\b", lower):
             return (
                 "Hello. I am KRYPTON, a local-first AI agent. "
-                "I can calculate, remember facts, plan tasks, check the time, and search the web."
+                "I can calculate, remember facts, plan tasks, check the time, search the web, "
+                "and control permitted Android device actions."
             )
         if "who are you" in lower or "what are you" in lower:
             return (
                 "I am KRYPTON. I run as a FastAPI agent with tools and SQLite memory. "
-                "Connect an OpenAI-compatible API key for full LLM reasoning, or keep using the local reasoner."
+                "Connect an OpenAI-compatible API key for full LLM reasoning, or keep using the local reasoner. "
+                "On-device LLM packaging is not included yet; normal operation does not require a paid API."
             )
         if "help" in lower or "tools" in lower:
             names = ", ".join(tool.name for tool in self.agent.ctx.tools.list())

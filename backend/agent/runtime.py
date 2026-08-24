@@ -5,6 +5,7 @@ from typing import Any
 
 from ..config import Settings, load_settings
 from ..workspace import SettingsFile, Workspace
+from .android import AndroidController
 from .memory import MemoryStore
 from .operator import DEFAULT_POLICY, merge_policy
 from .resilience import SystemResilience
@@ -26,6 +27,7 @@ class AgentContext:
         self.memory_audit: list[dict[str, Any]] = []
         self.resilience = SystemResilience()
         self.telemetry = DiagnosticTelemetry()
+        self.android = AndroidController()
         self._apply_saved_settings()
         self.tools = ToolRegistry()
         default_tools(self.tools, self)

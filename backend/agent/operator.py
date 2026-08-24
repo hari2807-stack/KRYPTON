@@ -45,8 +45,10 @@ READ_ONLY_TOOLS = {
     "read_file",
     "get_news",
     "display_3d_object",
+    "device_status",
+    "deny_sensitive_action",
 }
-LOW_RISK_TOOLS = {"remember"}
+LOW_RISK_TOOLS = {"remember", "device_control", "open_settings", "open_app", "open_url"}
 MODIFY_TOOLS = {"forget", "write_file"}
 DESTRUCTIVE_TOOLS = {"delete_file"}
 

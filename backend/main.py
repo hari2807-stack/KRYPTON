@@ -19,6 +19,7 @@ from .agent.stream import sse_response
 from .agent.suggestions import build_suggestions
 from .agent.dispatch import classify_modality
 from .agent.events import redact
+from .agent.providers import local_inference_status
 from .agent.resilience import SUBSYSTEMS
 from .config import Settings, load_settings
 from .news import fetch_research
@@ -130,6 +131,11 @@ class JobStartRequest(BaseModel):
     session_id: str | None = None
 
 
+class AndroidPermissionRequest(BaseModel):
+    permission: str = Field(min_length=1)
+    granted: bool = True
+
+
 def job_dispatch_message(title: str, notes: str = "") -> str:
     """Build the operator message for a user-started job. Does not execute it."""
     text = (title or "").strip()
@@ -210,6 +216,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "diagnostics": True,
             "multimodal_dispatch": True,
             "operational_resilience": True,
+            "android_control": True,
+            "local_inference": False,
+            "local_first": True,
             "modules": [
                 "command",
                 "chat",
@@ -232,6 +241,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "mode": "llm" if settings.llm_configured else "local",
             "model": settings.llm_model if settings.llm_configured else "krypton-local-reasoner",
             "search_enabled": settings.search_enabled,
+            "android_control": True,
+            "local_inference": local_inference_status(settings),
         }
 
     @app.get("/api/status")
@@ -628,6 +639,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "local_only": bool(saved.get("local_only", True)),
             "llm_provider": saved.get("llm_provider") or settings.llm_provider,
             "provider": "openai-compatible" if settings.llm_configured else "krypton-local-reasoner",
+            "local_inference": local_inference_status(settings),
+            "android_control": True,
         }
 
     @app.put("/api/settings")
@@ -664,6 +677,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         agent.llm = LLMClient(settings)
         ctx.memory.log_activity("settings", "Updated model configuration", ok=True)
         return get_settings()
+
+    @app.get("/api/android")
+    def android_status() -> dict[str, Any]:
+        controller = getattr(ctx, "android", None)
+        if controller is None:
+            raise HTTPException(status_code=404, detail="Android control is not available")
+        payload = controller.snapshot()
+        payload["catalog"] = controller.catalog()
+        payload["local_inference"] = local_inference_status(settings)
+        return payload
+
+    @app.post("/api/android/permissions")
+    def android_permissions(body: AndroidPermissionRequest) -> dict[str, Any]:
+        controller = getattr(ctx, "android", None)
+        if controller is None:
+            raise HTTPException(status_code=404, detail="Android control is not available")
+        result = controller.set_permission(body.permission, body.granted)
+        ctx.memory.log_activity("android", f"Permission {body.permission}={'granted' if body.granted else 'revoked'}", ok=True)
+        return result
 
     @app.post("/api/chat")
     def chat(body: ChatRequest) -> dict[str, Any]:

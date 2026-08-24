@@ -45,7 +45,6 @@ def test_phase18_health_and_version(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
     assert health["version"] == __version__
-    assert health["version"] == "18.0.0"
     assert health["diagnostics"] is True
     assert health["multimodal_dispatch"] is True
     assert health["operational_resilience"] is True

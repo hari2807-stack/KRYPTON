@@ -19,7 +19,7 @@ from .resilience import retry_call, subsystem_for_tool
 if TYPE_CHECKING:
     from .core import KryptonAgent
 
-MODALITIES = ("text", "voice", "code", "news", "visual_3d", "memory", "job", "system")
+MODALITIES = ("text", "voice", "code", "news", "visual_3d", "memory", "job", "system", "device")
 SOURCES = ("typed", "voice", "ui", "job", "api")
 
 _JOB_RE = re.compile(r"\b(remind me|continue later|watch)\b", re.I)
@@ -36,6 +36,13 @@ _CODE_RE = re.compile(
 )
 _MEMORY_RE = re.compile(r"\b(remember|recall|forget|list memory|what do you know|what is my|what's my)\b", re.I)
 _SYSTEM_RE = re.compile(r"\b(diagnostics?|telemetry|resilience|heartbeat|subsystem|system status|health check)\b", re.I)
+_DEVICE_RE = re.compile(
+    r"\b(flashlight|torch|hotspot|tethering|bluetooth|device status|device info|phone status)\b|"
+    r"\b(volume|brightness|wi-?fi)\b|"
+    r"\bopen\b.{0,40}\b(settings|youtube|github|chrome|browser|maps|gmail)\b|"
+    r"https?://|\bwww\.",
+    re.I,
+)
 
 
 def classify_modality(message: str, source: str = "typed") -> str:
@@ -53,6 +60,8 @@ def classify_modality(message: str, source: str = "typed") -> str:
         return "code"
     if _MEMORY_RE.search(lower):
         return "memory"
+    if _DEVICE_RE.search(lower):
+        return "device"
     if _SYSTEM_RE.search(lower):
         return "system"
     if source == "voice":

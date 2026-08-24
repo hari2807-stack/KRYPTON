@@ -622,3 +622,120 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             requires_approval=True,
         )
     )
+
+    android = getattr(ctx, "android", None)
+
+    def device_control(capability: str, on: bool | None = None, percent: int | None = None, mode: str = "") -> dict[str, Any]:
+        if android is None:
+            raise ToolError("Android device control is not available in this runtime")
+        return android.control(capability, on=on, percent=percent, mode=mode)
+
+    def open_settings(panel: str = "settings") -> dict[str, Any]:
+        if android is None:
+            raise ToolError("Android device control is not available in this runtime")
+        return android.open_settings(panel)
+
+    def open_app(name: str = "", package: str = "") -> dict[str, Any]:
+        if android is None:
+            raise ToolError("Android device control is not available in this runtime")
+        return android.open_app(name=name, package=package)
+
+    def open_url(url: str) -> dict[str, Any]:
+        if android is None:
+            raise ToolError("Android device control is not available in this runtime")
+        return android.open_url(url)
+
+    def device_status() -> dict[str, Any]:
+        if android is None:
+            raise ToolError("Android device control is not available in this runtime")
+        return android.device_status()
+
+    def deny_sensitive_action(reason: str = "") -> dict[str, Any]:
+        if android is None:
+            return {
+                "status": "denied",
+                "executed": False,
+                "reason": reason or "Sensitive device action refused.",
+            }
+        return android.deny_sensitive(reason)
+
+    registry.register(
+        ToolSpec(
+            name="device_control",
+            description=(
+                "Control Android device hardware when the user granted permission: flashlight, "
+                "volume, brightness. Wi-Fi, Bluetooth, and hotspot open official Settings panels "
+                "instead of silent toggles."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "capability": {
+                        "type": "string",
+                        "description": "flashlight, volume, brightness, wifi, bluetooth, or hotspot",
+                    },
+                    "on": {"type": "boolean", "description": "Requested on/off state"},
+                    "percent": {"type": "integer", "description": "0-100 for volume or brightness"},
+                    "mode": {"type": "string", "description": "Use toggle for flashlight"},
+                },
+                "required": ["capability"],
+            },
+            handler=device_control,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="open_settings",
+            description="Open an official Android Settings panel (Wi-Fi, Bluetooth, tethering, display, etc.).",
+            parameters={
+                "type": "object",
+                "properties": {"panel": {"type": "string"}},
+            },
+            handler=open_settings,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="open_app",
+            description="Open an installed Android app by name or package. Falls back to a website if the app is missing.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "package": {"type": "string"},
+                },
+            },
+            handler=open_app,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="open_url",
+            description="Open an http(s) URL in the device browser. Does not browse, click, or submit forms autonomously.",
+            parameters={
+                "type": "object",
+                "properties": {"url": {"type": "string"}},
+                "required": ["url"],
+            },
+            handler=open_url,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="device_status",
+            description="Read basic permitted Android device information and current control state.",
+            parameters={"type": "object", "properties": {}},
+            handler=device_status,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="deny_sensitive_action",
+            description="Refuse dangerous, irreversible, financial, account-security, or privacy-sensitive device actions.",
+            parameters={
+                "type": "object",
+                "properties": {"reason": {"type": "string"}},
+            },
+            handler=deny_sensitive_action,
+        )
+    )

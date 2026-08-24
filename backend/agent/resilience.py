@@ -22,6 +22,7 @@ SUBSYSTEMS = (
     "search",
     "llm",
     "dispatch",
+    "android",
 )
 
 TOOL_SUBSYSTEMS = {
@@ -39,6 +40,12 @@ TOOL_SUBSYSTEMS = {
     "calculate": "agent",
     "current_time": "agent",
     "plan_tasks": "agent",
+    "device_control": "android",
+    "open_settings": "android",
+    "open_app": "android",
+    "open_url": "android",
+    "device_status": "android",
+    "deny_sensitive_action": "android",
 }
 
 STATUS_RANK = {"healthy": 0, "degraded": 1, "unavailable": 2}
