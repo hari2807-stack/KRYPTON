@@ -6,6 +6,7 @@ import time
 from typing import Any, Callable
 
 from .android import plan_device_steps
+from .scene import plan_scene_steps
 from .context_engine import build_operator_context, compact_context_for_llm, context_event_payload
 from .decompose import PlanError, make_subgoal, registered_capabilities, subgoals_from_steps, topological_order
 from .events import make_event, redact, summarize_tool
@@ -30,7 +31,7 @@ from .verify import verify_subgoal
 
 SYSTEM_PROMPT = """You are KRYPTON, a precise local-first AI agent.
 Work in a loop: understand intent, plan, select tools, execute, observe, then continue or verify.
-Use tools when they improve correctness: math, time, memory, planning, workspace files, web search, and Android device control.
+Use tools when they improve correctness: math, time, memory, planning, workspace files, web search, holographic 3D workspace, and Android device control.
 write_file and delete_file change the user's machine and will pause for approval.
 Android radios (Wi-Fi, Bluetooth, hotspot) must open official Settings; never bypass OS security.
 Opening a URL is allowed; do not autonomously act on websites.
@@ -1685,21 +1686,9 @@ class LocalReasoner:
         if read_match:
             steps.append({"name": "read_file", "arguments": {"path": read_match.group(1).strip()}})
 
-        # Phase 17: 3D model & workspace integration
-        model_3d_match = re.search(r"(?:show|display|render|spawn|create|view|load|place)(?:\s+me)?\s+(?:a\s+|an\s+)?(?:3d\s+)?(train|car|cube|sphere|pyramid|cylinder|torus|robot|building|tree|airplane|boat|model|mesh|object)\b", lower)
-        if "3d" in lower or model_3d_match:
-            obj_name = ""
-            if model_3d_match:
-                obj_name = model_3d_match.group(1).strip()
-            elif "3d" in lower:
-                # extract noun after 3d
-                after_3d = re.search(r"3d\s+([a-zA-Z0-9_\-]+)", lower)
-                if after_3d:
-                    obj_name = after_3d.group(1).strip()
-            if obj_name and obj_name not in {"workspace", "signal", "space", "model", "view"}:
-                steps.append({"name": "display_3d_object", "arguments": {"name": obj_name}})
-            elif "show 3d" in lower or "display 3d" in lower or "render 3d" in lower or (model_3d_match and obj_name):
-                steps.append({"name": "display_3d_object", "arguments": {"name": obj_name or "model"}})
+        # Phase 17/21: 3D holographic workspace (spawn, edit, import, code)
+        steps.extend(plan_scene_steps(text, scene=getattr(self.agent.ctx, "scene", None)))
+        scene_planned = any(step["name"] in {"display_3d_object", "edit_3d_scene", "search_3d_asset", "import_3d_asset", "run_scene_code"} for step in steps)
 
         # Phase 17: News Reader
         if has_word("news", "headlines") or "latest news" in lower or "news summary" in lower:
@@ -1718,7 +1707,7 @@ class LocalReasoner:
             text,
             flags=re.I | re.S,
         )
-        if not write_match and (lower.startswith("create a python file") or lower.startswith("create python file") or lower.startswith("create a file") or (has_word("create", "make") and "file" in lower and not model_3d_match)):
+        if not write_match and not scene_planned and (lower.startswith("create a python file") or lower.startswith("create python file") or lower.startswith("create a file") or (has_word("create", "make") and "file" in lower)):
             filename = "main.py"
             file_content = 'def main():\n    print("Hello from KRYPTON")\n\nif __name__ == "__main__":\n    main()\n'
             if create_file_match and create_file_match.group(1):
@@ -1751,7 +1740,7 @@ class LocalReasoner:
             # Read the workspace code file to provide explanation
             steps.append({"name": "read_file", "arguments": {"path": "main.py"}})
 
-        if has_word("search") or "look up" in lower or "find online" in lower or "web search" in lower:
+        if not scene_planned and (has_word("search") or "look up" in lower or "find online" in lower or "web search" in lower):
             query = re.sub(
                 r"^(please\s+)?(search|look up|find online|web search)\s+(for\s+)?",
                 "",
@@ -1910,7 +1899,34 @@ class LocalReasoner:
                         src = item.get("source") or "News"
                         result_lines.append(f"  • [{src} | {pub}] {item.get('title')} — {item.get('url')}")
             elif name == "display_3d_object":
-                result_lines.append(f"- Displayed 3D {result.get('name')} in workspace.")
+                origin = "imported GLB/GLTF" if result.get("imported") else "procedural holographic model"
+                extra = ""
+                if result.get("fallback"):
+                    extra = " External asset unavailable; used a local approximation."
+                result_lines.append(f"- Displayed 3D {result.get('name')} in workspace ({origin}).{extra}")
+            elif name == "edit_3d_scene":
+                if result.get("status") in {"edited", "deleted", "displayed"}:
+                    result_lines.append(f"- {result.get('message') or 'Updated the 3D scene.'}")
+                else:
+                    result_lines.append(f"- 3D edit did not apply: {result.get('error') or result.get('status')}")
+            elif name == "search_3d_asset":
+                hits = result.get("hits") or []
+                if hits:
+                    result_lines.append(f"- Found {len(hits)} compatible 3D asset(s):")
+                    for item in hits[:3]:
+                        result_lines.append(f"  • {item.get('title')} — {item.get('url')}")
+                else:
+                    result_lines.append(f"- {result.get('message') or 'No compatible GLB/GLTF asset found; procedural fallback is available.'}")
+            elif name == "import_3d_asset":
+                if result.get("imported") and not result.get("fallback"):
+                    result_lines.append(f"- Imported {result.get('format') or 'GLB/GLTF'} into the holographic workspace.")
+                else:
+                    result_lines.append(f"- {result.get('message') or 'Used a procedural holographic approximation.'}")
+            elif name == "run_scene_code":
+                if result.get("status") in {"ok", "partial", "displayed"}:
+                    result_lines.append("- Ran scene code and updated the 3D workspace.")
+                else:
+                    result_lines.append(f"- Scene code did not run: {result.get('error') or result.get('status')}")
             elif name == "device_control":
                 status = result.get("status")
                 cap = result.get("capability") or "device"
@@ -1956,7 +1972,8 @@ class LocalReasoner:
                 result_lines.append(f"- {name}: {json.dumps(result)}")
 
         if simple:
-            lines = ["KRYPTON local reasoner used tools to answer."]
+            spoken = self._jarvis_spoken(message, tool_trace)
+            lines = [spoken, "KRYPTON local reasoner used tools to answer."]
             lines.extend(result_lines)
             if re.match(r"^(hello|hi|hey)\b", lower) or "who are you" in lower:
                 lines.insert(0, "I am KRYPTON, your local-first AI agent.")
@@ -1966,7 +1983,9 @@ class LocalReasoner:
         failed = [call["name"] for call in tool_trace if not call.get("ok")]
         goal = plan.get("goal") or plan.get("intent") or "request"
         plan_names = [step.get("name") or step for step in (plan.get("steps") or [])]
+        spoken = self._jarvis_spoken(message, tool_trace)
         lines = [
+            spoken,
             f"UNDERSTOOD: {goal}",
             f"PLAN: {' → '.join(str(name) for name in plan_names) or 'no tools'}",
             "ACTION: executed "
@@ -1987,17 +2006,77 @@ class LocalReasoner:
             lines.insert(0, "I am KRYPTON, your local-first AI agent.")
         return "\n".join(lines)
 
+    def _jarvis_spoken(self, message: str, tool_trace: list[dict[str, Any]]) -> str:
+        scene = getattr(getattr(self.agent, "ctx", None), "scene", None)
+        digest = scene.digest() if scene is not None else {}
+        kind = digest.get("selected_kind") or "object"
+        name = digest.get("selected_name") or kind
+        names = [call.get("name") for call in tool_trace]
+        results = [call.get("result") or {} for call in tool_trace]
+        unsupported = next((item for item in results if item.get("status") == "unsupported"), None)
+        if unsupported:
+            return unsupported.get("message") or f"I can't edit that component on the {name}."
+        if any(name in {"import_3d_asset", "display_3d_object", "run_scene_code"} for name in names):
+            fallback = any(item.get("fallback") for item in results)
+            extra = " External GLB was unavailable, so I used a procedural hologram." if fallback else ""
+            return (
+                f"Sure. Loading a {kind} into the 3D Workshop.{extra} "
+                f"The {name} is ready. What would you like to change?"
+            )
+        ops = [item.get("op") for item in results]
+        if "scale" in ops:
+            return f"Sure. Scaling the {name}. Done. Anything else?"
+        if "rotate" in ops:
+            return f"Done. Rotated the {name}. Anything else?"
+        if "move" in ops or "place" in ops:
+            return f"Done. I moved the {name}."
+        if "style" in ops or "part" in ops:
+            part = next((item.get("part") for item in results if item.get("part")), "component")
+            return f"Got it. I'll modify the {part}. Done. The {part} has been updated."
+        if "color" in ops or "material" in ops or "glow" in ops:
+            return f"Done. Updated the look of the {name}. Anything else?"
+        if "delete" in ops:
+            return f"Done. I removed that from the workshop."
+        if "duplicate" in ops:
+            return f"Done. Duplicated the {name}."
+        if "device_status" in names:
+            last = results[-1] if results else {}
+            model = last.get("model") or "device"
+            version = last.get("android_version") or ""
+            battery = last.get("battery_percent")
+            volume = last.get("volume_percent")
+            return (
+                f"This {model} is on Android {version}, "
+                f"battery {battery} percent, media volume {volume} percent."
+            )
+        if "device_control" in names or "open_settings" in names or "open_app" in names or "open_url" in names:
+            last = results[-1] if results else {}
+            return last.get("message") or last.get("reason") or "Done."
+        if "web_search" in names or "search_3d_asset" in names:
+            return "Here is what I found."
+        return f"Done. The {name} is ready. Anything else?"
+
     def _chat(self, message: str) -> str:
         lower = message.lower().strip()
+        scene = getattr(getattr(self.agent, "ctx", None), "scene", None)
+        digest = scene.digest() if scene is not None else {}
+        if re.search(r"\b(anything else|what else|what next|continue)\b", lower):
+            kind = digest.get("selected_kind")
+            if kind:
+                return (
+                    f"The {kind} is still in the 3D Workshop. "
+                    "I can scale it, rotate it, recolor it, edit a part if the model exposes one, or load another object."
+                )
+            return "I am ready. Ask me to load an object, search the web, or control a permitted Android action."
         if re.search(r"\b(hello|hi|hey)\b", lower):
             return (
                 "Hello. I am KRYPTON, a local-first AI agent. "
                 "I can calculate, remember facts, plan tasks, check the time, search the web, "
-                "and control permitted Android device actions."
+                "create holographic 3D models, and control permitted Android device actions."
             )
         if "who are you" in lower or "what are you" in lower:
             return (
-                "I am KRYPTON. I run as a FastAPI agent with tools and SQLite memory. "
+                "I am KRYPTON. I run as a local-first agent with tools and SQLite memory. "
                 "Connect an OpenAI-compatible API key for full LLM reasoning, or keep using the local reasoner. "
                 "On-device LLM packaging is not included yet; normal operation does not require a paid API."
             )

@@ -8,6 +8,7 @@ from ..workspace import SettingsFile, Workspace
 from .android import AndroidController
 from .android_platform import select_platform
 from .memory import MemoryStore
+from .scene import SceneGraph
 from .operator import DEFAULT_POLICY, merge_policy
 from .resilience import SystemResilience
 from .runs import RunRegistry
@@ -29,6 +30,7 @@ class AgentContext:
         self.resilience = SystemResilience()
         self.telemetry = DiagnosticTelemetry()
         self.android = AndroidController(platform=android_platform or select_platform(self.settings))
+        self.scene = SceneGraph(persist_path=self.settings.data_dir / "scene.json")
         self._apply_saved_settings()
         self.tools = ToolRegistry()
         default_tools(self.tools, self)

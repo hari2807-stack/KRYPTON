@@ -115,6 +115,14 @@ def summarize_tool(name: str, result: Any, ok: bool) -> str:
         return f"found {result.get('count', len(result.get('items') or []))} news items"
     if name == "display_3d_object":
         return f"displayed {result.get('name')} in 3D workspace"
+    if name == "edit_3d_scene":
+        return str(result.get("message") or result.get("op") or "scene edited")
+    if name == "search_3d_asset":
+        return result.get("message") or f"asset search {result.get('status')}"
+    if name == "import_3d_asset":
+        return str(result.get("message") or result.get("status") or "import")
+    if name == "run_scene_code":
+        return "scene code executed" if result.get("status") in {"ok", "partial"} else str(result.get("error") or result.get("status"))
     if name == "device_control":
         return str(result.get("message") or result.get("reason") or result.get("status") or "device")
     if name == "open_settings":

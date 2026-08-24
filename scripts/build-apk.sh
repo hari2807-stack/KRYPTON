@@ -30,9 +30,12 @@ set -o pipefail
 "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" \
   "platform-tools" \
   "platforms;$PLATFORM" \
-  "build-tools;$BUILD_TOOLS"
+  "build-tools;$BUILD_TOOLS" \
+  "ndk;26.1.10909125"
 
 printf 'sdk.dir=%s\n' "$SDK_DIR" > "$ANDROID_DIR/local.properties"
+
+bash "$ROOT/scripts/sync-android-runtime.sh"
 
 GRADLE_DIR="${GRADLE_HOME:-$ROOT/.gradle-dist/gradle-$GRADLE_VERSION}"
 if [ ! -x "$GRADLE_DIR/bin/gradle" ]; then
@@ -45,12 +48,22 @@ if [ ! -x "$GRADLE_DIR/bin/gradle" ]; then
 fi
 
 cd "$ANDROID_DIR"
-"$GRADLE_DIR/bin/gradle" --no-daemon assembleDebug
+"$GRADLE_DIR/bin/gradle" --no-daemon assembleDebug assembleRelease
 
 APK="$ANDROID_DIR/app/build/outputs/apk/debug/app-debug.apk"
+RELEASE_APK="$ANDROID_DIR/app/build/outputs/apk/release/app-release-unsigned.apk"
+if [ -f "$ANDROID_DIR/app/build/outputs/apk/release/app-release.apk" ]; then
+  RELEASE_APK="$ANDROID_DIR/app/build/outputs/apk/release/app-release.apk"
+fi
 if [ -f "$APK" ]; then
-  echo "APK built: $APK"
+  echo "Debug APK built: $APK"
 else
-  echo "Gradle finished but APK was not found at $APK" >&2
+  echo "Gradle finished but debug APK was not found at $APK" >&2
+  exit 1
+fi
+if [ -f "$RELEASE_APK" ]; then
+  echo "Release APK built: $RELEASE_APK"
+else
+  echo "Release APK was not found under android/app/build/outputs/apk/release/" >&2
   exit 1
 fi

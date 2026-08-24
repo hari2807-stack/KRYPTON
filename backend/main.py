@@ -24,8 +24,9 @@ from .agent.resilience import SUBSYSTEMS
 from .config import Settings, load_settings
 from .news import fetch_research
 from .workspace import WorkspaceError
+from .http_api import frontend_dir, job_dispatch_message as _shared_job_dispatch_message
 
-FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+FRONTEND_DIR = frontend_dir()
 
 
 class ChatRequest(BaseModel):
@@ -136,18 +137,11 @@ class AndroidPermissionRequest(BaseModel):
     granted: bool = True
 
 
-def job_dispatch_message(title: str, notes: str = "") -> str:
-    """Build the operator message for a user-started job. Does not execute it."""
-    text = (title or "").strip()
-    extra = (notes or "").strip()
-    if extra and "not executed autonomously" not in extra.lower() and "recorded only" not in extra.lower():
-        text = f"{text}\n{extra}".strip()
-    lowered = text.lower()
-    for prefix in ("remind me to ", "remind me "):
-        if lowered.startswith(prefix):
-            text = text[len(prefix) :].strip()
-            break
-    return text or "continue recorded job"
+class SceneSelectRequest(BaseModel):
+    target: str = Field(min_length=1)
+
+
+job_dispatch_message = _shared_job_dispatch_message
 
 
 class SettingsUpdateRequest(BaseModel):
@@ -228,6 +222,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             **android_health_flags(),
             "local_inference": False,
             "local_first": True,
+            "creator_workspace": True,
+            "jarvis_pipeline": True,
             "modules": [
                 "command",
                 "chat",
@@ -252,6 +248,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "search_enabled": settings.search_enabled,
             **android_health_flags(),
             "local_inference": local_inference_status(settings),
+            "creator_workspace": True,
         }
 
     @app.get("/api/status")
@@ -284,6 +281,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "policy": getattr(ctx, "policy", DEFAULT_POLICY),
             "pending_approvals": ctx.memory.list_pending_approvals(limit=8),
             "jobs": ctx.memory.list_jobs(limit=8),
+            "scene": ctx.scene.digest() if getattr(ctx, "scene", None) is not None else {},
         }
 
     @app.get("/api/policy")
@@ -705,6 +703,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         result = controller.set_permission(body.permission, body.granted)
         ctx.memory.log_activity("android", f"Permission {body.permission}={'granted' if body.granted else 'revoked'}", ok=True)
         return result
+
+    @app.get("/api/scene")
+    def scene_status() -> dict[str, Any]:
+        scene = getattr(ctx, "scene", None)
+        if scene is None:
+            raise HTTPException(status_code=404, detail="3D workspace is not available")
+        payload = scene.snapshot()
+        payload["digest"] = scene.digest()
+        return payload
+
+    @app.post("/api/scene/select")
+    def scene_select(body: SceneSelectRequest) -> dict[str, Any]:
+        scene = getattr(ctx, "scene", None)
+        if scene is None:
+            raise HTTPException(status_code=404, detail="3D workspace is not available")
+        result = scene.edit("select", target=body.target)
+        if result.get("status") in {"missing", "error"}:
+            raise HTTPException(status_code=404, detail=result.get("error") or "Object not found")
+        scene.remember_into(getattr(ctx, "memory", None))
+        payload = scene.snapshot()
+        payload["digest"] = scene.digest()
+        payload["select"] = result
+        return payload
 
     @app.post("/api/chat")
     def chat(body: ChatRequest) -> dict[str, Any]:

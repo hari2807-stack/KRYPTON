@@ -2,5 +2,11 @@
 <resources>
     <string name="app_name">KRYPTON</string>
     <string name="bridge_ready">Android bridge bound on 127.0.0.1:8765</string>
-    <string name="agent_hint">Start the local KRYPTON agent to issue JARVIS commands. Device APIs stay on this device.</string>
+    <string name="agent_starting">Starting the in-process KRYPTON agent…</string>
+    <string name="agent_ready">Local agent ready on this device.</string>
+    <string name="agent_hint">The in-process agent did not become ready. Device APIs stay on this device.</string>
+    <string name="agent_start_failed">Local agent failed: %1$s</string>
+    <string name="agent_start_timeout">Local agent did not become ready. Voice and 3D stay on-device when the agent starts.</string>
+    <string name="voice_permission_denied">Microphone permission denied. Voice mode stays off. Use the text composer.</string>
+    <string name="voice_unavailable">Android speech recognition is unavailable. Use the text composer.</string>
 </resources>

@@ -11,7 +11,15 @@ const state = {
   voiceOutput: localStorage.getItem("krypton.voiceOutput") === "true",
   listening: false,
   speaking: false,
+  voiceMode: false,
+  voiceTarget: null,
+  silenceRetries: 0,
+  listenTimer: null,
   avatarState: "idle",
+  lastHeard: "",
+  lastHeardAt: 0,
+  nativeVoice: false,
+  voicePaused: false,
 };
 
 const els = {
@@ -99,18 +107,17 @@ const VoiceProvider = {
     }
   },
 
-  speak(text, onStart, onEnd) {
-    if (!this.synthesis || !text) return;
+  speak(text, onStart, onEnd, onError) {
+    if (!this.synthesis || !text) {
+      if (onEnd) onEnd();
+      return;
+    }
     this.stopSpeaking();
-    // Clean text of markdown, code blocks, or URLs before speaking
-    const clean = text
-      .replace(/```[\s\S]*?```/g, " code block omitted ")
-      .replace(/`([^`]+)`/g, "$1")
-      .replace(/https?:\/\/\S+/g, "")
-      .replace(/[-*•#]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (!clean) return;
+    const clean = jarvisSpeakText(text);
+    if (!clean) {
+      if (onEnd) onEnd();
+      return;
+    }
 
     const utterance = new SpeechSynthesisUtterance(clean);
     utterance.rate = 1.05;
@@ -122,15 +129,21 @@ const VoiceProvider = {
     };
     utterance.onend = () => {
       state.speaking = false;
-      setAvatarState(state.sending ? "working" : "idle");
       if (onEnd) onEnd();
     };
     utterance.onerror = () => {
       state.speaking = false;
-      setAvatarState(state.sending ? "working" : "idle");
+      if (onError) onError();
+      else if (onEnd) onEnd();
     };
     this.currentUtterance = utterance;
-    this.synthesis.speak(utterance);
+    try {
+      this.synthesis.speak(utterance);
+    } catch (_error) {
+      state.speaking = false;
+      if (onError) onError();
+      else if (onEnd) onEnd();
+    }
   },
 
   stopSpeaking() {
@@ -144,6 +157,276 @@ const VoiceProvider = {
   },
 };
 
+const NativeVoice = {
+  get bridge() {
+    return window.KryptonAndroidVoice || null;
+  },
+  available() {
+    try {
+      return !!(this.bridge && typeof this.bridge.available === "function" && this.bridge.available());
+    } catch (_err) {
+      return false;
+    }
+  },
+  startListening() {
+    if (this.bridge && this.bridge.startListening) this.bridge.startListening();
+  },
+  stopListening() {
+    if (this.bridge && this.bridge.stopListening) this.bridge.stopListening();
+  },
+  speak(text) {
+    if (this.bridge && this.bridge.speak) this.bridge.speak(text || "");
+  },
+  stopSpeaking() {
+    if (this.bridge && this.bridge.stopSpeaking) this.bridge.stopSpeaking();
+  },
+  setVoiceMode(on) {
+    if (this.bridge && this.bridge.setVoiceMode) this.bridge.setVoiceMode(!!on);
+  },
+  pause() {
+    if (this.bridge && this.bridge.pause) this.bridge.pause();
+  },
+};
+
+function nativeVoiceActive() {
+  return state.nativeVoice || NativeVoice.available();
+}
+
+window.KryptonNativeVoice = {
+  onTranscript(text) {
+    handleHeardTranscript(text, "android-native");
+  },
+  onState(label) {
+    const name = String(label || "").toUpperCase();
+    if (name === "LISTENING") {
+      state.listening = true;
+      state.speaking = false;
+      setVoiceChrome();
+      setAvatarState("listening");
+    } else if (name === "SPEAKING") {
+      state.speaking = true;
+      state.listening = false;
+      setVoiceChrome();
+      setAvatarState("speaking");
+    } else if (name === "PROCESSING") {
+      state.listening = false;
+      setVoiceChrome();
+      setAvatarState("thinking");
+    } else if (name === "PAUSED") {
+      state.listening = false;
+      state.speaking = false;
+      setVoiceChrome();
+      setAvatarState("idle");
+    } else if (name === "IDLE") {
+      state.listening = false;
+      if (!state.speaking && !state.sending) setAvatarState(state.voiceMode ? "idle" : "idle");
+      setVoiceChrome();
+    }
+  },
+  onError(payload) {
+    const err = payload && typeof payload === "object" ? payload : { error: String(payload || ""), message: "" };
+    const name = err.error || "";
+    if (name === "not-allowed" || name === "service-not-allowed") {
+      stopVoiceMode(err.message || "Microphone permission was denied. Voice mode is off. I am still available by text.");
+      return;
+    }
+    if (name === "aborted" || name === "busy") return;
+    if (state.voiceMode && !state.sending && !state.speaking) {
+      state.silenceRetries += 1;
+      scheduleListen(name === "no-speech" ? 500 : 900);
+    }
+  },
+  onSpeakDone() {
+    onVoiceTurnComplete();
+  },
+  onPermission(granted) {
+    if (!granted) {
+      stopVoiceMode("Microphone permission denied. Use the text composer.");
+    }
+  },
+  onEngine() {
+    state.nativeVoice = NativeVoice.available();
+  },
+};
+
+function handleHeardTranscript(text, source) {
+  const spoken = String(text || "").trim();
+  state.listening = false;
+  state.silenceRetries = 0;
+  setVoiceChrome();
+  if (!spoken) {
+    scheduleListen(400);
+    return;
+  }
+  const now = Date.now();
+  if (spoken.toLowerCase() === state.lastHeard && now - state.lastHeardAt < 1600) {
+    scheduleListen(400);
+    return;
+  }
+  state.lastHeard = spoken.toLowerCase();
+  state.lastHeardAt = now;
+  if (/^(stop listening|stop|that's all|thats all)[.!?]?$/i.test(spoken)) {
+    stopVoiceMode();
+    addMessage("assistant", "Voice mode off. I am still here if you type.", [], "info");
+    return;
+  }
+  if (/^(pause|be quiet|quiet)[.!?]?$/i.test(spoken)) {
+    state.voicePaused = true;
+    if (nativeVoiceActive()) NativeVoice.pause();
+    else VoiceProvider.stopListening();
+    state.listening = false;
+    setVoiceChrome();
+    setAvatarState("idle");
+    addMessage("assistant", "Voice paused. Tap the mic to resume, or type.", [], "info");
+    return;
+  }
+  if (state.speaking) {
+    if (nativeVoiceActive()) NativeVoice.stopSpeaking();
+    else VoiceProvider.stopSpeaking();
+  }
+  const target = state.voiceTarget || document.getElementById("omni-input") || els.prompt;
+  setAvatarState("thinking");
+  if (target) target.value = spoken;
+  sendMessage(spoken, source || "voice");
+}
+
+function jarvisSpeakText(reply) {
+  const text = String(reply || "")
+    .replace(/```[\s\S]*?```/g, " code block omitted ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/[-*•#]/g, " ")
+    .trim();
+  const cut = text.search(/\n(?:UNDERSTOOD:|PLAN:|ACTION:|RESULT:|NEXT:|POLICY:)/);
+  let spoken = (cut >= 0 ? text.slice(0, cut) : text.split("\n")[0] || text).replace(/\s+/g, " ").trim();
+  if (spoken.length > 420) spoken = spoken.slice(0, 420).replace(/\s+\S*$/, "");
+  return spoken;
+}
+
+function speakAssistantReply(reply) {
+  if (!state.voiceOutput && !state.voiceMode) {
+    setAvatarState(state.voiceMode ? "listening" : "idle");
+    return;
+  }
+  if (nativeVoiceActive()) {
+    state.nativeVoice = true;
+    state.speaking = true;
+    setAvatarState("speaking");
+    NativeVoice.speak(jarvisSpeakText(reply));
+    return;
+  }
+  VoiceProvider.speak(
+    reply,
+    null,
+    () => onVoiceTurnComplete(),
+    () => onVoiceTurnComplete()
+  );
+}
+
+function onVoiceTurnComplete() {
+  state.speaking = false;
+  if (state.voiceMode && !state.sending && !state.voicePaused) {
+    scheduleListen(280);
+  } else if (!state.listening) {
+    setAvatarState("idle");
+  }
+}
+
+function setVoiceChrome() {
+  const on = state.voiceMode || state.listening;
+  if (els.voiceInputBtn) {
+    els.voiceInputBtn.classList.toggle("recording", on);
+    els.voiceInputBtn.classList.toggle("voice-mode", state.voiceMode);
+    els.voiceInputBtn.title = state.voiceMode
+      ? "Voice mode on — tap to stop listening"
+      : "Start voice mode (does not record until you tap)";
+  }
+  if (els.chatVoiceBtn) {
+    els.chatVoiceBtn.classList.toggle("recording", on);
+    els.chatVoiceBtn.classList.toggle("voice-mode", state.voiceMode);
+  }
+}
+
+function stopVoiceMode(message) {
+  state.voiceMode = false;
+  state.voicePaused = false;
+  state.listening = false;
+  state.silenceRetries = 0;
+  if (state.listenTimer) {
+    clearTimeout(state.listenTimer);
+    state.listenTimer = null;
+  }
+  if (nativeVoiceActive()) {
+    NativeVoice.setVoiceMode(false);
+    NativeVoice.stopListening();
+    NativeVoice.stopSpeaking();
+  }
+  VoiceProvider.stopListening();
+  VoiceProvider.stopSpeaking();
+  setVoiceChrome();
+  setAvatarState("idle");
+  if (message) addMessage("assistant", message, [], "error");
+}
+
+function scheduleListen(delayMs) {
+  if (!state.voiceMode || state.sending || state.voicePaused) return;
+  if (state.listenTimer) clearTimeout(state.listenTimer);
+  state.listenTimer = setTimeout(() => startVoiceListen(), delayMs || 0);
+}
+
+function startVoiceListen() {
+  if (!state.voiceMode || state.sending || state.speaking || state.voicePaused) return;
+  if (nativeVoiceActive()) {
+    state.nativeVoice = true;
+    state.listening = true;
+    setVoiceChrome();
+    setAvatarState("listening");
+    NativeVoice.startListening();
+    return;
+  }
+  try {
+    state.listening = true;
+    setVoiceChrome();
+    setAvatarState("listening");
+    VoiceProvider.startListening(
+      (text) => handleHeardTranscript(text, "voice"),
+      () => {
+        state.listening = false;
+        setVoiceChrome();
+        if (state.voiceMode && !state.sending && !state.speaking) {
+          state.silenceRetries += 1;
+          scheduleListen(state.silenceRetries > 3 ? 1600 : 450);
+        } else if (!state.speaking) {
+          setAvatarState("idle");
+        }
+      },
+      (err) => {
+        state.listening = false;
+        setVoiceChrome();
+        const name = (err && err.error) || "";
+        if (name === "not-allowed" || name === "service-not-allowed") {
+          stopVoiceMode("Microphone permission was denied. Voice mode is off. I am still available by text.");
+          return;
+        }
+        if (name === "aborted") {
+          if (state.voiceMode && !state.sending && !state.speaking) scheduleListen(300);
+          return;
+        }
+        if (state.voiceMode && !state.sending) {
+          state.silenceRetries += 1;
+          scheduleListen(name === "no-speech" ? 500 : 900);
+        } else {
+          setAvatarState("idle");
+        }
+      }
+    );
+  } catch (err) {
+    state.listening = false;
+    setVoiceChrome();
+    stopVoiceMode(`Voice input is unavailable: ${err.message || err}`);
+  }
+}
+
 function setAvatarState(st) {
   state.avatarState = st;
   if (!els.avatar) return;
@@ -156,7 +439,7 @@ const TITLES = {
   chat: "Console",
   workspace: "Workspace",
   code: "Code",
-  signal: "Signal",
+  signal: "3D Creator",
   pulse: "Pulse",
   memory: "Memory",
   plans: "Plans",
@@ -238,6 +521,7 @@ function setView(name, fromHash) {
     requestAnimationFrame(() => {
       window.KryptonSignal.resize();
       window.KryptonSignal.reload();
+      refreshScene(false);
     });
   }
 }
@@ -334,8 +618,73 @@ function toolLabel(name) {
     read_file: "Reading file",
     write_file: "Writing file",
     delete_file: "Deleting file",
+    display_3d_object: "Creating hologram",
+    edit_3d_scene: "Editing 3D scene",
+    search_3d_asset: "Searching 3D assets",
+    import_3d_asset: "Importing 3D asset",
+    run_scene_code: "Running scene code",
+    device_control: "Device control",
+    open_settings: "Opening settings",
+    open_app: "Opening app",
+    open_url: "Opening URL",
+    device_status: "Reading device",
   };
   return labels[name] || `Running ${name}`;
+}
+
+function isSceneTool(name) {
+  return ["display_3d_object", "edit_3d_scene", "search_3d_asset", "import_3d_asset", "run_scene_code"].includes(name);
+}
+
+function applyWorkspaceScene(scene) {
+  if (!window.KryptonSignal || !scene) return;
+  if (typeof window.KryptonSignal.applyScene === "function") {
+    window.KryptonSignal.applyScene(scene);
+  } else if (scene.selected && window.KryptonSignal.set3DObject) {
+    window.KryptonSignal.set3DObject(scene.selected.name, scene.selected.category || "model", (scene.selected.scale || [1])[0], scene.selected.color);
+  }
+}
+
+async function refreshScene(switchView) {
+  try {
+    const scene = await api("/api/scene");
+    applyWorkspaceScene(scene);
+    const inspector = document.getElementById("scene-inspector-body");
+    if (inspector) {
+      const selected = scene.selected;
+      if (!selected) {
+        inspector.innerHTML = '<p class="muted">No holographic object yet. Say “create a hologram of a train.”</p>';
+      } else {
+        const parts = selected.parts ? Object.keys(selected.parts).join(", ") : "—";
+        const light = scene.lighting || {};
+        const engine = selected.parts && selected.parts.engine;
+        const engineScale = engine && engine.scale != null ? Number(engine.scale).toFixed(2) : "";
+        inspector.innerHTML = `<div><b>${escapeHtml(selected.name)}</b> · ${escapeHtml(selected.kind || "model")}</div>
+          <div class="muted">source ${escapeHtml(selected.source || "procedural")} · material ${escapeHtml(selected.material || "hologram")}</div>
+          <div class="muted">scale ${escapeHtml((selected.scale || []).map((n) => Number(n).toFixed(2)).join(" × ") || "1")}${engineScale ? ` · engine ${escapeHtml(engineScale)}` : ""} · glow ${escapeHtml(String(selected.glow ?? 0))}</div>
+          <div class="muted">rot ${escapeHtml((selected.rotation || []).map((n) => `${Number(n).toFixed(0)}°`).join(" ") || "0°")}</div>
+          <div class="muted">parts ${escapeHtml(parts)}</div>
+          <div class="muted">${(selected.animations || []).length ? "anim " + escapeHtml((selected.animations || []).map((a) => a.name).join(", ")) : "no animation"} · view ${escapeHtml((scene.camera && scene.camera.view) || "orbit")}</div>
+          <div class="muted">light key ${escapeHtml(String(light.key ?? 0.82))} · ambient ${escapeHtml(String(light.ambient ?? 0.28))}</div>`;
+      }
+    }
+    if (switchView && state.view !== "signal") setView("signal");
+    else if (window.KryptonSignal && window.KryptonSignal.resize) window.KryptonSignal.resize();
+  } catch (_error) {
+    /* scene API is optional on older views */
+  }
+}
+
+function bindScenePicker() {
+  if (!window.KryptonSignal) return;
+  window.KryptonSignal.onPickObject = async (id) => {
+    try {
+      await api("/api/scene/select", { method: "POST", body: JSON.stringify({ target: id }) });
+      await refreshScene(false);
+    } catch (_error) {
+      /* selection is best-effort while the scene is still loading */
+    }
+  };
 }
 
 function createLiveTimeline() {
@@ -509,15 +858,8 @@ function createLiveTimeline() {
         });
       }
       if (type === "tool_completed") {
-        if (event.tool === "display_3d_object" && event.ok && window.KryptonSignal) {
-          const res = event.summary || {};
-          // trigger 3D object rendering in Signal space
-          const match = (event.summary || "").match(/displayed\s+(\w+)/i);
-          const objName = match ? match[1] : "model";
-          window.KryptonSignal.set3DObject(objName, "model", 1.0);
-          if (state.view !== "signal") {
-            // also notify or update
-          }
+        if (isSceneTool(event.tool) && event.ok) {
+          refreshScene(true);
         }
         live.upsert({
           key: `tool-${event.tool}`,
@@ -780,7 +1122,7 @@ async function retryExecution(executionId, failedStep, live) {
     if (data && data.reply) {
       addMessage("assistant", data.reply, data.tool_calls || []);
       if (state.voiceOutput) {
-        VoiceProvider.speak(data.reply);
+        speakAssistantReply(data.reply);
       } else {
         setAvatarState("idle");
       }
@@ -858,7 +1200,7 @@ async function resolveExecution(executionId, approved, live) {
     if (data && data.reply) {
       addMessage("assistant", data.reply, data.tool_calls || []);
       if (state.voiceOutput) {
-        VoiceProvider.speak(data.reply);
+        speakAssistantReply(data.reply);
       } else {
         setAvatarState("idle");
       }
@@ -1290,11 +1632,10 @@ async function sendMessage(raw, source = "typed") {
     els.title.textContent = data.session.title;
     els.context.textContent = `Session · ${data.session.title}`;
 
-    // Voice output (TTS) integration if enabled
-    if (state.voiceOutput && data.reply) {
-      VoiceProvider.speak(data.reply);
+    if ((state.voiceOutput || state.voiceMode) && data.reply) {
+      speakAssistantReply(data.reply);
     } else {
-      setAvatarState("idle");
+      onVoiceTurnComplete();
     }
 
     await loadSessions();
@@ -1305,11 +1646,14 @@ async function sendMessage(raw, source = "typed") {
     await loadApprovalQueue();
     await loadJobs();
     if (window.KryptonSignal) window.KryptonSignal.reload();
+    const usedScene = (data.tool_calls || []).some((call) => isSceneTool(call.name) && call.ok !== false);
+    if (usedScene) await refreshScene(true);
   } catch (error) {
     live.applyEvent({ type: "error", message: error.message });
     els.prompt.value = message;
     setAvatarState("error");
     addMessage("assistant", `Error: ${error.message}`, [], "error");
+    if (state.voiceMode) scheduleListen(700);
   } finally {
     setSending(false);
     els.prompt.focus();
@@ -1351,7 +1695,7 @@ async function renderCommand() {
       <h2>Command center</h2>
       <span class="muted">${escapeHtml(status.mode)} · ${escapeHtml(status.model)}</span>
     </div>
-    <p class="lede">Operator OS. Backend state only — plan, risk, tools, jobs, and approvals on this machine.</p>
+    <p class="lede">JARVIS workspace. Voice or text — the same local pipeline plans, checks permissions, and updates this machine.</p>
     <section class="operator-hud" id="operator-hud">
       <div class="kv">
         <span>STATE</span><span>${escapeHtml(operator.operator_state || "IDLE")}</span>
@@ -1392,6 +1736,11 @@ async function renderCommand() {
         <h3>Project</h3>
         <div class="stat">${c.files}</div>
         <p class="muted">${c.open_tasks} open tasks · ${c.sessions} sessions</p>
+      </article>
+      <article class="card" data-go="signal">
+        <h3>3D Creator</h3>
+        <div class="stat">${escapeHtml(String((status.scene && status.scene.object_count) || 0))}</div>
+        <p class="muted">${escapeHtml((status.scene && status.scene.selected_name) || "empty holographic scene")}</p>
       </article>
       <article class="card" data-go="systems">
         <h3>Systems</h3>
@@ -1494,7 +1843,7 @@ async function renderWorkspace() {
       </section>
       <section class="panel">
         <h2>Signal</h2>
-        <p class="muted">Live 3D graph of agent, memory, tools, and files.</p>
+        <p class="muted">Holographic 3D creator. Voice and text edit the same scene.</p>
         <button class="tiny" data-go="signal" type="button">Enter signal space</button>
       </section>
     </div>`;
@@ -1898,49 +2247,35 @@ function updateVoiceButtons() {
 }
 
 function toggleVoiceInput(targetInputEl) {
-  if (state.listening) {
-    VoiceProvider.stopListening();
-    state.listening = false;
-    if (els.voiceInputBtn) els.voiceInputBtn.classList.remove("recording");
-    if (els.chatVoiceBtn) els.chatVoiceBtn.classList.remove("recording");
-    setAvatarState("idle");
+  state.voiceTarget = targetInputEl || document.getElementById("omni-input") || els.prompt;
+  if (state.voicePaused && state.voiceMode) {
+    state.voicePaused = false;
+    state.silenceRetries = 0;
+    setVoiceChrome();
+    if (nativeVoiceActive()) NativeVoice.setVoiceMode(true);
+    startVoiceListen();
     return;
   }
-
-  try {
-    state.listening = true;
-    if (els.voiceInputBtn) els.voiceInputBtn.classList.add("recording");
-    if (els.chatVoiceBtn) els.chatVoiceBtn.classList.add("recording");
-    setAvatarState("listening");
-
-    VoiceProvider.startListening(
-      (text) => {
-        state.listening = false;
-        if (els.voiceInputBtn) els.voiceInputBtn.classList.remove("recording");
-        if (els.chatVoiceBtn) els.chatVoiceBtn.classList.remove("recording");
-        setAvatarState("thinking");
-        if (targetInputEl) targetInputEl.value = text;
-        sendMessage(text, "voice");
-      },
-      () => {
-        state.listening = false;
-        if (els.voiceInputBtn) els.voiceInputBtn.classList.remove("recording");
-        if (els.chatVoiceBtn) els.chatVoiceBtn.classList.remove("recording");
-        if (!state.sending && !state.speaking) setAvatarState("idle");
-      },
-      (err) => {
-        state.listening = false;
-        if (els.voiceInputBtn) els.voiceInputBtn.classList.remove("recording");
-        if (els.chatVoiceBtn) els.chatVoiceBtn.classList.remove("recording");
-        setAvatarState("idle");
-      }
-    );
-  } catch (err) {
-    state.listening = false;
-    if (els.voiceInputBtn) els.voiceInputBtn.classList.remove("recording");
-    if (els.chatVoiceBtn) els.chatVoiceBtn.classList.remove("recording");
-    setAvatarState("idle");
-    addMessage("assistant", `Voice input error: ${err.message}`, [], "error");
+  if (state.voiceMode) {
+    stopVoiceMode();
+    return;
+  }
+  state.voiceMode = true;
+  state.voicePaused = false;
+  state.voiceOutput = true;
+  state.nativeVoice = NativeVoice.available();
+  localStorage.setItem("krypton.voiceOutput", "true");
+  state.silenceRetries = 0;
+  updateVoiceButtons();
+  setVoiceChrome();
+  if (state.speaking) {
+    if (state.nativeVoice) NativeVoice.stopSpeaking();
+    else VoiceProvider.stopSpeaking();
+  }
+  if (state.nativeVoice) {
+    NativeVoice.setVoiceMode(true);
+  } else {
+    startVoiceListen();
   }
 }
 
@@ -1963,6 +2298,7 @@ if (els.voiceOutputBtn) {
 
 async function boot() {
   updateVoiceButtons();
+  bindScenePicker();
   await loadHealth();
   const settings = await api("/api/settings").catch(() => ({}));
   state.revealTools = settings.reveal_tool_details !== false;

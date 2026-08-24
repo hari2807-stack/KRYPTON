@@ -4,13 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="description" content="KRYPTON personal AI operating system" />
-    <title>KRYPTON OS</title>
+    <title>KRYPTON · JARVIS</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="alternate icon" href="/favicon.ico" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="/assets/styles.css?v=20.0.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=21.0.0" />
   </head>
   <body>
     <div class="os">
@@ -20,7 +20,7 @@
           <div class="mark" aria-hidden="true">Kr</div>
           <div>
             <h1>KRYPTON</h1>
-            <p id="mode-label">local-first os</p>
+            <p id="mode-label">local-first jarvis</p>
           </div>
           <button id="close-rail" class="icon-btn close-rail" type="button" aria-label="Close sessions">✕</button>
         </div>
@@ -29,7 +29,7 @@
           <button class="nav-btn" data-view="chat" type="button">Chat</button>
           <button class="nav-btn" data-view="workspace" type="button">Workspace</button>
           <button class="nav-btn" data-view="code" type="button">Code</button>
-          <button class="nav-btn" data-view="signal" type="button">3D / Signal</button>
+          <button class="nav-btn" data-view="signal" type="button">3D Creator</button>
           <button class="nav-btn" data-view="pulse" type="button">News / Pulse</button>
           <button class="nav-btn" data-view="memory" type="button">Memory</button>
           <button class="nav-btn" data-view="plans" type="button">Plans</button>
@@ -65,7 +65,7 @@
           </div>
           <form id="omni" class="omni">
             <input id="omni-input" type="text" placeholder="Command KRYPTON or speak…" autocomplete="off" />
-            <button id="voice-input-btn" class="icon-action-btn" type="button" title="Toggle Voice Input (Mic)" aria-label="Voice Input">🎤</button>
+            <button id="voice-input-btn" class="icon-action-btn" type="button" title="Start voice mode (does not record until you tap)" aria-label="Voice Input">🎤</button>
             <button id="voice-output-btn" class="icon-action-btn" type="button" title="Voice Output (TTS) Settings / Toggle" aria-label="Voice Output">🔊</button>
             <button type="submit">Dispatch</button>
           </form>
@@ -92,9 +92,13 @@
             <section id="view-workspace" class="view" data-view="workspace"></section>
             <section id="view-code" class="view" data-view="code"></section>
             <section id="view-signal" class="view" data-view="signal">
-              <div class="signal-frame">
-                <canvas id="signal-canvas" aria-label="Interactive KRYPTON signal space"></canvas>
-                <div id="signal-hud" class="signal-hud">Drag to orbit. Click a node to inspect.</div>
+              <div class="signal-frame holographic">
+                <canvas id="signal-canvas" aria-label="KRYPTON holographic 3D workspace"></canvas>
+                <aside id="scene-inspector" class="scene-inspector" aria-label="Scene information">
+                  <h3>Holographic workspace</h3>
+                  <div id="scene-inspector-body">Ask KRYPTON to create a hologram, then edit it by voice or text.</div>
+                </aside>
+                <div id="signal-hud" class="signal-hud">Drag to orbit. Shift-drag to pan. Wheel to zoom. Click an object to select it. Voice and text control the same scene.</div>
               </div>
             </section>
             <section id="view-pulse" class="view" data-view="pulse"></section>
@@ -162,7 +166,7 @@
       <button data-view="code" type="button">Code</button>
       <button id="dock-more" type="button">More</button>
     </nav>
-    <script src="/assets/js/signal.js?v=20.0.0"></script>
-    <script src="/assets/app.js?v=20.0.0"></script>
+    <script src="/assets/js/signal.js?v=21.0.0"></script>
+    <script src="/assets/app.js?v=21.0.0"></script>
   </body>
 </html>
