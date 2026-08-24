@@ -12,6 +12,8 @@ from backend.agent.dispatch import classify_modality
 from backend.agent.scene import SceneGraph, plan_scene_steps
 from backend.android_host import serve_in_thread
 from backend.config import Settings
+from backend.http_api import KryptonApi
+
 FRONTEND = Path(__file__).resolve().parent.parent / "frontend"
 
 
