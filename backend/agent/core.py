@@ -1924,6 +1924,10 @@ class LocalReasoner:
                     result_lines.append(
                         f"- {result.get('reason') or result.get('message') or 'Opened Android settings for confirmation.'}"
                     )
+                elif status == "unavailable":
+                    result_lines.append(
+                        f"- {cap} is unavailable: {result.get('reason') or result.get('message') or 'Android APIs are not bound.'}"
+                    )
                 else:
                     result_lines.append(f"- {cap}: {result.get('reason') or result.get('message') or status}")
             elif name == "open_settings":

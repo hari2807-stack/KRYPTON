@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">KRYPTON</string>
+    <string name="bridge_ready">Android bridge bound on 127.0.0.1:8765</string>
+    <string name="agent_hint">Start the local KRYPTON agent to issue JARVIS commands. Device APIs stay on this device.</string>
+</resources>

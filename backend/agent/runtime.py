@@ -6,6 +6,7 @@ from typing import Any
 from ..config import Settings, load_settings
 from ..workspace import SettingsFile, Workspace
 from .android import AndroidController
+from .android_platform import select_platform
 from .memory import MemoryStore
 from .operator import DEFAULT_POLICY, merge_policy
 from .resilience import SystemResilience
@@ -17,7 +18,7 @@ from .tools import ToolRegistry, default_tools
 class AgentContext:
     """Shared runtime for a KRYPTON process."""
 
-    def __init__(self, settings: Settings | None = None) -> None:
+    def __init__(self, settings: Settings | None = None, android_platform: Any | None = None) -> None:
         self.settings = settings or load_settings()
         self.memory = MemoryStore(self.settings.db_path)
         self.workspace = Workspace(self.settings.data_dir / "workspace")
@@ -27,7 +28,7 @@ class AgentContext:
         self.memory_audit: list[dict[str, Any]] = []
         self.resilience = SystemResilience()
         self.telemetry = DiagnosticTelemetry()
-        self.android = AndroidController()
+        self.android = AndroidController(platform=android_platform or select_platform(self.settings))
         self._apply_saved_settings()
         self.tools = ToolRegistry()
         default_tools(self.tools, self)

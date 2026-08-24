@@ -1,7 +1,8 @@
-"""Permission-based Android device control for KRYPTON Phase 19.
+"""Permission-based Android device control for KRYPTON.
 
-This is the host-side foundation a future Android packaging step would bind to
-CameraManager, AudioManager, Settings.System, and official Settings intents.
+Phase 19 added the host-side JARVIS control pipeline. Phase 20 binds that
+pipeline to official Android APIs through the APK bridge when a device is
+present, and keeps the labeled host simulator for desktop tests.
 
 Rules:
 - No root, hidden APIs, exploits, or security bypasses.
@@ -15,65 +16,22 @@ from __future__ import annotations
 
 import json
 import re
-import threading
-from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlparse
 
-
-CAMERA_PERMISSION = "android.permission.CAMERA"
-WRITE_SETTINGS_PERMISSION = "android.permission.WRITE_SETTINGS"
-
-SETTINGS_ACTIONS = {
-    "settings": "android.settings.SETTINGS",
-    "wifi": "android.settings.WIFI_SETTINGS",
-    "wi-fi": "android.settings.WIFI_SETTINGS",
-    "wireless": "android.settings.WIRELESS_SETTINGS",
-    "bluetooth": "android.settings.BLUETOOTH_SETTINGS",
-    "hotspot": "android.settings.TETHER_SETTINGS",
-    "tether": "android.settings.TETHER_SETTINGS",
-    "tethering": "android.settings.TETHER_SETTINGS",
-    "display": "android.settings.DISPLAY_SETTINGS",
-    "sound": "android.settings.SOUND_SETTINGS",
-    "apps": "android.settings.APPLICATION_SETTINGS",
-    "app": "android.settings.APPLICATION_SETTINGS",
-    "location": "android.settings.LOCATION_SOURCE_SETTINGS",
-    "battery": "android.settings.BATTERY_SAVER_SETTINGS",
-    "write_settings": "android.settings.action.MANAGE_WRITE_SETTINGS",
-    "brightness": "android.settings.DISPLAY_SETTINGS",
-}
-
-APP_PACKAGES = {
-    "youtube": "com.google.android.youtube",
-    "yt": "com.google.android.youtube",
-    "chrome": "com.android.chrome",
-    "browser": "com.android.chrome",
-    "settings": "com.android.settings",
-    "camera": "com.android.camera2",
-    "github": "com.github.android",
-    "maps": "com.google.android.apps.maps",
-    "gmail": "com.google.android.gm",
-    "phone": "com.android.dialer",
-    "messages": "com.google.android.apps.messaging",
-}
-
-KNOWN_WEBSITES = {
-    "github": "https://github.com",
-    "youtube": "https://www.youtube.com",
-    "google": "https://www.google.com",
-    "gmail": "https://mail.google.com",
-}
-
-DEFAULT_INSTALLED_APPS = frozenset(
-    {
-        "com.google.android.youtube",
-        "com.android.chrome",
-        "com.android.settings",
-        "com.android.camera2",
-        "com.android.dialer",
-        "com.google.android.apps.maps",
-        "com.google.android.gm",
-    }
+from .android_platform import (
+    ALLOWED_URL_SCHEMES,
+    APP_PACKAGES,
+    CAMERA_PERMISSION,
+    DEFAULT_INSTALLED_APPS,
+    KNOWN_WEBSITES,
+    SETTINGS_ACTIONS,
+    SimulatedDeviceState,
+    WRITE_SETTINGS_PERMISSION,
+    AndroidPlatform,
+    HostSimulatorPlatform,
+    RealAndroidPlatform,
+    normalize_url,
+    select_platform,
 )
 
 BLOCKED_PATTERNS = (
@@ -96,201 +54,61 @@ BLOCKED_REASON = (
     "account-security, or privacy-sensitive actions."
 )
 
-ALLOWED_URL_SCHEMES = {"http", "https"}
-
-
-@dataclass
-class SimulatedDeviceState:
-    flashlight: bool = False
-    volume_percent: int = 50
-    brightness_percent: int = 50
-    wifi_enabled: bool = True
-    bluetooth_enabled: bool = False
-    hotspot_enabled: bool = False
-    model: str = "KRYPTON Android Simulator"
-    manufacturer: str = "KRYPTON"
-    android_version: str = "14"
-    sdk: int = 34
-    battery_percent: int = 82
-    charging: bool = False
-    installed_apps: set[str] = field(default_factory=lambda: set(DEFAULT_INSTALLED_APPS))
-
 
 class AndroidController:
     """Permission-gated device control used by JARVIS tools."""
 
-    def __init__(self, state: SimulatedDeviceState | None = None) -> None:
-        self.state = state or SimulatedDeviceState()
-        self._lock = threading.Lock()
-        self._permissions: dict[str, bool] = {
-            CAMERA_PERMISSION: False,
-            WRITE_SETTINGS_PERMISSION: False,
-        }
-        self.last_intents: list[dict[str, Any]] = []
+    def __init__(self, platform: AndroidPlatform | None = None, state: SimulatedDeviceState | None = None) -> None:
+        if platform is not None:
+            self.platform = platform
+        elif state is not None:
+            self.platform = HostSimulatorPlatform(state=state)
+        else:
+            self.platform = select_platform()
+
+    @property
+    def state(self) -> Any:
+        return self.platform.state
+
+    @property
+    def last_intents(self) -> list[dict[str, Any]]:
+        return self.platform.last_intents
+
+    @last_intents.setter
+    def last_intents(self, value: list[dict[str, Any]]) -> None:
+        self.platform.last_intents = value
+
+    @property
+    def android_bound(self) -> bool:
+        return bool(getattr(self.platform, "android_bound", False))
+
+    @property
+    def runtime(self) -> str:
+        return str(getattr(self.platform, "runtime", "simulator"))
 
     def snapshot(self) -> dict[str, Any]:
-        with self._lock:
-            return {
-                "runtime": "simulator",
-                "android_bound": False,
-                "model": self.state.model,
-                "manufacturer": self.state.manufacturer,
-                "android_version": self.state.android_version,
-                "sdk": self.state.sdk,
-                "battery_percent": self.state.battery_percent,
-                "charging": self.state.charging,
-                "flashlight": self.state.flashlight,
-                "volume_percent": self.state.volume_percent,
-                "brightness_percent": self.state.brightness_percent,
-                "wifi_enabled": self.state.wifi_enabled,
-                "bluetooth_enabled": self.state.bluetooth_enabled,
-                "hotspot_enabled": self.state.hotspot_enabled,
-                "permissions": dict(self._permissions),
-                "installed_apps": sorted(self.state.installed_apps),
-                "direct_capabilities": [
-                    "flashlight",
-                    "volume",
-                    "open_settings",
-                    "open_app",
-                    "open_url",
-                    "device_status",
-                ],
-                "system_confirmation_capabilities": [
-                    "brightness (WRITE_SETTINGS or Display settings)",
-                    "wifi (WIFI_SETTINGS)",
-                    "bluetooth (BLUETOOTH_SETTINGS)",
-                    "hotspot (TETHER_SETTINGS)",
-                ],
-                "never_autonomous": [
-                    "website form-fill, purchases, or account actions",
-                    "factory reset, root, lock-screen, SMS, contacts, calls, payments",
-                ],
-            }
+        return self.platform.snapshot()
 
     def permission_granted(self, permission: str) -> bool:
-        with self._lock:
-            return bool(self._permissions.get(permission, False))
+        return self.platform.permission_granted(permission)
 
     def set_permission(self, permission: str, granted: bool = True) -> dict[str, Any]:
-        name = (permission or "").strip()
-        if not name:
-            return {"status": "error", "error": "permission name is required"}
-        with self._lock:
-            self._permissions[name] = bool(granted)
-            return {"status": "ok", "permission": name, "granted": bool(granted), "permissions": dict(self._permissions)}
+        return self.platform.set_permission(permission, granted)
 
     def control(self, capability: str, on: bool | None = None, percent: int | None = None, mode: str = "") -> dict[str, Any]:
-        name = (capability or "").strip().lower().replace(" ", "_")
-        if name in {"torch", "flash"}:
-            name = "flashlight"
-        if name in {"wi-fi", "wi_fi"}:
-            name = "wifi"
-        if name in {"tether", "tethering"}:
-            name = "hotspot"
-        handlers = {
-            "flashlight": self._flashlight,
-            "volume": self._volume,
-            "brightness": self._brightness,
-            "wifi": self._wifi,
-            "bluetooth": self._bluetooth,
-            "hotspot": self._hotspot,
-        }
-        handler = handlers.get(name)
-        if handler is None:
-            return {
-                "status": "denied",
-                "capability": name or capability,
-                "reason": f"Unknown device capability `{capability}`.",
-                "executed": False,
-            }
-        return handler(on=on, percent=percent, mode=mode)
+        return self.platform.control(capability, on=on, percent=percent, mode=mode)
 
     def open_settings(self, panel: str = "settings") -> dict[str, Any]:
-        key = (panel or "settings").strip().lower()
-        action = SETTINGS_ACTIONS.get(key) or SETTINGS_ACTIONS.get(key.replace(" ", "_")) or SETTINGS_ACTIONS["settings"]
-        return self._open_system_ui(
-            capability="open_settings",
-            settings_action=action,
-            reason=f"Opening official Android settings panel `{action}`.",
-            panel=key,
-        )
+        return self.platform.open_settings(panel)
 
     def open_app(self, name: str = "", package: str = "") -> dict[str, Any]:
-        label = (name or "").strip().lower()
-        pkg = (package or "").strip() or APP_PACKAGES.get(label) or label
-        with self._lock:
-            installed = pkg in self.state.installed_apps
-        if not installed:
-            url = KNOWN_WEBSITES.get(label)
-            if url:
-                fallback = self.open_url(url)
-                fallback["app"] = label or name
-                fallback["package"] = pkg
-                fallback["fallback"] = "url"
-                fallback["message"] = f"`{label or name}` is not installed; opening {url} in the browser."
-                return fallback
-            return {
-                "status": "not_installed",
-                "capability": "open_app",
-                "direct": True,
-                "executed": False,
-                "app": label or name,
-                "package": pkg,
-                "message": f"App `{label or name}` is not installed.",
-            }
-        intent = {
-            "action": "android.intent.action.MAIN",
-            "category": "android.intent.category.LAUNCHER",
-            "package": pkg,
-        }
-        self._record_intent(intent)
-        return {
-            "status": "executed",
-            "capability": "open_app",
-            "direct": True,
-            "executed": True,
-            "app": label or name,
-            "package": pkg,
-            "intent": intent,
-            "message": f"Opened `{pkg}`.",
-        }
+        return self.platform.open_app(name=name, package=package)
 
     def open_url(self, url: str) -> dict[str, Any]:
-        normalized = normalize_url(url)
-        if not normalized:
-            return {
-                "status": "denied",
-                "capability": "open_url",
-                "direct": False,
-                "executed": False,
-                "reason": "Only http(s) URLs can be opened. Autonomous website actions are not allowed.",
-            }
-        intent = {"action": "android.intent.action.VIEW", "url": normalized}
-        self._record_intent(intent)
-        return {
-            "status": "executed",
-            "capability": "open_url",
-            "direct": True,
-            "executed": True,
-            "url": normalized,
-            "intent": intent,
-            "browsed": False,
-            "autonomous": False,
-            "message": f"Opened {normalized} in the device browser. No further site actions were taken.",
-        }
+        return self.platform.open_url(url)
 
     def device_status(self) -> dict[str, Any]:
-        snap = self.snapshot()
-        snap.update(
-            {
-                "status": "executed",
-                "capability": "device_status",
-                "direct": True,
-                "executed": True,
-                "message": "Read permitted device information only.",
-            }
-        )
-        return snap
+        return self.platform.device_status()
 
     def deny_sensitive(self, reason: str = "") -> dict[str, Any]:
         return {
@@ -304,8 +122,8 @@ class AndroidController:
     def catalog(self) -> dict[str, Any]:
         return {
             "direct": {
-                "flashlight": "Camera torch when CAMERA is granted",
-                "volume": "Media stream volume 0-100",
+                "flashlight": "Camera torch when CAMERA is granted (CameraManager.setTorchMode)",
+                "volume": "Media stream volume 0-100 (AudioManager STREAM_MUSIC)",
                 "open_settings": "Official Settings.* intents",
                 "open_app": "Launcher intent for an installed package",
                 "open_url": "ACTION_VIEW for http(s) URLs only",
@@ -325,151 +143,6 @@ class AndroidController:
                 "unrestricted autonomous browsing",
             ],
         }
-
-    def _flashlight(self, on: bool | None = None, percent: int | None = None, mode: str = "") -> dict[str, Any]:
-        if not self.permission_granted(CAMERA_PERMISSION):
-            return {
-                "status": "needs_permission",
-                "capability": "flashlight",
-                "direct": True,
-                "executed": False,
-                "permission": CAMERA_PERMISSION,
-                "permission_intent": CAMERA_PERMISSION,
-                "flashlight": self.state.flashlight,
-                "message": "Grant Camera permission to control the flashlight.",
-            }
-        with self._lock:
-            if (mode or "").strip().lower() == "toggle":
-                self.state.flashlight = not self.state.flashlight
-            else:
-                self.state.flashlight = True if on is None else bool(on)
-            value = self.state.flashlight
-        return {
-            "status": "executed",
-            "capability": "flashlight",
-            "direct": True,
-            "executed": True,
-            "flashlight": value,
-            "on": value,
-            "message": f"Flashlight {'on' if value else 'off'}.",
-        }
-
-    def _volume(self, on: bool | None = None, percent: int | None = None, mode: str = "") -> dict[str, Any]:
-        if percent is None and on is False:
-            percent = 0
-        if percent is None:
-            percent = self.state.volume_percent
-        value = max(0, min(100, int(percent)))
-        with self._lock:
-            self.state.volume_percent = value
-        return {
-            "status": "executed",
-            "capability": "volume",
-            "direct": True,
-            "executed": True,
-            "stream": "STREAM_MUSIC",
-            "volume_percent": value,
-            "message": f"Media volume set to {value} percent.",
-        }
-
-    def _brightness(self, on: bool | None = None, percent: int | None = None, mode: str = "") -> dict[str, Any]:
-        if not self.permission_granted(WRITE_SETTINGS_PERMISSION):
-            result = self._open_system_ui(
-                capability="brightness",
-                settings_action="android.settings.action.MANAGE_WRITE_SETTINGS",
-                reason="WRITE_SETTINGS is required to change brightness. Opening the official grant panel.",
-            )
-            result["requested_percent"] = percent
-            return result
-        if percent is None:
-            percent = self.state.brightness_percent
-        value = max(0, min(100, int(percent)))
-        with self._lock:
-            self.state.brightness_percent = value
-        return {
-            "status": "executed",
-            "capability": "brightness",
-            "direct": True,
-            "executed": True,
-            "brightness_percent": value,
-            "android_value": round(value * 255 / 100),
-            "message": f"Brightness set to {value} percent.",
-        }
-
-    def _wifi(self, on: bool | None = None, percent: int | None = None, mode: str = "") -> dict[str, Any]:
-        return self._open_system_ui(
-            capability="wifi",
-            settings_action="android.settings.WIFI_SETTINGS",
-            reason="Android 10+ blocks third-party Wi-Fi toggles. Opening official Wi-Fi settings.",
-            requested=on,
-        )
-
-    def _bluetooth(self, on: bool | None = None, percent: int | None = None, mode: str = "") -> dict[str, Any]:
-        return self._open_system_ui(
-            capability="bluetooth",
-            settings_action="android.settings.BLUETOOTH_SETTINGS",
-            reason="Modern Android APIs do not allow a normal app to silently enable Bluetooth. Opening official Bluetooth settings.",
-            requested=on,
-        )
-
-    def _hotspot(self, on: bool | None = None, percent: int | None = None, mode: str = "") -> dict[str, Any]:
-        return self._open_system_ui(
-            capability="hotspot",
-            settings_action="android.settings.TETHER_SETTINGS",
-            reason="Hotspot/tethering is privileged. Opening official tethering settings.",
-            requested=on,
-        )
-
-    def _open_system_ui(
-        self,
-        *,
-        capability: str,
-        settings_action: str,
-        reason: str,
-        panel: str | None = None,
-        requested: bool | None = None,
-    ) -> dict[str, Any]:
-        intent = {"action": settings_action}
-        if panel:
-            intent["panel"] = panel
-        self._record_intent(intent)
-        payload: dict[str, Any] = {
-            "status": "opens_system_ui",
-            "capability": capability,
-            "direct": False,
-            "executed": False,
-            "settings_action": settings_action,
-            "intent": intent,
-            "reason": reason,
-            "message": reason,
-        }
-        if requested is not None:
-            payload["requested"] = bool(requested)
-        if panel:
-            payload["panel"] = panel
-        return payload
-
-    def _record_intent(self, intent: dict[str, Any]) -> None:
-        with self._lock:
-            self.last_intents.append(dict(intent))
-            if len(self.last_intents) > 50:
-                self.last_intents = self.last_intents[-50:]
-
-
-def normalize_url(raw: str) -> str:
-    text = (raw or "").strip()
-    if not text:
-        return ""
-    if " " in text and "://" not in text:
-        return ""
-    if re.fullmatch(r"[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(/.*)?", text):
-        text = "https://" + text
-    parsed = urlparse(text)
-    if parsed.scheme.lower() not in ALLOWED_URL_SCHEMES:
-        return ""
-    if not parsed.netloc:
-        return ""
-    return text
 
 
 def blocked_device_request(message: str) -> str | None:
@@ -605,3 +278,23 @@ def plan_device_steps(message: str) -> list[dict[str, Any]]:
         seen.add(key)
         unique.append(step)
     return unique
+
+
+__all__ = [
+    "ALLOWED_URL_SCHEMES",
+    "APP_PACKAGES",
+    "AndroidController",
+    "BLOCKED_REASON",
+    "CAMERA_PERMISSION",
+    "DEFAULT_INSTALLED_APPS",
+    "HostSimulatorPlatform",
+    "KNOWN_WEBSITES",
+    "RealAndroidPlatform",
+    "SETTINGS_ACTIONS",
+    "SimulatedDeviceState",
+    "WRITE_SETTINGS_PERMISSION",
+    "blocked_device_request",
+    "normalize_url",
+    "plan_device_steps",
+    "select_platform",
+]

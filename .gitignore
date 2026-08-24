@@ -14,3 +14,13 @@ node_modules/
 dist/
 .idea/
 .vscode/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/*.iml
+.android-sdk/
+.gradle-dist/
+*.apk
+*.aab
+*.ap_
