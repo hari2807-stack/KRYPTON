@@ -52,8 +52,6 @@ def route_intent(message: str, *, has_attachment: bool = False) -> str:
         return VISION
     if has_attachment or _VISION_RE.search(text):
         return VISION
-    if plan_scene_steps(text):
-        return SCENE_3D
     kind = detect_project_kind(text)
     if kind == "python_calculator" or _PYTHON_RUN_RE.search(text):
         return PYTHON
@@ -61,6 +59,8 @@ def route_intent(message: str, *, has_attachment: bool = False) -> str:
         return WEB
     if kind:
         return CODING
+    if plan_scene_steps(text):
+        return SCENE_3D
     if _NEWS_RE.search(text):
         return NEWS
     if _CALC_RE.search(text):

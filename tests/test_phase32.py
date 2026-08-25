@@ -217,7 +217,8 @@ def test_phase32_request_lifecycle_reaches_terminal_states(tmp_path: Path) -> No
     app = (FRONTEND / "app.js").read_text(encoding="utf-8")
     assert 'timeoutErr.code = "TIMEOUT"' in app
     assert "would not stay in WORKING" in app
-    assert "detail.textContent = cloudBit" in app
+    assert "function canonicalUiPhase(" in app
+    assert "detail.textContent = phase" in app
     assert "try { await loadHealth(); }" in app
     assert "setCodingStatus(\"RUNNING\")" in app
     assert "setCodingStatus(\"SUCCESS\")" in app

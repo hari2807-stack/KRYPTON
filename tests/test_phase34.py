@@ -55,8 +55,8 @@ def test_phase34_version_is_consistent(tmp_path: Path) -> None:
     assert "v=34.0.0" in html
     assert "krypton-34.0.0-debug.apk" in workflow
     assert 'applicationId = "com.krypton.jarvis"' in gradle
-    assert "VERSION 34.0.0" not in html
-    assert "krypton-34.0.0-debug.apk" not in workflow
+    assert "VERSION 33.0.0" not in html
+    assert "krypton-33.0.0-debug.apk" not in workflow
 
 
 def test_phase34_send_box_never_restores_draft() -> None:
