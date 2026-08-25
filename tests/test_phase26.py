@@ -20,11 +20,11 @@ def make_client(tmp_path: Path) -> TestClient:
 def test_phase26_version(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "32.0.0"
+    assert health["version"] == "33.0.0"
     assert health["version"] == __version__
     gradle = (ROOT / "android/app/build.gradle.kts").read_text(encoding="utf-8")
-    assert "versionCode = 32" in gradle
-    assert 'versionName = "32.0.0"' in gradle
+    assert "versionCode = 33" in gradle
+    assert 'versionName = "33.0.0"' in gradle
 
 
 def test_phase26_api_onboarding_ui_is_in_the_apk_html() -> None:

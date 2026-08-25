@@ -1,8 +1,13 @@
 (() => {
   const HANDS_VERSION = "0.4.1675469240";
   const HANDS_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/hands@${HANDS_VERSION}/`;
-  const PINCH_ON = 0.055;
-  const PINCH_OFF = 0.08;
+  const PINCH_ON = 0.048;
+  const PINCH_OFF = 0.078;
+  const DEAD_ZONE = 0.0035;
+  const SMOOTH = 0.38;
+  const GAIN = 5.8;
+  const ROTATE_DEAD = 2.4;
+  const SCALE_DEAD = 0.005;
 
   let running = false;
   let videoEl = null;
@@ -16,6 +21,11 @@
   let lastTwoHand = null;
   let lastTwoAngle = null;
   let lastAngle = null;
+  let lastGestureAt = 0;
+  let lastGestureType = "";
+  let smoothDx = 0;
+  let smoothDy = 0;
+  let mirroredPreview = true;
 
   function dist(a, b) {
     if (!a || !b) return 999;
@@ -26,7 +36,7 @@
   }
 
   function fingerExtended(lm, tip, pip) {
-    return dist(lm[tip], lm[0]) > dist(lm[pip], lm[0]) * 1.12;
+    return dist(lm[tip], lm[0]) > dist(lm[pip], lm[0]) * 1.08;
   }
 
   function isPinching(lm) {
@@ -45,6 +55,16 @@
       fingerExtended(lm, 16, 14) &&
       fingerExtended(lm, 20, 18)
     );
+  }
+
+  function mapWorldDelta(dx, dy, mirrored) {
+    const flip = mirrored !== false;
+    return { dx: flip ? -dx : dx, dy };
+  }
+
+  function displayFromLandmark(x, y, mirrored) {
+    const flip = mirrored !== false;
+    return { x: flip ? 1 - x : x, y };
   }
 
   function loadScript(src) {
@@ -74,11 +94,6 @@
     }
   }
 
-    let lastGestureAt = 0;
-    let lastGestureType = "";
-    let smoothDx = 0;
-    let smoothDy = 0;
-
   function emit(gesture) {
     if (!gesture || typeof onGesture !== "function") return;
     const now = Date.now();
@@ -89,9 +104,7 @@
       return;
     }
     if (gesture.type === "open" && lastGestureType === "open" && now - lastGestureAt < 180) return;
-    if (gesture.type === "scale") {
-      if (now - lastGestureAt < 40) return;
-    }
+    if (gesture.type === "scale" && now - lastGestureAt < 32) return;
     lastGestureType = gesture.type;
     lastGestureAt = now;
     onGesture(gesture);
@@ -99,6 +112,63 @@
 
   function fail(message) {
     if (typeof onError === "function") onError(message);
+  }
+
+  function handleSingleHand(lm) {
+    const pinchDist = dist(lm[4], lm[8]);
+    if (pinchDist < PINCH_ON) {
+      const x = (lm[8].x + lm[4].x) / 2;
+      const y = (lm[8].y + lm[4].y) / 2;
+      if (!pinchActive) {
+        pinchActive = true;
+        lastPinch = { x, y };
+        lastAngle = palmAngle(lm);
+        emit({ type: "pinch", x, y, display: displayFromLandmark(x, y, mirroredPreview) });
+      } else if (lastPinch) {
+        const angle = palmAngle(lm);
+        if (lastAngle != null) {
+          let degrees = ((angle - lastAngle) * 180) / Math.PI;
+          if (degrees > 180) degrees -= 360;
+          if (degrees < -180) degrees += 360;
+          if (Math.abs(degrees) > ROTATE_DEAD) emit({ type: "rotate", degrees });
+        }
+        lastAngle = angle;
+        const rawDx = (x - lastPinch.x) * GAIN;
+        const rawDy = (y - lastPinch.y) * GAIN;
+        if (Math.hypot(rawDx, rawDy) < DEAD_ZONE) {
+          lastPinch = { x, y };
+          return;
+        }
+        smoothDx = smoothDx * (1 - SMOOTH) + rawDx * SMOOTH;
+        smoothDy = smoothDy * (1 - SMOOTH) + rawDy * SMOOTH;
+        const mapped = mapWorldDelta(smoothDx, smoothDy, mirroredPreview);
+        emit({
+          type: "pinch-drag",
+          dx: mapped.dx,
+          dy: mapped.dy,
+          x,
+          y,
+          display: displayFromLandmark(x, y, mirroredPreview),
+        });
+        lastPinch = { x, y };
+      }
+      return;
+    }
+    if (pinchActive && pinchDist > PINCH_OFF) {
+      pinchActive = false;
+      lastPinch = null;
+      lastAngle = null;
+      smoothDx = 0;
+      smoothDy = 0;
+      emit({ type: "release" });
+      return;
+    }
+    const indexUp = fingerExtended(lm, 8, 6) && !fingerExtended(lm, 12, 10);
+    if (indexUp) {
+      emit({ type: "point", x: lm[8].x, y: lm[8].y, display: displayFromLandmark(lm[8].x, lm[8].y, mirroredPreview) });
+      return;
+    }
+    if (isOpen(lm)) emit({ type: "open" });
   }
 
   function onResults(results) {
@@ -123,74 +193,27 @@
         const angle = Math.atan2(b.y - a.y, b.x - a.x);
         if (lastTwoHand != null) {
           const delta = (gap - lastTwoHand) * 2.4;
-          if (Math.abs(delta) > 0.008) emit({ type: "scale", delta });
+          if (Math.abs(delta) > SCALE_DEAD) emit({ type: "scale", delta });
         }
         if (lastTwoAngle != null) {
           let degrees = ((angle - lastTwoAngle) * 180) / Math.PI;
           if (degrees > 180) degrees -= 360;
           if (degrees < -180) degrees += 360;
-          if (Math.abs(degrees) > 6) emit({ type: "rotate", degrees });
+          if (Math.abs(degrees) > 4) emit({ type: "rotate", degrees });
         }
         lastTwoHand = gap;
         lastTwoAngle = angle;
-      } else {
-        lastTwoHand = null;
-        lastTwoAngle = null;
+        return;
       }
-      pinchActive = false;
-      lastPinch = null;
-      lastAngle = null;
+      lastTwoHand = null;
+      lastTwoAngle = null;
+      const pinching = isPinching(left) ? left : (isPinching(right) ? right : left);
+      handleSingleHand(pinching);
       return;
     }
     lastTwoHand = null;
     lastTwoAngle = null;
-    const lm = list[0];
-    const pinchDist = dist(lm[4], lm[8]);
-    if (pinchDist < PINCH_ON) {
-      const x = (lm[8].x + lm[4].x) / 2;
-      const y = (lm[8].y + lm[4].y) / 2;
-      if (!pinchActive) {
-        pinchActive = true;
-        lastPinch = { x, y };
-        lastAngle = palmAngle(lm);
-        emit({ type: "pinch", x, y });
-      } else if (lastPinch) {
-        const angle = palmAngle(lm);
-        if (lastAngle != null) {
-          let degrees = ((angle - lastAngle) * 180) / Math.PI;
-          if (degrees > 180) degrees -= 360;
-          if (degrees < -180) degrees += 360;
-          if (Math.abs(degrees) > 4) emit({ type: "rotate", degrees });
-        }
-        lastAngle = angle;
-        smoothDx = smoothDx * 0.55 + (x - lastPinch.x) * 4.5 * 0.45;
-        smoothDy = smoothDy * 0.55 + (y - lastPinch.y) * 4.5 * 0.45;
-        emit({
-          type: "pinch-drag",
-          dx: smoothDx,
-          dy: smoothDy,
-          x,
-          y,
-        });
-        lastPinch = { x, y };
-      }
-      return;
-    }
-    if (pinchActive && pinchDist > PINCH_OFF) {
-      pinchActive = false;
-      lastPinch = null;
-      lastAngle = null;
-      smoothDx = 0;
-      smoothDy = 0;
-      emit({ type: "release" });
-      return;
-    }
-    const indexUp = fingerExtended(lm, 8, 6) && !fingerExtended(lm, 12, 10);
-    if (indexUp) {
-      emit({ type: "point", x: lm[8].x, y: lm[8].y });
-      return;
-    }
-    if (isOpen(lm)) emit({ type: "open" });
+    handleSingleHand(list[0]);
   }
 
   async function loop() {
@@ -211,6 +234,7 @@
     options = options || {};
     onGesture = options.onGesture || null;
     onError = options.onError || null;
+    mirroredPreview = options.mirrored !== false;
     videoEl = options.video || document.getElementById("hand-video");
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       throw new Error("Camera capture is not available in this WebView.");
@@ -229,6 +253,7 @@
         : (error.message || "Camera is unavailable for hand tracking."));
     }
     if (!videoEl) throw new Error("Hand camera preview is missing.");
+    videoEl.classList.toggle("mirror", mirroredPreview);
     videoEl.srcObject = stream;
     videoEl.playsInline = true;
     videoEl.muted = true;
@@ -241,8 +266,8 @@
     hands.setOptions({
       maxNumHands: 2,
       modelComplexity: 1,
-      minDetectionConfidence: 0.65,
-      minTrackingConfidence: 0.5,
+      minDetectionConfidence: 0.58,
+      minTrackingConfidence: 0.45,
     });
     hands.onResults(onResults);
     running = true;
@@ -264,7 +289,7 @@
 
   function stop() {
     running = false;
-    if (raf) window.cancelAnimationFrame(raf);
+    if (raf) window.requestAnimationFrame && window.cancelAnimationFrame(raf);
     raf = 0;
     try {
       if (hands && hands.close) hands.close();
@@ -281,6 +306,13 @@
   window.KryptonHands = {
     start,
     stop,
+    mapWorldDelta,
+    displayFromLandmark,
+    PINCH_ON,
+    PINCH_OFF,
+    DEAD_ZONE,
+    SMOOTH,
+    GAIN,
     available() {
       return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
     },

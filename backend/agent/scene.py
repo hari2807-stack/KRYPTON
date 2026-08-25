@@ -253,6 +253,8 @@ def default_parts(kind: str) -> dict[str, Any]:
             "fins": {"visible": True, "scale": 1.0},
             "wings": {"visible": True, "scale": 1.0},
             "engine": {"visible": True, "scale": 1.0, "style": "classic"},
+            "nozzle": {"visible": True, "scale": 1.0},
+            "exhaust": {"visible": True, "scale": 1.0},
         }
     if kind == "house":
         return {
@@ -305,8 +307,11 @@ def default_parts(kind: str) -> dict[str, Any]:
     if kind == "phone":
         return {
             "body": {"visible": True, "scale": 1.0},
+            "bezel": {"visible": True, "scale": 1.0},
             "screen": {"visible": True, "scale": 1.0},
             "camera": {"visible": True, "scale": 1.0},
+            "buttons": {"visible": True, "scale": 1.0},
+            "port": {"visible": True, "scale": 1.0},
         }
     if kind == "chair":
         return {
@@ -355,8 +360,19 @@ def default_object(name: str, kind: str | None = None, **overrides: Any) -> dict
         scale_vec = [float(scale), float(scale), float(scale)]
     else:
         scale_vec = [float(scale[0]), float(scale[1]), float(scale[2])]
+    obj_id = overrides.get("id") or _new_id()
+    raw_parts = overrides.get("parts") or default_parts(kind)
+    parts: dict[str, Any] = {}
+    for key, value in (raw_parts or {}).items():
+        if isinstance(value, dict):
+            slot = dict(value)
+            slot.setdefault("id", f"{obj_id}:{key}")
+            slot.setdefault("parent_id", obj_id)
+            parts[key] = slot
+        else:
+            parts[key] = value
     obj = {
-        "id": overrides.get("id") or _new_id(),
+        "id": obj_id,
         "name": (name or kind or "model").strip().lower(),
         "kind": kind,
         "category": overrides.get("category") or "model",
@@ -369,7 +385,7 @@ def default_object(name: str, kind: str | None = None, **overrides: Any) -> dict
         "material": overrides.get("material") or "hologram",
         "glow": float(overrides.get("glow", 0.65)),
         "metallic": float(overrides.get("metallic", 0.0)),
-        "parts": overrides.get("parts") or default_parts(kind),
+        "parts": parts,
         "animations": list(overrides.get("animations") or []),
         "source": overrides.get("source") or "procedural",
         "asset": overrides.get("asset"),

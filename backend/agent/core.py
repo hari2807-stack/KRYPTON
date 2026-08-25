@@ -9,7 +9,7 @@ from .android import plan_device_steps
 from .scene import plan_scene_steps
 from .intel import conversational_reply, extract_url
 from .projects import detect_project_kind
-from .routing import exclusive_device_steps, remap_planned_steps, remap_step
+from .routing import exclusive_device_steps, is_internal_path, remap_planned_steps, remap_step
 from .context_engine import build_operator_context, compact_context_for_llm, context_event_payload
 from .decompose import PlanError, make_subgoal, registered_capabilities, subgoals_from_steps, topological_order
 from .events import make_event, redact, summarize_tool
@@ -18,6 +18,9 @@ from ..runtime import ERROR as EXEC_ERROR
 from ..runtime import TIMEOUT as EXEC_TIMEOUT
 from .api_config import (
     CLOUD_AUTH_ERROR,
+    CLOUD_FAILED,
+    CLOUD_MODEL_ERROR,
+    CLOUD_NETWORK_ERROR,
     CLOUD_RATE_LIMITED,
     friendly_provider_message,
     state_for_error_kind,
@@ -149,18 +152,41 @@ class KryptonAgent:
         except Exception:
             return ""
 
-    def _should_use_llm(self) -> bool:
+    def _should_use_llm(self, user_message: str = "") -> bool:
         """Call Gemini only when a key exists and the last real request is not a hard failure.
 
-        HTTP 429 / auth failures must not leave the UI in WORKING while the client
-        waits out the provider timeout. Local tools still run.
+        HTTP 429 / auth / network / model failures must not leave the UI in WORKING
+        while the client waits out the provider timeout. Local tools still run.
+        Deterministic local operations skip the model even when CONNECTED.
         """
         if not self.llm.available:
             return False
         last = self._remembered_cloud_state()
-        if last in {CLOUD_RATE_LIMITED, CLOUD_AUTH_ERROR}:
+        if last in {
+            CLOUD_RATE_LIMITED,
+            CLOUD_AUTH_ERROR,
+            CLOUD_NETWORK_ERROR,
+            CLOUD_MODEL_ERROR,
+            CLOUD_FAILED,
+        }:
+            return False
+        if user_message and self._prefer_local_intent(user_message):
             return False
         return True
+
+    def _prefer_local_intent(self, message: str) -> bool:
+        lower = (message or "").lower()
+        if re.search(r"\b(calculate|what(?:'s| is) \d|current time|what time)\b", lower):
+            return True
+        if re.search(r"\b(latest news|top stories|headlines|official news)\b", lower):
+            return True
+        if re.search(r"\b(create|show|spawn|make)\b.{0,40}\b(hologram|rocket|phone|drone|car|train|mobile)\b", lower):
+            return True
+        if re.search(r"\b(rotate|scale|move|select|delete|duplicate)\b.{0,40}\b(rocket|phone|drone|car|train|object|hologram)\b", lower):
+            return True
+        if re.search(r"\b(python calculator|run the python|run calculator|create a website)\b", lower):
+            return True
+        return False
 
     def _cancel_requested(self, execution: dict[str, Any]) -> bool:
         execution_id = execution.get("id") or ""
@@ -223,7 +249,7 @@ class KryptonAgent:
         try:
             if self._cancel_requested(execution):
                 result = self._stop_cancelled(execution, [])
-            elif self._should_use_llm():
+            elif self._should_use_llm(user_message):
                 result = self._run_llm(session["id"], user_message, execution, context, policy=effective_policy)
             else:
                 result = self._run_local(user_message, execution, context, policy=effective_policy)
@@ -695,6 +721,12 @@ class KryptonAgent:
         }
 
     def _vision_user_content(self, user_message: str) -> list[dict[str, Any]] | None:
+        lower = (user_message or "").lower()
+        if not re.search(
+            r"\[attached|\b(this photo|this image|this picture|this file|what's in this|what is this|what's this|ye kya hai|describe this|analyze this)\b",
+            lower,
+        ):
+            return None
         path = ""
         try:
             facts = self.ctx.memory.search_facts("last_attachment_path", limit=4)
@@ -702,6 +734,8 @@ class KryptonAgent:
         except Exception:
             path = ""
         if not path or not re.search(r"\.(png|jpe?g|webp|gif)$", str(path), re.I):
+            return None
+        if is_internal_path(path) or str(path).lower().endswith("inbox.md"):
             return None
         try:
             info = self.ctx.workspace.read_bytes(path)
@@ -1893,12 +1927,23 @@ class LocalReasoner:
                 last = next((item.get("value") for item in facts if item.get("key") == "last_attachment_path"), "") or ""
             except Exception:
                 last = ""
-            steps.append(
-                {
-                    "name": "analyze_file",
-                    "arguments": {"path": path_match.group(1) if path_match else (last or "notes/inbox.md")},
-                }
-            )
+            chosen = ""
+            if path_match:
+                candidate = path_match.group(1)
+                if last and candidate in last:
+                    chosen = last
+                elif "/" in candidate or candidate.startswith("uploads/"):
+                    chosen = candidate
+                else:
+                    chosen = last or f"uploads/{candidate}"
+            else:
+                chosen = last
+            if chosen and (is_internal_path(chosen) or str(chosen).lower().endswith("inbox.md")):
+                chosen = ""
+            if chosen and not re.search(r"\.(png|jpe?g|webp|gif|txt|csv|json|pdf|md|html)$", str(chosen), re.I):
+                chosen = ""
+            if chosen:
+                steps.append({"name": "analyze_file", "arguments": {"path": chosen}})
 
         # Phase 17: Coding Agent commands
         # "create a python file", "create a file", "make a python file"
@@ -2131,9 +2176,12 @@ class LocalReasoner:
             elif name == "get_news":
                 items = result.get("items") or []
                 if not items:
-                    errors = result.get("errors") or []
-                    extra = f" Trusted feeds could not be reached: {errors[0]}." if errors else " No verified publisher items were returned."
-                    result_lines.append(f"- No verified news articles found for `{result.get('query')}`.{extra}")
+                    if result.get("status") == "no_new":
+                        result_lines.append(f"- {result.get('message') or 'No new trusted articles since the last refresh.'}")
+                    elif result.get("status") == "unavailable" or result.get("errors"):
+                        result_lines.append(f"- {result.get('message') or 'Trusted news feeds are unavailable right now.'}")
+                    else:
+                        result_lines.append(f"- {result.get('message') or 'No trusted headlines matched that request.'}")
                 else:
                     result_lines.append(f"- Official news for {result.get('query')}:")
                     for item in items[:5]:
@@ -2271,9 +2319,15 @@ class LocalReasoner:
         if "clear_memory" in names:
             return "I've cleared those memories."
         if "get_news" in names:
-            items = next((item.get("items") for item in results if item.get("items")), []) or []
+            payload = next((item for item in results if isinstance(item, dict) and ("source_kind" in item or "items" in item)), {}) or {}
+            items = payload.get("items") or []
+            status = str(payload.get("status") or "")
+            if status == "no_new":
+                return payload.get("message") or "No new trusted articles since the last refresh."
             if not items:
-                return "I could not reach a current news source just now."
+                if status == "unavailable" or payload.get("errors"):
+                    return payload.get("message") or "Trusted news feeds are unavailable right now."
+                return payload.get("message") or "No trusted headlines matched that request."
             lead = items[0]
             return (
                 f"Here's what's standing out: {lead.get('title')}. "

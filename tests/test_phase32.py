@@ -52,17 +52,17 @@ def make_agent(tmp_path: Path, **kwargs) -> KryptonAgent:
 def test_phase32_version_is_consistent(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "32.0.0"
+    assert health["version"] == "33.0.0"
     assert health["version"] == __version__
     gradle = (ROOT / "android/app/build.gradle.kts").read_text(encoding="utf-8")
     html = (FRONTEND / "index.html").read_text(encoding="utf-8")
     workflow = (ROOT / ".github/workflows/build-apk.yml").read_text(encoding="utf-8")
-    assert "versionCode = 32" in gradle
-    assert 'versionName = "32.0.0"' in gradle
+    assert "versionCode = 33" in gradle
+    assert 'versionName = "33.0.0"' in gradle
     assert 'applicationId = "com.krypton.jarvis"' in gradle
-    assert "VERSION 32.0.0" in html
-    assert "v=32.0.0" in html
-    assert "krypton-32.0.0-debug.apk" in workflow
+    assert "VERSION 33.0.0" in html
+    assert "v=33.0.0" in html
+    assert "krypton-33.0.0-debug.apk" in workflow
 
 
 def test_phase32_gemini_200_sets_connected_only_after_success(tmp_path: Path, monkeypatch) -> None:

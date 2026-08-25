@@ -353,6 +353,7 @@ body.developer-mode .msg .meta { display: flex; gap: 6px; flex-wrap: wrap; }
 }
 .signal-hud { position: absolute; left: 12px; bottom: 12px; color: var(--muted); font-size: 12px; }
 .hand-video { position: absolute; left: 12px; top: 12px; width: 140px; border-radius: 12px; opacity: .85; }
+.hand-video.mirror { transform: scaleX(-1); }
 
 .system-widget {
   position: absolute; right: 14px; top: 58px; width: 196px; z-index: 5;
