@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .runtime import UNAVAILABLE as PYTHON_UNAVAILABLE
-from .runtime import embedded_android, execute_python_file, which_python
+from .runtime import attach_execution_state, embedded_android, execute_python_file, which_python
 
 ALLOWED_BINARIES = {
     "ls",
@@ -146,7 +146,9 @@ class Workspace:
         if binary not in ALLOWED_BINARIES:
             raise WorkspaceError(f"Binary not allowed: {binary}")
         if binary in {"python", "python3"}:
-            resolved = which_python()
+            resolved = None if embedded_android() else which_python()
+            if resolved and "chaquopy" in resolved.replace("\\", "/").lower():
+                resolved = None
             if resolved:
                 parts = [resolved, *parts[1:]]
             elif embedded_android() or not shutil.which(binary):
@@ -156,7 +158,7 @@ class Workspace:
                 result["command"] = command
                 if result.get("binary") is None and not result.get("executed"):
                     result["stderr"] = result.get("stderr") or PYTHON_UNAVAILABLE
-                return result
+                return attach_execution_state(result)
             else:
                 raise WorkspaceError(PYTHON_UNAVAILABLE)
         try:
@@ -175,16 +177,33 @@ class Workspace:
                 extra = parts[2:]
                 result = execute_python_file(self.root, rel, extra, timeout=timeout)
                 result["command"] = command
-                return result
+                return attach_execution_state(result)
             raise WorkspaceError(f"{binary} is unavailable on this build.") from exc
         except subprocess.TimeoutExpired as exc:
-            raise WorkspaceError("Command timed out") from exc
-        return {
+            stdout = exc.stdout or ""
+            stderr = exc.stderr or ""
+            if isinstance(stdout, bytes):
+                stdout = stdout.decode("utf-8", errors="replace")
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode("utf-8", errors="replace")
+            return attach_execution_state({
+                "command": command,
+                "code": 124,
+                "stdout": (stdout or "")[-8000:],
+                "stderr": ((stderr or "") or "Execution timed out.")[-4000:],
+                "ok": False,
+                "executed": True,
+                "timed_out": True,
+            })
+        return attach_execution_state({
             "command": command,
             "code": completed.returncode,
             "stdout": completed.stdout[-8000:],
             "stderr": completed.stderr[-4000:],
-        }
+            "ok": completed.returncode == 0,
+            "executed": True,
+            "timed_out": False,
+        })
 
 
 class SettingsFile:

@@ -252,8 +252,8 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
     fun setTtsEnabled(on: Boolean) {
         main.post {
             ttsEnabled = on
-            if (!on && !voiceMode) {
-                stopSpeakingInternal()
+            if (!on) {
+                stopSpeakingInternal(emitDone = true)
             }
         }
     }
@@ -315,7 +315,7 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         processing = false
         stopListeningInternal()
         forceSpeak = force
-        if (clean.isEmpty() || (!ttsEnabled && !voiceMode && !force)) {
+        if (clean.isEmpty() || (!ttsEnabled && !force)) {
             speaking = false
             emit("onSpeakDone", "true")
             autoListenAfterTts()
@@ -348,12 +348,18 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         }
     }
 
-    private fun stopSpeakingInternal() {
+    private fun stopSpeakingInternal(emitDone: Boolean = false) {
+        val wasSpeaking = speaking
         speaking = false
         forceSpeak = false
+        val hadPending = pendingSpeakText != null
+        pendingSpeakText = null
         try {
             tts?.stop()
         } catch (_: Exception) {
+        }
+        if (emitDone && (hadPending || wasSpeaking) && (tts == null || !ttsReady)) {
+            emit("onSpeakDone", "true")
         }
         if (!voiceMode && !listening) abandonAudioFocus()
     }
@@ -687,8 +693,15 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
                 val name = voice.name.lowercase()
                 var score = voice.quality
                 if (voice.locale.language.equals(lang, ignoreCase = true)) score += 40
-                if (name.contains("male") || name.contains("ravi") || name.contains("david") || name.contains("daniel")) score += 25
-                if (name.contains("female") || name.contains("woman") || name.contains("zira") || name.contains("samantha")) score -= 40
+                if (name.contains("male") || name.contains("ravi") || name.contains("david") || name.contains("daniel") ||
+                    name.contains("thomas") || name.contains("mark")
+                ) score += 28
+                if (name.contains("tpd") || name.contains("iol") || name.contains("rbc") || name.contains("fis") ||
+                    name.contains("-hid") || name.contains("hmd")
+                ) score += 32
+                if (name.contains("female") || name.contains("woman") || name.contains("zira") || name.contains("samantha") ||
+                    name.contains("sfg") || name.contains("tpf") || name.contains("cfn")
+                ) score -= 50
                 if (voice.isNetworkConnectionRequired) score -= 8
                 score
             }

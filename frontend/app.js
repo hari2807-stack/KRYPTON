@@ -34,6 +34,8 @@ const state = {
   lastAssistantText: "",
   cloudState: "NOT_CONFIGURED",
   codingStatus: "",
+  codeRunToken: 0,
+  codingRunSettled: false,
 };
 
 const els = {
@@ -222,14 +224,16 @@ function pickMaleVoice(utterance, text) {
   const scored = voices
     .map((voice) => {
       let score = 0;
-      const name = `${voice.name} ${voice.lang}`.toLowerCase();
+      const name = `${voice.name} ${voice.lang} ${voice.voiceURI || ""}`.toLowerCase();
       if (voice.lang.toLowerCase().startsWith(lang)) score += 4;
-      if (/male|david|daniel|mark|ravi|hindi/.test(name)) score += 5;
-      if (/female|woman|zira|samantha/.test(name)) score -= 3;
+      if (/male|david|daniel|mark|ravi|thomas|tpd|iol|rbc|fis|hid|hmd/.test(name)) score += 8;
+      if (/en-us-x-tpd|en-gb-x-rbc|en-us-x-iol/.test(name)) score += 10;
+      if (/female|woman|zira|samantha|sfg|tpf|cfn|en-us-x-sfg/.test(name)) score -= 12;
+      if (voice.localService) score += 2;
       return { voice, score };
     })
     .sort((a, b) => b.score - a.score);
-  if (scored[0] && scored[0].score > 0) utterance.voice = scored[0].voice;
+  if (scored[0]) utterance.voice = scored[0].voice;
   utterance.lang = hindi ? "hi-IN" : "en-US";
 }
 
@@ -349,13 +353,8 @@ function jarvisSpeakText(reply) {
 }
 
 function speakAssistantReply(reply, source) {
-  const fromVoice = source === "voice" || state.voiceMode;
-  if (!state.voiceOutput && !fromVoice) {
-    setAvatarState("idle");
-    return;
-  }
-  if (!fromVoice && !state.voiceOutput) {
-    setAvatarState("idle");
+  if (!state.voiceOutput) {
+    setAvatarState(state.sending ? "working" : "idle");
     return;
   }
   if (nativeVoiceActive()) {
@@ -514,11 +513,21 @@ function setAiChrome(label) {
   if (detail) {
     const cloud = state.cloudState;
     const cloudBit = cloud === "CONNECTED" ? "CLOUD AI CONNECTED" : (cloud === "RATE_LIMITED" ? "RATE LIMITED" : (cloud === "AUTH_ERROR" ? "AUTH ERROR" : (cloud === "NETWORK_ERROR" ? "NETWORK ERROR" : (cloud === "MODEL_ERROR" ? "MODEL ERROR" : "LOCAL"))));
-    detail.textContent = text === "READY" || text === "LISTENING" || text === "SPEAKING" ? cloudBit : text;
+    detail.textContent = cloudBit;
   }
   if ((text === "LISTENING") && listen) { listen.classList.add("active"); return; }
   if (text === "SPEAKING" && speak) { speak.classList.add("active"); return; }
-  if (text === "ERROR" && error) { error.classList.add("active"); return; }
+  if (text === "TIMEOUT" && error) {
+    error.textContent = "TIMEOUT";
+    error.classList.add("active");
+    return;
+  }
+  if ((text === "ERROR" || text === "CANCELLED") && error) {
+    error.textContent = "ERROR";
+    error.classList.add("active");
+    return;
+  }
+  if (error) error.textContent = "ERROR";
   if (workLabels.includes(text) && working) {
     working.classList.add("active");
     working.textContent = text === "WORKING" ? "WORKING" : text;
@@ -1364,6 +1373,13 @@ async function streamRequest(path, payload, live) {
     });
     if (!result) throw new Error("The assistant did not finish responding.");
     return result;
+  } catch (error) {
+    if (error && (error.name === "AbortError" || /aborted/i.test(String(error.message || "")))) {
+      const timeoutErr = new Error("TIMEOUT");
+      timeoutErr.code = "TIMEOUT";
+      throw timeoutErr;
+    }
+    throw error;
   } finally {
     clearTimeout(timer);
     if (state.streamAbort === abort) state.streamAbort = null;
@@ -1929,7 +1945,6 @@ async function sendMessage(raw, source = "typed") {
     }
     const usedCode = (data.tool_calls || []).some((call) => ["write_file", "scaffold_project", "run_python"].includes(call.name) && call.ok !== false);
     if (usedCode) {
-      setCodingStatus("Writing...");
       const created = (data.tool_calls || []).find((call) => call.name === "scaffold_project" && call.ok !== false);
       const written = (data.tool_calls || []).find((call) => call.name === "write_file" && call.ok !== false);
       const entry = (created && created.result && (created.result.entry || (created.result.written || [])[0]))
@@ -1946,13 +1961,17 @@ async function sendMessage(raw, source = "typed") {
     if (state.sendToken !== token) return;
     els.prompt.value = message;
     setAvatarState("error");
-    const text = friendlyClientError(error.message);
+    const timedOut = error && (error.code === "TIMEOUT" || String(error.message || "") === "TIMEOUT");
+    const text = timedOut
+      ? "That request timed out. I stopped waiting so KRYPTON would not stay in WORKING."
+      : friendlyClientError(error.message);
     addMessage("assistant", text, [], "error");
     if (state.voiceMode) scheduleListen(700);
   } finally {
     if (state.sendToken === token) {
       removeThinkingBubble();
       setSending(false);
+      try { await loadHealth(); } catch (_err) {}
       els.prompt.focus();
     }
   }
@@ -2413,32 +2432,49 @@ async function renderCode() {
     await loadActivity();
     await renderCode();
   };
+  const pythonRunCommand = (path) => {
+    const name = (path || "").split("/").pop() || "";
+    if (/calc/i.test(name)) return `python ${path} 12*8`;
+    return `python ${path}`;
+  };
   const runTerm = async (command) => {
-    const out = document.getElementById("term-out");
-    if (out) out.hidden = false;
-    setCodingStatus("Running...");
+    const token = (state.codeRunToken = (state.codeRunToken || 0) + 1);
+    state.codingRunSettled = false;
+    applyCodingRunStatus("RUNNING", token);
     try {
       const result = await api("/api/workspace/terminal", { method: "POST", body: JSON.stringify({ command }) });
-      const text = `${result.stdout || ""}${result.stderr || ""}`.trim() || `exit ${result.code}`;
-      if (out) out.textContent = text;
-      setCodingStatus(result.code === 0 ? "" : "Fixing...");
+      const chunks = [`$ ${command}`];
+      if (result.stdout) chunks.push(String(result.stdout).replace(/\s+$/, ""));
+      if (result.stderr) chunks.push(String(result.stderr).replace(/\s+$/, ""));
+      const code = result.code == null ? "?" : result.code;
+      chunks.push(`exit ${code}`);
+      const out = document.getElementById("term-out");
+      if (out) {
+        out.hidden = false;
+        out.textContent = chunks.join("\n");
+      }
+      applyPythonRunResult(result, token);
       return result;
     } catch (error) {
-      if (out) out.textContent = error.message;
-      setCodingStatus("");
+      const out = document.getElementById("term-out");
+      if (out) {
+        out.hidden = false;
+        out.textContent = `$ ${command}\n${error.message}\nexit 1`;
+      }
+      applyCodingRunStatus("ERROR", token);
       return null;
     }
   };
   const runBtn = document.getElementById("run-file");
   if (runBtn) runBtn.onclick = async () => {
     if (state.filePath && state.filePath.endsWith(".py")) {
-      await runTerm(`python ${state.filePath}`);
+      await runTerm(pythonRunCommand(state.filePath));
     } else updateLivePreview(files);
   };
   const testBtn = document.getElementById("test-file");
   if (testBtn) testBtn.onclick = async () => {
     if (state.filePath && state.filePath.endsWith(".py")) {
-      await runTerm(`python ${state.filePath}`);
+      await runTerm(pythonRunCommand(state.filePath));
     } else updateLivePreview(files);
   };
   const previewBtn = document.getElementById("preview-file");
@@ -2925,18 +2961,78 @@ function collectApiPayload(form) {
 
 function friendlyClientError(message) {
   const text = String(message || "");
+  if (/TIMEOUT/i.test(text) || /did not finish responding/i.test(text)) {
+    return "That request timed out. I stopped waiting so KRYPTON would not stay in WORKING.";
+  }
   if (/without having called|streaming response content/i.test(text)) {
     return "The cloud model stream failed. Try again, or open Settings and tap Test Connection.";
   }
   return text.replace(/^Error:\s*/i, "") || "I could not complete that request.";
 }
 
+function pythonExecutionState(result) {
+  if (!result) return "ERROR";
+  const explicit = String(result.state || "").toUpperCase();
+  if (explicit === "SUCCESS" || explicit === "ERROR" || explicit === "TIMEOUT" || explicit === "CANCELLED") return explicit;
+  if (result.cancelled) return "CANCELLED";
+  const code = Number(result.code);
+  if (result.timed_out || code === 124) return "TIMEOUT";
+  if (result.ok === false || (Number.isFinite(code) && code !== 0)) return "ERROR";
+  return "SUCCESS";
+}
+
+function applyCodingRunStatus(label, token) {
+  if (token !== state.codeRunToken) return false;
+  const text = String(label || "").toUpperCase();
+  if (state.codingRunSettled && text === "RUNNING") return false;
+  const previous = state.codingStatus;
+  if (text === "RUNNING") {
+    state.codingRunSettled = false;
+    setCodingStatus("RUNNING");
+    setAiChrome("RUNNING");
+    return true;
+  }
+  if (text === "SUCCESS") {
+    state.codingRunSettled = true;
+    setCodingStatus("SUCCESS");
+    if (previous === "RUNNING") setAiChrome("READY");
+    return true;
+  }
+  if (text === "ERROR") {
+    state.codingRunSettled = true;
+    setCodingStatus("ERROR");
+    if (previous === "RUNNING") setAiChrome("ERROR");
+    return true;
+  }
+  if (text === "TIMEOUT") {
+    state.codingRunSettled = true;
+    setCodingStatus("TIMEOUT");
+    if (previous === "RUNNING") setAiChrome("TIMEOUT");
+    return true;
+  }
+  if (text === "CANCELLED") {
+    state.codingRunSettled = true;
+    setCodingStatus("CANCELLED");
+    if (previous === "RUNNING") setAiChrome("ERROR");
+    return true;
+  }
+  setCodingStatus(label);
+  return true;
+}
+
+function applyPythonRunResult(result, token) {
+  return applyCodingRunStatus(pythonExecutionState(result), token);
+}
+
 function setCodingStatus(label) {
-  state.codingStatus = label || "";
+  const text = String(label || "");
+  if (state.codingRunSettled && text === "RUNNING") return;
+  state.codingStatus = text;
   const el = document.getElementById("code-status");
   if (!el) return;
-  el.hidden = !label;
-  el.textContent = label || "";
+  el.hidden = !text;
+  el.classList.toggle("hidden", !text);
+  el.textContent = text;
 }
 
 function setApiStatus(el, kind, text) {

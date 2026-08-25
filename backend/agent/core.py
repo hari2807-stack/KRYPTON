@@ -13,7 +13,15 @@ from .routing import exclusive_device_steps, remap_planned_steps, remap_step
 from .context_engine import build_operator_context, compact_context_for_llm, context_event_payload
 from .decompose import PlanError, make_subgoal, registered_capabilities, subgoals_from_steps, topological_order
 from .events import make_event, redact, summarize_tool
-from .api_config import friendly_provider_message, state_for_error_kind
+from ..runtime import CANCELLED as EXEC_CANCELLED
+from ..runtime import ERROR as EXEC_ERROR
+from ..runtime import TIMEOUT as EXEC_TIMEOUT
+from .api_config import (
+    CLOUD_AUTH_ERROR,
+    CLOUD_RATE_LIMITED,
+    friendly_provider_message,
+    state_for_error_kind,
+)
 from .llm import LLMClient, LLMError
 from .providers import infer_llm_error_kind
 from .operator import (
@@ -135,6 +143,25 @@ class KryptonAgent:
     def _remember_cloud_success(self) -> None:
         self._persist_cloud_state("CONNECTED")
 
+    def _remembered_cloud_state(self) -> str:
+        try:
+            return str(self.ctx.settings_file.load().get("cloud_last_state") or "").strip()
+        except Exception:
+            return ""
+
+    def _should_use_llm(self) -> bool:
+        """Call Gemini only when a key exists and the last real request is not a hard failure.
+
+        HTTP 429 / auth failures must not leave the UI in WORKING while the client
+        waits out the provider timeout. Local tools still run.
+        """
+        if not self.llm.available:
+            return False
+        last = self._remembered_cloud_state()
+        if last in {CLOUD_RATE_LIMITED, CLOUD_AUTH_ERROR}:
+            return False
+        return True
+
     def _cancel_requested(self, execution: dict[str, Any]) -> bool:
         execution_id = execution.get("id") or ""
         return self.ctx.runs.is_cancel_requested(execution_id)
@@ -196,7 +223,7 @@ class KryptonAgent:
         try:
             if self._cancel_requested(execution):
                 result = self._stop_cancelled(execution, [])
-            elif self.llm.available:
+            elif self._should_use_llm():
                 result = self._run_llm(session["id"], user_message, execution, context, policy=effective_policy)
             else:
                 result = self._run_local(user_message, execution, context, policy=effective_policy)
@@ -1024,8 +1051,14 @@ class KryptonAgent:
         fallback["tool_calls"] = tool_trace + fallback.get("tool_calls", [])
         if last_error:
             fallback["error"] = last_error
-            fallback["reply"] = f"{fallback['reply']}\n\n({last_error})"
             fallback["cloud_error"] = True
+            local_ok = any(call.get("ok") for call in (fallback.get("tool_calls") or []))
+            reply = (fallback.get("reply") or "").rstrip()
+            if local_ok:
+                # Keep the successful local result. Do not dump provider quota text into chat.
+                fallback["reply"] = reply
+            else:
+                fallback["reply"] = f"{reply}\n\n({last_error})" if reply else last_error
         return fallback
 
     def _execute_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -1049,7 +1082,15 @@ class KryptonAgent:
         self._emit("tool_progress", tool=name, status="running", message=activity)
         try:
             result = self.ctx.tools.run(name, arguments or {})
-            executed = {"name": name, "arguments": arguments, "ok": True, "result": result}
+            ok = True
+            if isinstance(result, dict):
+                terminal = str(result.get("state") or "")
+                if terminal in {EXEC_TIMEOUT, EXEC_CANCELLED, EXEC_ERROR}:
+                    ok = False
+                elif result.get("timed_out") or result.get("cancelled") or result.get("ok") is False:
+                    if name in {"run_python", "run_code", "run_command", "test_project"}:
+                        ok = False
+            executed = {"name": name, "arguments": arguments, "ok": ok, "result": result}
         except ToolError as exc:
             sanitized_err = redact(str(exc))
             executed = {"name": name, "arguments": arguments, "ok": False, "result": {"error": sanitized_err}}
@@ -1828,7 +1869,7 @@ class LocalReasoner:
         if not scene_planned and project_kind:
             steps.append({"name": "scaffold_project", "arguments": {"kind": project_kind}})
             if project_kind == "python_calculator":
-                steps.append({"name": "run_python", "arguments": {"path": "projects/python_calculator/calculator.py", "args": "12*8+3"}})
+                steps.append({"name": "run_python", "arguments": {"path": "projects/python_calculator/calculator.py", "args": "12*8"}})
             elif project_kind and project_kind != "dark_mode" and re.search(r"\bdark mode\b", lower):
                 steps.append({"name": "scaffold_project", "arguments": {"kind": "dark_mode"}})
 
@@ -1939,7 +1980,7 @@ class LocalReasoner:
         unique = remap_planned_steps(unique, text)
         if not scene_planned and detect_project_kind(text) == "python_calculator":
             if not any(step["name"] == "run_python" for step in unique):
-                unique.append({"name": "run_python", "arguments": {"path": "projects/python_calculator/calculator.py", "args": "12*8+3"}})
+                unique.append({"name": "run_python", "arguments": {"path": "projects/python_calculator/calculator.py", "args": "12*8"}})
         if re.search(r"\bdark mode\b", lower) and not any(step["name"] == "scaffold_project" and (step.get("arguments") or {}).get("kind") == "dark_mode" for step in unique):
             if detect_project_kind(text) != "dark_mode":
                 unique.append({"name": "scaffold_project", "arguments": {"kind": "dark_mode"}})
@@ -2214,6 +2255,8 @@ class LocalReasoner:
             last = results[-1] or {}
             out = (last.get("stdout") or "").strip()
             err = (last.get("stderr") or "").strip()
+            if last.get("state") == "TIMEOUT" or last.get("timed_out") or last.get("code") == 124:
+                return f"The script timed out:\n{err or out or 'Execution timed out.'}"
             if last.get("code") not in (0, None):
                 return f"The script failed:\n{err or out or 'unknown error'}"
             return f"Ran `{last.get('path') or 'script'}`.\n{out or '(no output)'}"
