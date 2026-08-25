@@ -241,7 +241,7 @@ def test_final_modality_and_planner_helpers() -> None:
 
 
 def test_final_version_unchanged() -> None:
-    assert __version__ == "29.0.0"
+    assert __version__ == "30.0.0"
 
 
 def test_final_arbitrary_generic_objects(tmp_path: Path) -> None:

@@ -20,11 +20,11 @@ def make_client(tmp_path: Path) -> TestClient:
 def test_phase26_version(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "29.0.0"
+    assert health["version"] == "30.0.0"
     assert health["version"] == __version__
     gradle = (ROOT / "android/app/build.gradle.kts").read_text(encoding="utf-8")
-    assert "versionCode = 29" in gradle
-    assert 'versionName = "29.0.0"' in gradle
+    assert "versionCode = 30" in gradle
+    assert 'versionName = "30.0.0"' in gradle
 
 
 def test_phase26_api_onboarding_ui_is_in_the_apk_html() -> None:
@@ -87,8 +87,8 @@ def test_phase26_invalid_api_is_disabled(tmp_path: Path, monkeypatch) -> None:
         },
     ).json()
     assert failed["ok"] is False
-    assert failed["state"] == "FAILED"
-    assert "401" in failed["message"] or "unauthorized" in failed["message"].lower()
+    assert failed["state"] == "AUTH_ERROR"
+    assert "Authentication" in failed["message"] or "rejected" in failed["message"].lower()
     assert "API is not working. Please provide another API." != failed["message"]
     settings = client.get("/api/settings").json()
     assert settings["llm_configured"] is False

@@ -1438,38 +1438,47 @@ async function loadHealth() {
     const health = await api("/health");
     els.health.textContent = "connecting";
     const diagnostics = await api("/api/diagnostics").catch(() => null);
-    const cloudState = health.cloud_state || (health.llm_configured ? "CONNECTED" : "NOT_CONFIGURED");
+    const cloudState = health.cloud_state || "NOT_CONFIGURED";
     const llmDegraded = !!(diagnostics && diagnostics.subsystems && diagnostics.subsystems.llm && diagnostics.subsystems.llm.status && diagnostics.subsystems.llm.status !== "healthy");
     state.cloudState = llmDegraded && cloudState === "CONNECTED" ? "DEGRADED" : cloudState;
     const labels = {
-      NOT_CONFIGURED: "Not configured",
+      NOT_CONFIGURED: "Local",
       CONNECTING: "Connecting",
       CONNECTED: "Cloud",
       DEGRADED: "Cloud · degraded",
-      FAILED: "Cloud · failed",
+      FAILED: "Failed",
       LOCAL_MODE: "Local",
+      RATE_LIMITED: "Rate limited",
+      AUTH_ERROR: "Auth error",
+      MODEL_ERROR: "Model error",
+      NETWORK_ERROR: "Network error",
     };
-    els.health.textContent = labels[state.cloudState] || (health.llm_configured ? "Cloud" : "Local");
-    els.health.className = state.cloudState === "CONNECTED" ? "dot ok" : (state.cloudState === "DEGRADED" || state.cloudState === "FAILED" ? "dot warn" : "dot");
+    const warnStates = { DEGRADED: 1, FAILED: 1, RATE_LIMITED: 1, AUTH_ERROR: 1, MODEL_ERROR: 1, NETWORK_ERROR: 1 };
+    els.health.textContent = labels[state.cloudState] || "Local";
+    els.health.className = state.cloudState === "CONNECTED" ? "dot ok" : (warnStates[state.cloudState] ? "dot warn" : "dot");
     els.mode.textContent = "AI Assistant";
     const model = document.getElementById("model-name");
     const aiStatus = document.getElementById("ai-status");
     const sysAi = document.getElementById("sys-ai");
-    if (model) model.textContent = health.llm_configured ? (health.model || "CLOUD CORE") : "KRYPTON CORE";
+    if (model) model.textContent = state.cloudState === "CONNECTED" ? (health.model || "CLOUD CORE") : "KRYPTON CORE";
     if (aiStatus) {
       const statusText = {
-        NOT_CONFIGURED: "NOT CONFIGURED",
+        NOT_CONFIGURED: "LOCAL",
         CONNECTING: "CONNECTING",
         CONNECTED: "CONNECTED",
         DEGRADED: "DEGRADED",
         FAILED: "FAILED",
         LOCAL_MODE: "LOCAL",
-      }[state.cloudState] || (health.llm_configured ? "CONNECTED" : "NOT CONFIGURED");
+        RATE_LIMITED: "RATE LIMITED",
+        AUTH_ERROR: "AUTH ERROR",
+        MODEL_ERROR: "MODEL ERROR",
+        NETWORK_ERROR: "NETWORK ERROR",
+      }[state.cloudState] || "LOCAL";
       aiStatus.textContent = statusText;
-      aiStatus.style.color = state.cloudState === "CONNECTED" ? "#4fd2ff" : (state.cloudState === "LOCAL_MODE" ? "#3ee0a0" : "#ffb347");
+      aiStatus.style.color = state.cloudState === "CONNECTED" ? "#4fd2ff" : (state.cloudState === "LOCAL_MODE" || state.cloudState === "NOT_CONFIGURED" ? "#3ee0a0" : "#ffb347");
     }
     if (sysAi) sysAi.textContent = labels[state.cloudState] || "";
-    setCloudBanner(state.cloudState === "CONNECTED" || state.cloudState === "DEGRADED");
+    setCloudBanner(state.cloudState !== "NOT_CONFIGURED");
     if (state.cloudState === "CONNECTED") showApiSetup(false);
     updateSystemWidget();
     els.tools.innerHTML = "";
@@ -2705,15 +2714,43 @@ function canonicalGeminiModel(model) {
 function sanitizePastedUrl(raw) {
   let text = String(raw || "").trim();
   if (!text) return "";
-  if (/^curl\b/i.test(text) || /\s/.test(text)) {
-    const match = text.match(/https?:\/\/[^\s"'<>]+/i);
-    if (match) text = match[0];
+  text = text.replace(/\\\n/g, " ").replace(/\\\r\n/g, " ").replace(/\r\n/g, " ").replace(/\n/g, " ");
+  const looksLikeCommand = /^curl\b/i.test(text) || /\s-[A-Za-z]/.test(text) || / -H /i.test(` ${text} `) || / -d /i.test(` ${text} `) || /\s/.test(text);
+  if (looksLikeCommand) {
+    const match = text.match(/https?:\/\/[^\s"'<>\\]+/i);
+    if (!match) return "";
+    text = match[0];
   }
   text = text.replace(/^['"]|['"]$/g, "");
   text = text.split("?")[0];
+  text = text.replace(/\/+$/, "");
   text = text.replace(/:(stream)?generateContent\/?$/i, "");
   text = text.replace(/\/models\/[^/]+$/, "");
+  if (/\bcurl\b|\s-H\b|\s-d\b/i.test(text)) return "";
   return text.replace(/\/+$/, "");
+}
+
+function isBlockedUrl(url) {
+  const value = String(url || "").trim().toLowerCase();
+  if (!value) return false;
+  return /^(javascript|data|file|about|blob|vbscript):/.test(value);
+}
+
+function validateBaseUrlField(form, statusEl) {
+  if (!form || !form.llm_base_url) return true;
+  const raw = form.llm_base_url.value.trim();
+  if (!raw) return true;
+  if (isBlockedUrl(raw)) {
+    setApiStatus(statusEl, "bad", "Invalid Base URL. Enter only the Gemini API base URL.");
+    return false;
+  }
+  const cleaned = sanitizePastedUrl(raw);
+  if (!cleaned || !/^https?:\/\//i.test(cleaned) || /\s/.test(cleaned) || /\bcurl\b/i.test(cleaned)) {
+    setApiStatus(statusEl, "bad", "Invalid Base URL. Enter only the Gemini API base URL.");
+    return false;
+  }
+  form.llm_base_url.value = /generativelanguage\.googleapis\.com/i.test(cleaned) ? normalizeGeminiBase(cleaned) : cleaned;
+  return true;
 }
 
 function normalizeGeminiBase(url) {
@@ -2788,11 +2825,19 @@ function collectApiPayload(form) {
   const presetId = (form.preset && form.preset.value) || "custom";
   const spec = API_PRESETS[presetId] || API_PRESETS.custom;
   const key = (form.llm_api_key && form.llm_api_key.value.trim()) || "";
-  let base = sanitizePastedUrl((form.llm_base_url && form.llm_base_url.value.trim()) || spec.base || "");
+  const rawBase = (form.llm_base_url && form.llm_base_url.value.trim()) || spec.base || "";
+  if (rawBase && isBlockedUrl(rawBase)) {
+    return { error: "Invalid Base URL. Enter only the Gemini API base URL." };
+  }
+  let base = sanitizePastedUrl(rawBase);
+  if (rawBase && !base) {
+    return { error: "Invalid Base URL. Enter only the Gemini API base URL." };
+  }
   let model = ((form.llm_model && form.llm_model.value.trim()) || spec.model || "");
   if (/generativelanguage\.googleapis\.com/i.test(base) || /^gemini/i.test(model) || presetId === "gemini") {
     base = normalizeGeminiBase(base);
     model = canonicalGeminiModel(model);
+    if (form.llm_base_url) form.llm_base_url.value = base;
     return {
       preset: "gemini",
       llm_provider: "gemini",
@@ -2803,6 +2848,7 @@ function collectApiPayload(form) {
       local_only: false,
     };
   }
+  if (form.llm_base_url && base) form.llm_base_url.value = base;
   return {
     preset: presetId,
     llm_provider: spec.provider,
@@ -2861,13 +2907,17 @@ async function skipLocalMode(statusEl) {
 
 async function testAndActivate(form, statusEl) {
   const payload = collectApiPayload(form);
+  if (payload.error) {
+    setApiStatus(statusEl, "bad", payload.error);
+    return { ok: false, kind: "invalid_url", message: payload.error };
+  }
   if (payload.llm_provider === "local-reasoner") return skipLocalMode(statusEl);
   if (!payload.llm_api_key && !(form.llm_api_key && form.llm_api_key.placeholder && /keep|stored|••••/.test(form.llm_api_key.placeholder))) {
     setApiStatus(statusEl, "bad", "Paste an API key, or choose Skip / Local.");
     showApiSetup(true);
     return { ok: false };
   }
-  setApiStatus(statusEl, "testing", "Testing...");
+  setApiStatus(statusEl, "testing", "CONNECTING");
   try {
     if (payload.llm_api_key && window.KryptonAndroid && window.KryptonAndroid.saveSecret) {
       window.KryptonAndroid.saveSecret("llm_api_key", payload.llm_api_key);
@@ -2876,12 +2926,16 @@ async function testAndActivate(form, statusEl) {
     const saveBody = { ...extra, ...payload };
     if (!saveBody.llm_api_key) delete saveBody.llm_api_key;
     if (!payload.llm_api_key) delete payload.llm_api_key;
-    await api("/api/settings", { method: "PUT", body: JSON.stringify(saveBody) });
+    const saved = await api("/api/settings", { method: "PUT", body: JSON.stringify(saveBody) }).catch((error) => {
+      throw error;
+    });
+    if (saved && saved.llm_base_url && form.llm_base_url) form.llm_base_url.value = saved.llm_base_url;
     const result = await api("/api/settings/test", { method: "POST", body: JSON.stringify(payload) });
-    if (result.ok && result.mode === "cloud") {
+    if (result.base_url && form.llm_base_url) form.llm_base_url.value = result.base_url;
+    else if (result.provider === "gemini" && form.llm_base_url) form.llm_base_url.value = DEFAULT_GEMINI_BASE;
+    if (result.ok && result.mode === "cloud" && result.state === "CONNECTED") {
       localStorage.removeItem("krypton.skipCloud");
       if (result.model && form.llm_model) form.llm_model.value = result.model;
-      if (result.provider === "gemini" && form.llm_base_url) form.llm_base_url.value = DEFAULT_GEMINI_BASE;
       setApiStatus(statusEl, "ok", result.message || "✓ CLOUD AI CONNECTED");
       showApiSetup(false);
       setCloudBanner(true);
@@ -2894,14 +2948,31 @@ async function testAndActivate(form, statusEl) {
       await loadHealth();
       return result;
     }
-    setApiStatus(statusEl, "bad", result.message || result.detail || "Cloud AI request failed. See the HTTP error above.");
-    showApiSetup(true);
-    setCloudBanner(false);
+    const warn = result.kind === "quota" || result.state === "RATE_LIMITED" || result.state === "NETWORK_ERROR";
+    setApiStatus(statusEl, warn ? "warn" : "bad", result.message || "Cloud AI request failed.");
+    if (result.kind === "quota" || result.state === "RATE_LIMITED") {
+      showApiSetup(false);
+    } else {
+      showApiSetup(true);
+      setCloudBanner(false);
+    }
+    await loadHealth();
     return result;
   } catch (error) {
-    setApiStatus(statusEl, "bad", error.message || "Cloud AI request failed.");
+    const text = error.message || "Cloud AI request failed.";
+    setApiStatus(statusEl, /Invalid Base URL/i.test(text) ? "bad" : "bad", text);
+    if (form.llm_base_url && form.llm_base_url.value) validateBaseUrlField(form, statusEl);
     return { ok: false };
   }
+}
+
+function changeApiKey(form, statusEl) {
+  if (form && form.llm_api_key) {
+    form.llm_api_key.value = "";
+    form.llm_api_key.placeholder = "Paste a new API key";
+    form.llm_api_key.focus();
+  }
+  setApiStatus(statusEl, "", "Paste a new API key, then tap Test Connection. The current key stays saved until you save a replacement.");
 }
 
 function collectSettingsExtras(form) {
@@ -2922,6 +2993,11 @@ function bindApiForm(form, statusEl) {
   form.dataset.bound = "1";
   if (form.preset) {
     form.preset.onchange = () => applyPresetToForm(form, form.preset.value);
+  }
+  if (form.llm_base_url) {
+    const rewrite = () => validateBaseUrlField(form, statusEl);
+    form.llm_base_url.addEventListener("blur", rewrite);
+    form.llm_base_url.addEventListener("paste", () => setTimeout(rewrite, 0));
   }
   form.onsubmit = async (event) => {
     event.preventDefault();
@@ -2962,7 +3038,20 @@ async function renderSettings() {
   state.reduceMotion = !!data.reduce_motion;
   document.body.classList.toggle("reduce-motion", state.reduceMotion);
   const label = document.getElementById("settings-provider-label");
-  if (label) label.textContent = data.llm_configured ? "Cloud" : "Local";
+  if (label) {
+    const stateMap = {
+      CONNECTED: "CONNECTED",
+      RATE_LIMITED: "RATE LIMITED",
+      AUTH_ERROR: "AUTH ERROR",
+      MODEL_ERROR: "MODEL ERROR",
+      NETWORK_ERROR: "NETWORK ERROR",
+      CONNECTING: "CONNECTING",
+      LOCAL_MODE: "LOCAL",
+      NOT_CONFIGURED: "LOCAL",
+      FAILED: "FAILED",
+    };
+    label.textContent = stateMap[data.cloud_state] || "LOCAL";
+  }
   if (!form) {
     root.innerHTML = "<p class='muted'>Settings form failed to load.</p>";
     return;
@@ -2997,13 +3086,21 @@ async function renderSettings() {
   }
   const intro = form.querySelector(".api-panel .muted");
   if (intro) {
-    intro.textContent = data.llm_configured
-      ? "Cloud AI is connected. You can replace the key without rebuilding the APK."
-      : "Cloud AI is not configured. Enter your provider, API key and model to activate it.";
+    if (data.cloud_state === "CONNECTED") {
+      intro.textContent = "Cloud AI is connected. You can replace the key without rebuilding the APK.";
+    } else if (data.cloud_state === "RATE_LIMITED") {
+      intro.textContent = "Gemini quota/rate limit reached. The saved API key is kept. Tap Test connection again after the quota resets, or Change API to use a different key.";
+    } else if (data.cloud_state === "AUTH_ERROR") {
+      intro.textContent = "Authentication failed. Tap Change API to paste a different key, then Test connection.";
+    } else {
+      intro.textContent = "Cloud AI stays LOCAL until Test Connection succeeds against the selected Gemini model.";
+    }
   }
   bindApiForm(form, document.getElementById("test-provider-out"));
   const testBtn = document.getElementById("test-provider");
   if (testBtn) testBtn.onclick = () => testAndActivate(form, document.getElementById("test-provider-out"));
+  const changeBtn = document.getElementById("change-api");
+  if (changeBtn) changeBtn.onclick = () => changeApiKey(form, document.getElementById("test-provider-out"));
 }
 
 document.getElementById("new-session").onclick = startNewSession;
@@ -3145,7 +3242,7 @@ async function boot() {
   const hash = location.hash.replace(/^#/, "");
   setView(TITLES[hash] && hash !== "command" ? hash : "chat");
   bindCloudSetupChrome();
-  setTimeout(() => maybeShowApiSetup(!!settings.llm_configured), 1600);
+  setTimeout(() => maybeShowApiSetup(settings.cloud_state === "CONNECTED" || !!settings.llm_api_key_set), 1600);
 }
 
 async function hydrateApiSetupForm(form) {

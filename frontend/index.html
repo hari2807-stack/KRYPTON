@@ -6,7 +6,7 @@
     <meta name="description" content="KRYPTON personal AI assistant" />
     <title>KRYPTON</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/assets/styles.css?v=29.0.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=30.0.0" />
   </head>
   <body>
     <div id="startup" class="startup" role="dialog" aria-label="KRYPTON startup">
@@ -53,10 +53,12 @@
               <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
               <option value="gemini-3-flash-preview">gemini-3-flash-preview</option>
               <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+              <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite</option>
+              <option value="gemini-flash-latest">gemini-flash-latest</option>
             </select>
           </label>
           <label class="field">Base URL
-            <input name="llm_base_url" id="api-setup-url" placeholder="Automatic / Optional" value="https://generativelanguage.googleapis.com/v1beta" />
+            <input name="llm_base_url" id="api-setup-url" placeholder="https://generativelanguage.googleapis.com/v1beta" value="https://generativelanguage.googleapis.com/v1beta" />
           </label>
           <p id="api-setup-status" class="api-status" role="status">Cloud AI is not configured.</p>
           <div class="modal-actions api-actions">
@@ -155,7 +157,7 @@
                   <span id="jarvis-avatar-state" class="avatar-state-text">ready</span>
                 </div>
                 <aside class="version-card glass">
-                  <div>VERSION 29.0.0</div>
+                  <div>VERSION 30.0.0</div>
                   <div>MODEL: <span id="model-name">KRYPTON CORE</span></div>
                   <div>STATUS: <b id="ai-status">NOT CONFIGURED</b></div>
                 </aside>
@@ -263,7 +265,7 @@
               <form id="settings-form" class="settings-form api-form" autocomplete="off">
                 <section class="api-panel panel">
                   <h2>AI / API</h2>
-                  <p class="muted">Cloud AI is not configured until you save a key. Distinct states: not configured, connecting, connected, degraded, failed, local.</p>
+                  <p class="muted">Cloud AI stays LOCAL until Test Connection succeeds. States: LOCAL, CONNECTING, CONNECTED, RATE LIMITED, AUTH ERROR, MODEL ERROR, NETWORK ERROR.</p>
                   <label class="field">AI Provider
                     <select name="preset" id="settings-preset">
                       <option value="gemini" selected>Google Gemini</option>
@@ -283,14 +285,17 @@
                       <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
                       <option value="gemini-3-flash-preview">gemini-3-flash-preview</option>
                       <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+                      <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite</option>
+                      <option value="gemini-flash-latest">gemini-flash-latest</option>
                     </select>
                   </label>
                   <label class="field">Base URL
-                    <input name="llm_base_url" id="settings-url" placeholder="Automatic / Optional" value="https://generativelanguage.googleapis.com/v1beta" />
+                    <input name="llm_base_url" id="settings-url" placeholder="https://generativelanguage.googleapis.com/v1beta" value="https://generativelanguage.googleapis.com/v1beta" />
                   </label>
                   <p id="test-provider-out" class="api-status" role="status"></p>
                   <div class="row api-actions">
                     <button id="test-provider" type="button">Test connection</button>
+                    <button id="change-api" type="button">Change API</button>
                     <button id="save-activate" class="primary-btn" type="submit">Save &amp; Activate</button>
                   </div>
                 </section>
@@ -314,7 +319,7 @@
                 <h2>Appearance</h2>
                 <label class="field check"><input name="reduce_motion" type="checkbox" /> Reduce motion</label>
                 <h2>About</h2>
-                <p class="muted">KRYPTON 29.0.0. API keys stay in Android Keystore-backed storage and are never packed into the APK.</p>
+                <p class="muted">KRYPTON 30.0.0. API keys stay in Android Keystore-backed storage and are never packed into the APK.</p>
                 <h2>Developer</h2>
                 <label class="field check"><input name="developer_mode" type="checkbox" /> Developer Mode (diagnostics)</label>
                 <div id="developer-extra" hidden>
@@ -382,8 +387,8 @@
     <button id="voice-input-btn" type="button" hidden>Voice</button>
     <button id="voice-output-btn" type="button" hidden>TTS</button>
 
-    <script src="/assets/js/signal.js?v=29.0.0"></script>
-    <script src="/assets/js/hands.js?v=29.0.0"></script>
-    <script src="/assets/app.js?v=29.0.0"></script>
+    <script src="/assets/js/signal.js?v=30.0.0"></script>
+    <script src="/assets/js/hands.js?v=30.0.0"></script>
+    <script src="/assets/app.js?v=30.0.0"></script>
   </body>
 </html>

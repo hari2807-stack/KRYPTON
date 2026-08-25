@@ -395,6 +395,7 @@ input, textarea, select {
 .api-status { min-height: 1.4em; font-weight: 600; }
 .api-status.testing { color: var(--accent); }
 .api-status.ok { color: var(--ok); }
+.api-status.warn { color: #e0c56b; }
 .api-status.bad { color: var(--danger); }
 .api-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 .primary-btn { background: rgba(79,210,255,.18); border-color: var(--accent); color: var(--text); }

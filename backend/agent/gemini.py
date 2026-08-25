@@ -107,7 +107,9 @@ def canonicalize_gemini_model(model: str | None) -> str:
 
 def normalize_gemini_base(url: str | None) -> str:
     """Return the Gemini API root such as https://host/v1beta, never .../v1beta/v1beta."""
-    raw = (url or "").strip() or DEFAULT_GEMINI_BASE
+    from .api_config import sanitize_llm_base_url
+
+    raw = sanitize_llm_base_url(url or "") or (url or "").strip() or DEFAULT_GEMINI_BASE
     parsed = urlparse(raw)
     path = parsed.path or ""
     # Repair truncated UI values like /v1be or /v1bet.

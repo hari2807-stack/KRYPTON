@@ -20,11 +20,17 @@ from .agent.api_config import (
     CLOUD_CONNECTED,
     CLOUD_FAILED,
     CLOUD_LOCAL_MODE,
+    CLOUD_MODEL_ERROR,
     CLOUD_NOT_CONFIGURED,
+    CLOUD_RATE_LIMITED,
+    INVALID_BASE_URL,
     cloud_ai_state,
+    friendly_provider_message,
     infer_provider,
     sanitize_llm_base_url,
+    state_for_error_kind,
     state_label,
+    validate_llm_base_url,
 )
 from .agent.llm import LLMClient
 from .agent.operator import DEFAULT_POLICY, OPERATOR_STATES, merge_policy
@@ -73,6 +79,15 @@ class KryptonApi:
         self.agent = KryptonAgent(self.ctx)
         self.embedded = os.environ.get("KRYPTON_EMBEDDED", "").strip().lower() in {"1", "true", "yes"}
 
+    def _remembered_cloud_state(self) -> str | None:
+        try:
+            return str(self.ctx.settings_file.load().get("cloud_last_state") or "") or None
+        except Exception:
+            return None
+
+    def _cloud_state(self, **kwargs: Any) -> str:
+        return cloud_ai_state(self.settings, last_state=self._remembered_cloud_state(), **kwargs)
+
     def android_health_flags(self) -> dict[str, Any]:
         controller = getattr(self.ctx, "android", None)
         return {
@@ -90,8 +105,8 @@ class KryptonApi:
             "status": "ok",
             "version": __version__,
             "llm_configured": settings.llm_configured,
-            "cloud_state": cloud_ai_state(settings),
-            "cloud_state_label": state_label(cloud_ai_state(settings)),
+            "cloud_state": self._cloud_state(),
+            "cloud_state_label": state_label(self._cloud_state()),
             "model": settings.llm_model if settings.llm_configured else "krypton-local-reasoner",
             "search_enabled": settings.search_enabled,
             "tools": [tool.name for tool in ctx.tools.list()],
@@ -493,14 +508,21 @@ class KryptonApi:
         settings = self.settings
         saved = self.ctx.settings_file.load()
         key = settings.llm_api_key.strip()
+        cleaned_url, _err = validate_llm_base_url(settings.llm_base_url)
+        display_url = cleaned_url or sanitize_llm_base_url(settings.llm_base_url) or settings.llm_base_url
+        from .agent.gemini import is_gemini_settings, normalize_gemini_base
+
+        if is_gemini_settings(settings) and display_url:
+            display_url = normalize_gemini_base(display_url)
+        state = self._cloud_state()
         return {
             "version": __version__,
             "llm_configured": settings.llm_configured,
-            "cloud_state": cloud_ai_state(settings),
-            "cloud_state_label": state_label(cloud_ai_state(settings)),
+            "cloud_state": state,
+            "cloud_state_label": state_label(state),
             "llm_api_key_set": bool(key),
             "llm_api_key_preview": ("••••" + key[-4:]) if len(key) >= 4 else ("set" if key else ""),
-            "llm_base_url": settings.llm_base_url,
+            "llm_base_url": display_url,
             "llm_model": settings.llm_model,
             "search_enabled": settings.search_enabled,
             "appearance": saved.get("appearance", "command-dark"),
@@ -528,9 +550,16 @@ class KryptonApi:
         settings = self.settings
         if api_key is not None:
             settings.llm_api_key = str(api_key).strip()
-        cleaned = sanitize_llm_base_url(base_url if base_url is not None else settings.llm_base_url)
-        if cleaned:
-            settings.llm_base_url = cleaned
+        if base_url is not None:
+            cleaned, error = validate_llm_base_url(base_url)
+            if error:
+                raise ApiError(400, error)
+            if cleaned:
+                settings.llm_base_url = cleaned
+        else:
+            cleaned = sanitize_llm_base_url(settings.llm_base_url)
+            if cleaned:
+                settings.llm_base_url = cleaned
         if model is not None and str(model).strip():
             settings.llm_model = str(model).strip()
         inferred = infer_provider(provider if provider is not None else settings.llm_provider, settings.llm_base_url, settings.llm_model)
@@ -609,6 +638,7 @@ class KryptonApi:
             saved["cloud_ai_enabled"] = False
             saved["llm_provider"] = "local-reasoner"
             saved["local_only"] = True
+            saved["cloud_last_state"] = CLOUD_LOCAL_MODE
             self.ctx.settings_file.save(saved)
             self.agent.llm = LLMClient(settings)
             return {
@@ -627,12 +657,29 @@ class KryptonApi:
         if body.get("llm_provider"):
             applied = True
         if applied:
-            self._apply_llm_endpoint(
-                provider=body.get("llm_provider"),
-                base_url=body.get("llm_base_url"),
-                model=body.get("llm_model"),
-                api_key=body.get("llm_api_key"),
-            )
+            try:
+                self._apply_llm_endpoint(
+                    provider=body.get("llm_provider"),
+                    base_url=body.get("llm_base_url"),
+                    model=body.get("llm_model"),
+                    api_key=body.get("llm_api_key"),
+                )
+            except ApiError as exc:
+                message = str(exc.detail or INVALID_BASE_URL)
+                return {
+                    "ok": False,
+                    "cloud": False,
+                    "mode": "error",
+                    "state": CLOUD_MODEL_ERROR,
+                    "kind": "invalid_url",
+                    "message": message,
+                    "status": message,
+                    "detail": "",
+                    "provider": settings.llm_provider,
+                    "model": settings.llm_model,
+                    "base_url": settings.llm_base_url,
+                    "latency_ms": 0,
+                }
             settings.cloud_ai_enabled = True
             if settings.llm_provider == "local-reasoner":
                 settings.llm_provider = "auto"
@@ -687,6 +734,7 @@ class KryptonApi:
             saved["llm_provider"] = settings.llm_provider
             saved["cloud_ai_enabled"] = True
             saved["local_only"] = False
+            saved["cloud_last_state"] = CLOUD_CONNECTED
             self.ctx.settings_file.save(saved)
             self.agent.llm = LLMClient(settings)
             working = settings.llm_model
@@ -695,11 +743,14 @@ class KryptonApi:
                 message = f"✓ CLOUD AI CONNECTED using {working}."
             return {
                 "ok": True,
+                "cloud": True,
                 "mode": "cloud",
                 "state": CLOUD_CONNECTED,
                 "message": message,
+                "status": message,
                 "provider": result.get("provider") or settings.llm_provider or "openai-compatible",
                 "model": working,
+                "base_url": settings.llm_base_url,
                 "sample": sample,
                 "streaming": stream_ok,
                 "tools": tools_ok,
@@ -712,37 +763,35 @@ class KryptonApi:
             if not kind:
                 kind, _retry = infer_llm_error_kind(str(exc), status)
             detail = redact(str(exc))[:400]
-            disable = kind == "auth"
+            state = state_for_error_kind(kind)
+            message = friendly_provider_message(kind, status)
+            # Never drop a saved key for quota / network / model / server errors.
+            # Auth failures disable cloud use but keep the stored key for Test Again.
             if kind == "auth":
-                message = (
-                    f"The API key was rejected by the provider"
-                    f"{f' (HTTP {status})' if status else ''}. {detail}"
-                )
-            elif kind == "not_found":
-                message = (
-                    f"That model is not available for this key. {detail} "
-                    "Choose another model. The API key itself may still be valid."
-                )
-            elif kind == "quota":
-                message = f"Provider quota exceeded{f' (HTTP {status})' if status else ''}. {detail}"
-            elif kind == "network":
-                message = f"Could not reach the provider{f' (HTTP {status})' if status else ''}: {detail}"
-            else:
-                message = f"Cloud AI request failed{f' (HTTP {status})' if status else ''}: {detail}"
-            if disable:
                 settings.cloud_ai_enabled = False
-                saved = self.ctx.settings_file.load()
-                saved["cloud_ai_enabled"] = False
-                self.ctx.settings_file.save(saved)
-                self.agent.llm = LLMClient(settings)
+            saved = self.ctx.settings_file.load()
+            if settings.llm_api_key:
+                saved["llm_api_key"] = settings.llm_api_key
+            saved["llm_base_url"] = settings.llm_base_url
+            saved["llm_model"] = settings.llm_model
+            saved["llm_provider"] = settings.llm_provider
+            saved["cloud_ai_enabled"] = settings.cloud_ai_enabled
+            saved["cloud_last_state"] = state
+            self.ctx.settings_file.save(saved)
+            self.agent.llm = LLMClient(settings)
             return {
                 "ok": False,
+                "cloud": False,
                 "mode": "error",
-                "state": CLOUD_FAILED,
+                "state": state,
                 "kind": kind,
                 "message": message,
+                "status": message,
                 "detail": detail,
                 "http_status": status,
+                "provider": settings.llm_provider,
+                "model": settings.llm_model,
+                "base_url": settings.llm_base_url,
             }
 
     def ingest_attachment(self, body: dict[str, Any]) -> dict[str, Any]:

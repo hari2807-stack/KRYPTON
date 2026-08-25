@@ -52,6 +52,8 @@ def infer_llm_error_kind(message: str, status_code: int | None = None) -> tuple[
         return "auth", False
     if status == 429 or "resource_exhausted" in text or "quota" in text or "rate limit" in text:
         return "quota", False
+    if status >= 500:
+        return "server", True
     if (
         status == 404
         or "not_found" in text

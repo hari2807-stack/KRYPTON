@@ -426,7 +426,26 @@ def describe_image_with_cloud(ctx: Any, filename: str, payload: bytes, mime: str
     ]
     try:
         result = client.chat([{"role": "user", "content": content}], [])
-    except Exception:
+    except Exception as exc:
+        text = str(exc).lower()
+        if any(
+            token in text
+            for token in (
+                "does not support",
+                "inline data",
+                "inlinedata",
+                "image input",
+                "unsupported mime",
+                "invalid mime",
+                "multimodal",
+            )
+        ):
+            return {
+                "status": "error",
+                "vision": "unsupported",
+                "description": "Current Gemini model does not support image understanding.",
+                "summary": "Current Gemini model does not support image understanding.",
+            }
         return None
     text = str(result.get("content") or "").strip()
     if not text:

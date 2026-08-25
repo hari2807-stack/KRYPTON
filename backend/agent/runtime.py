@@ -105,4 +105,18 @@ class AgentContext:
             saved["llm_base_url"] = self.settings.llm_base_url
             saved["llm_model"] = self.settings.llm_model
             self.settings_file.save(saved)
+        else:
+            from .api_config import sanitize_llm_base_url, validate_llm_base_url
+
+            cleaned, error = validate_llm_base_url(self.settings.llm_base_url)
+            if cleaned and cleaned != self.settings.llm_base_url:
+                self.settings.llm_base_url = cleaned
+                saved["llm_base_url"] = cleaned
+                self.settings_file.save(saved)
+            elif error and self.settings.llm_base_url:
+                extracted = sanitize_llm_base_url(self.settings.llm_base_url)
+                if extracted:
+                    self.settings.llm_base_url = extracted
+                    saved["llm_base_url"] = extracted
+                    self.settings_file.save(saved)
 

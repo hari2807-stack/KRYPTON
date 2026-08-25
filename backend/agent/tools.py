@@ -519,8 +519,7 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
                     result["vision"] = "unavailable"
                     result["summary"] = (
                         f"I loaded `{filename or path}` as an image. "
-                        "The current model did not return a vision description. "
-                        "I will not invent objects in the photo."
+                        "Current Gemini model does not support image understanding."
                     )
             return result
         raw = (content or "").encode("utf-8", errors="ignore")

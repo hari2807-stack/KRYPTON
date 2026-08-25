@@ -216,12 +216,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/health")
     def health() -> dict[str, Any]:
+        last_state = None
+        try:
+            last_state = str(ctx.settings_file.load().get("cloud_last_state") or "") or None
+        except Exception:
+            last_state = None
+        state = cloud_ai_state(settings, last_state=last_state)
         return {
             "status": "ok",
             "version": __version__,
             "llm_configured": settings.llm_configured,
-            "cloud_state": cloud_ai_state(settings),
-            "cloud_state_label": state_label(cloud_ai_state(settings)),
+            "cloud_state": state,
+            "cloud_state_label": state_label(state),
             "model": settings.llm_model if settings.llm_configured else "krypton-local-reasoner",
             "search_enabled": settings.search_enabled,
             "tools": [tool.name for tool in ctx.tools.list()],
@@ -667,7 +673,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.put("/api/settings")
     def update_settings(body: SettingsUpdateRequest) -> dict[str, Any]:
-        return _api().update_settings(body.model_dump(exclude_none=True))
+        try:
+            return _api().update_settings(body.model_dump(exclude_none=True))
+        except ApiError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     @app.post("/api/settings/test")
     def test_settings(body: SettingsTestRequest = Body(default_factory=SettingsTestRequest)) -> dict[str, Any]:
