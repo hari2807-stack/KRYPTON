@@ -1944,6 +1944,8 @@ class LocalReasoner:
                 chosen = ""
             if chosen:
                 steps.append({"name": "analyze_file", "arguments": {"path": chosen}})
+            else:
+                steps.append({"name": "analyze_file", "arguments": {"path": "", "filename": ""}})
 
         # Phase 17: Coding Agent commands
         # "create a python file", "create a file", "make a python file"
