@@ -313,7 +313,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(200, api.update_settings(self._read_json()))
             return True
         if method == "POST" and path == "/api/settings/test":
-            self._send_json(200, api.test_provider())
+            self._send_json(200, api.test_provider(self._read_json()))
             return True
         if method == "POST" and path == "/api/attachments":
             self._send_json(200, api.ingest_attachment(self._read_json()))
@@ -334,6 +334,9 @@ class _Handler(BaseHTTPRequestHandler):
             return True
         if method == "POST" and path == "/api/scene/select":
             self._send_json(200, api.scene_select(self._read_json().get("target") or ""))
+            return True
+        if method == "POST" and path == "/api/scene/edit":
+            self._send_json(200, api.scene_edit(self._read_json()))
             return True
         if method == "POST" and path == "/api/chat":
             body = self._read_json()

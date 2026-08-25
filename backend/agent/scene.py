@@ -56,6 +56,7 @@ KIND_ALIASES = {
     "missile": "rocket",
     "spaceship": "spaceship",
     "starship": "spaceship",
+    "spacecraft": "spaceship",
     "house": "house",
     "home": "house",
     "cottage": "house",
@@ -76,18 +77,28 @@ KIND_ALIASES = {
     "atom": "molecule",
     "chemistry": "molecule",
     "satellite": "satellite",
-    "sat": "satellite",
+    "saturn": "earth",
     "human": "human",
     "person": "human",
     "man": "human",
+    "woman": "human",
     "body": "human",
     "dinosaur": "dinosaur",
     "dino": "dinosaur",
     "t rex": "dinosaur",
     "trex": "dinosaur",
+    "pen": "pen",
+    "pencil": "pen",
+    "moon": "moon",
+    "luna": "moon",
+    "brain": "brain",
+    "mind": "brain",
     "machine": "machine",
     "gadget": "machine",
     "contraption": "machine",
+    "drone": "drone",
+    "quadcopter": "drone",
+    "uav": "drone",
 }
 
 SPAWN_KINDS = {
@@ -122,6 +133,10 @@ SPAWN_KINDS = {
     "human",
     "dinosaur",
     "machine",
+    "pen",
+    "moon",
+    "brain",
+    "drone",
 }
 
 PART_NAMES = (
@@ -186,12 +201,21 @@ def normalize_kind(name: str) -> str:
         return KIND_ALIASES[raw]
     if raw in SPAWN_KINDS:
         return raw
-    for key, mapped in KIND_ALIASES.items():
-        if key in raw:
+    tokens = [part for part in raw.split("_") if part]
+    for token in tokens:
+        if token in KIND_ALIASES:
+            return KIND_ALIASES[token]
+        if token in SPAWN_KINDS:
+            return token
+    ranked = sorted(
+        [(key, mapped) for key, mapped in KIND_ALIASES.items() if len(key) >= 4]
+        + [(kind, kind) for kind in SPAWN_KINDS if len(kind) >= 4],
+        key=lambda item: len(item[0]),
+        reverse=True,
+    )
+    for key, mapped in ranked:
+        if re.search(rf"(^|_){re.escape(key)}(_|$)", raw):
             return mapped
-    for kind in SPAWN_KINDS:
-        if kind in raw:
-            return kind
     return raw or "model"
 
 
@@ -1396,6 +1420,8 @@ def _is_device_request(lower: str) -> bool:
     return bool(
         re.search(r"\b(flashlight|torch|volume|brightness|wi-?fi|bluetooth|hotspot|tethering)\b", lower)
         or re.search(r"\bopen\b.{0,24}\b(settings|youtube|github|chrome|maps|gmail)\b", lower)
+        or re.search(r"\b(youtube|yt)\b.{0,12}\b(kholo|khol|chalao)\b", lower)
+        or re.search(r"\b(kholo|khol|chalao)\b.{0,12}\b(youtube|yt)\b", lower)
         or re.search(r"\b(device status|phone status)\b", lower)
     )
 
@@ -1500,11 +1526,9 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
         name, kind = spawn_match
         args = {"name": name, "category": "model", "scale": 1.0, "color": _color_from_text(lower) or "#5fe0a5"}
         hologram_create = bool(re.search(r"\b(hologram|holographic)\b", lower) or re.search(r"\bbring\b", lower))
-        if hologram_create:
-            steps.append({"name": "search_3d_asset", "arguments": {"query": f"{name} glb gltf 3d model"}})
-            steps.append({"name": "import_3d_asset", "arguments": {"name": name, "kind": kind}})
-        else:
-            steps.append({"name": "display_3d_object", "arguments": args})
+        steps.append({"name": "display_3d_object", "arguments": args})
+        if hologram_create or re.search(r"\bhologram|holographic\b", lower):
+            steps[-1]["arguments"]["category"] = "hologram"
         if re.search(r"\brotat", lower) and not re.search(r"\b(beside|next to|behind|in front)\b", lower):
             steps.append({"name": "edit_3d_scene", "arguments": {"op": "animate", "animation": "rotate"}})
         if hologram_create or re.search(r"\bhologram|holographic\b", lower):
@@ -1723,7 +1747,8 @@ _KIND_TOKEN_RE = re.compile(
     r"\b(train|locomotive|engine|earth|globe|planet|dna|helix|galaxy|solar(?:\s+system)?|"
     r"particle(?:s|\s+galaxy)?|rocket|house|home|motorcycle|motorbike|bike|turbine|"
     r"car|cube|sphere|pyramid|cylinder|torus|robot|building|tree|airplane|boat|model|mesh|object|"
-    r"phone|smartphone|chair|heart|molecule|satellite|human|person|dinosaur|dino|spaceship|starship|machine)\b"
+    r"phone|smartphone|chair|heart|molecule|satellite|human|person|dinosaur|dino|spaceship|starship|spacecraft|machine|"
+    r"pen|pencil|moon|brain|atom|saturn)\b"
 )
 _GENERIC_KINDS = {"model", "mesh", "object"}
 _SUBJECT_STOPWORDS = {
@@ -1768,7 +1793,7 @@ def _extract_subject(lower: str) -> str:
         specific = [kind for kind in kinds if kind not in _GENERIC_KINDS]
         return specific[-1] if specific else kinds[-1]
     match = re.search(
-        r"\b(?:show(?: me)?|display|render|spawn|create|make|build|view|load|bring)\s+(?:me\s+)?(?:a|an|the)?\s+(.+)$",
+        r"\b(?:show(?: me)?|display|render|spawn|create|make|build|view|load|bring|bana|banao|banana)\s+(?:me\s+)?(?:a|an|the)?\s+(.+)$",
         lower,
     )
     if not match:
@@ -1816,7 +1841,11 @@ def _mentioned_target(lower: str, scene: SceneGraph | None) -> str:
 
 
 def _spawn_request(lower: str) -> tuple[str, str] | None:
-    if re.search(r"\b(show|display|render|spawn|create|view|load|place|bring|make|build)\b", lower) is None and "3d" not in lower:
+    create_verb = re.search(
+        r"\b(show|display|render|spawn|create|view|load|place|bring|make|build|bana|banao|banana|dikhao|dikha)\b",
+        lower,
+    )
+    if create_verb is None and "3d" not in lower and not re.search(r"\b(hologram|holographic)\b", lower):
         return None
     if re.search(r"\b(python|javascript)\s+file\b", lower) or _is_web_app_request(lower):
         return None
@@ -1829,7 +1858,7 @@ def _spawn_request(lower: str) -> tuple[str, str] | None:
     if kind and (
         "3d" in lower
         or hologram
-        or re.search(r"\b(show|display|render|spawn|create|view|load|place|bring)\b", lower)
+        or re.search(r"\b(show|display|render|spawn|create|view|load|place|bring|make|build|bana|banao|banana)\b", lower)
     ):
         # Avoid treating generic "make it larger" as spawn.
         if re.search(r"\b(make it|make the|change the|remove the|add another|show the)\b", lower) and selected_edit_language(lower):

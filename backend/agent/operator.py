@@ -45,7 +45,11 @@ READ_ONLY_TOOLS = {
     "read_article",
     "analyze_file",
     "scaffold_project",
+    "create_project",
+    "build_project",
+    "preview_project",
     "list_workspace",
+    "list_files",
     "read_file",
     "get_news",
     "display_3d_object",
@@ -55,11 +59,57 @@ READ_ONLY_TOOLS = {
     "device_status",
     "deny_sensitive_action",
 }
-LOW_RISK_TOOLS = {"remember", "device_control", "open_settings", "open_app", "open_url", "import_3d_asset"}
-MODIFY_TOOLS = {"forget", "write_file", "clear_memory"}
+LOW_RISK_TOOLS = {
+    "remember",
+    "device_control",
+    "open_settings",
+    "open_app",
+    "open_url",
+    "import_3d_asset",
+    "run_python",
+    "run_code",
+    "run_command",
+    "test_project",
+}
+MODIFY_TOOLS = {"forget", "write_file", "create_file", "edit_file", "clear_memory"}
 DESTRUCTIVE_TOOLS = {"delete_file"}
 
 RISK_RANK = {"READ_ONLY": 0, "LOW_RISK": 1, "MODIFY": 2, "DESTRUCTIVE": 3}
+
+TOOL_ACTIVITY_LABELS = {
+    "web_search": "SEARCHING",
+    "get_news": "SEARCHING",
+    "read_webpage": "READING",
+    "read_article": "READING",
+    "analyze_file": "READING",
+    "read_file": "READING",
+    "list_workspace": "READING",
+    "list_files": "READING",
+    "scaffold_project": "BUILDING",
+    "create_project": "BUILDING",
+    "build_project": "BUILDING",
+    "write_file": "WRITING",
+    "create_file": "WRITING",
+    "edit_file": "WRITING",
+    "run_python": "RUNNING",
+    "run_code": "RUNNING",
+    "run_command": "RUNNING",
+    "test_project": "RUNNING",
+    "preview_project": "PREVIEW",
+    "display_3d_object": "GENERATING",
+    "edit_3d_scene": "GENERATING",
+    "import_3d_asset": "GENERATING",
+    "run_scene_code": "GENERATING",
+    "search_3d_asset": "SEARCHING",
+    "open_app": "OPENING",
+    "open_url": "OPENING",
+    "open_settings": "OPENING",
+    "calculate": "CALCULATING",
+}
+
+
+def activity_label_for(name: str) -> str:
+    return TOOL_ACTIVITY_LABELS.get(name or "", "WORKING")
 
 
 def operator_state_for(status: str, override: str | None = None) -> str:
@@ -87,7 +137,7 @@ def classify_terminal(command: str) -> str:
         return "DESTRUCTIVE"
     if binary in {"ls", "pwd", "cat", "head", "wc"}:
         return "READ_ONLY"
-    if binary in {"git", "pytest", "python3"}:
+    if binary in {"git", "pytest", "python3", "python"}:
         return "LOW_RISK"
     return "MODIFY"
 
@@ -102,10 +152,38 @@ def classify_plan(steps: list[dict[str, Any]]) -> str:
     return level if steps else "READ_ONLY"
 
 
-def server_requires_approval(capability: str, tools: Any | None = None) -> bool:
-    """Server-derived gate. Planner/LLM cannot disable write/delete/destructive."""
+SAFE_WRITE_PREFIXES = ("projects/", "uploads/")
+SAFE_WRITE_ROOT_EXTS = {".py", ".html", ".htm", ".css", ".js", ".ts", ".json", ".md", ".txt", ".svg"}
+GATED_WRITE_PREFIXES = ("notes/",)
+
+
+def is_safe_workspace_write(path: str) -> bool:
+    rel = (path or "").strip().lstrip("/").replace("\\", "/")
+    if not rel or ".." in rel.split("/"):
+        return False
+    lower = rel.lower()
+    if lower.startswith(GATED_WRITE_PREFIXES) or lower == "notes":
+        return False
+    if lower.startswith(SAFE_WRITE_PREFIXES):
+        return True
+    if "/" not in rel:
+        suffix = ""
+        if "." in rel:
+            suffix = "." + rel.rsplit(".", 1)[-1].lower()
+        return suffix in SAFE_WRITE_ROOT_EXTS
+    return False
+
+
+def server_requires_approval(capability: str, tools: Any | None = None, arguments: dict[str, Any] | None = None) -> bool:
+    """Server-derived gate. Planner/LLM cannot disable delete/destructive or notes writes."""
     name = capability or ""
-    if name in {"write_file", "delete_file"}:
+    args = arguments or {}
+    if name == "delete_file":
+        return True
+    if name in {"write_file", "create_file", "edit_file"}:
+        path = str(args.get("path") or "")
+        if path and is_safe_workspace_write(path):
+            return False
         return True
     if name and classify_tool(name) == "DESTRUCTIVE":
         return True
@@ -115,6 +193,9 @@ def server_requires_approval(capability: str, tools: Any | None = None) -> bool:
         except Exception:
             spec = None
         if spec is not None and getattr(spec, "requires_approval", False):
+            if name in {"write_file", "create_file", "edit_file"}:
+                path = str(args.get("path") or "")
+                return not (path and is_safe_workspace_write(path))
             return True
     return False
 
@@ -127,7 +208,7 @@ def action_fingerprint(capability: str, arguments: dict[str, Any] | None = None)
 def approval_required_for(steps: list[dict[str, Any]], tools: Any | None = None) -> bool:
     for step in steps or []:
         name = step.get("name") or step.get("capability") or ""
-        if server_requires_approval(name, tools):
+        if server_requires_approval(name, tools, step.get("arguments") if isinstance(step, dict) else None):
             return True
     return False
 

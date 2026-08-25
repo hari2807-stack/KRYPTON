@@ -14,6 +14,7 @@
   let pinchActive = false;
   let lastPinch = null;
   let lastTwoHand = null;
+  let lastAngle = null;
 
   function dist(a, b) {
     if (!a || !b) return 999;
@@ -25,6 +26,15 @@
 
   function fingerExtended(lm, tip, pip) {
     return dist(lm[tip], lm[0]) > dist(lm[pip], lm[0]) * 1.12;
+  }
+
+  function isPinching(lm) {
+    return dist(lm[4], lm[8]) < PINCH_ON;
+  }
+
+  function palmAngle(lm) {
+    if (!lm || !lm[5] || !lm[17]) return 0;
+    return Math.atan2(lm[17].y - lm[5].y, lm[17].x - lm[5].x);
   }
 
   function isOpen(lm) {
@@ -63,8 +73,27 @@
     }
   }
 
+    let lastGestureAt = 0;
+    let lastGestureType = "";
+    let smoothDx = 0;
+    let smoothDy = 0;
+
   function emit(gesture) {
-    if (typeof onGesture === "function") onGesture(gesture);
+    if (!gesture || typeof onGesture !== "function") return;
+    const now = Date.now();
+    if (gesture.type === "none") {
+      if (lastGestureType === "none") return;
+      lastGestureType = "none";
+      onGesture(gesture);
+      return;
+    }
+    if (gesture.type === "open" && lastGestureType === "open" && now - lastGestureAt < 180) return;
+    if (gesture.type === "scale") {
+      if (now - lastGestureAt < 40) return;
+    }
+    lastGestureType = gesture.type;
+    lastGestureAt = now;
+    onGesture(gesture);
   }
 
   function fail(message) {
@@ -76,20 +105,30 @@
     if (!list.length) {
       pinchActive = false;
       lastPinch = null;
+      lastAngle = null;
       lastTwoHand = null;
       emit({ type: "none" });
       return;
     }
     if (list.length >= 2) {
-      const a = list[0][0];
-      const b = list[1][0];
-      const gap = dist(a, b);
-      if (lastTwoHand != null) {
-        emit({ type: "scale", delta: (lastTwoHand - gap) * 2.4 });
+      const left = list[0];
+      const right = list[1];
+      const bothPinch = isPinching(left) && isPinching(right);
+      if (bothPinch) {
+        const a = { x: (left[4].x + left[8].x) / 2, y: (left[4].y + left[8].y) / 2 };
+        const b = { x: (right[4].x + right[8].x) / 2, y: (right[4].y + right[8].y) / 2 };
+        const gap = dist(a, b);
+        if (lastTwoHand != null) {
+          const delta = (lastTwoHand - gap) * 2.4;
+          if (Math.abs(delta) > 0.008) emit({ type: "scale", delta });
+        }
+        lastTwoHand = gap;
+      } else {
+        lastTwoHand = null;
       }
-      lastTwoHand = gap;
       pinchActive = false;
       lastPinch = null;
+      lastAngle = null;
       return;
     }
     lastTwoHand = null;
@@ -101,12 +140,23 @@
       if (!pinchActive) {
         pinchActive = true;
         lastPinch = { x, y };
+        lastAngle = palmAngle(lm);
         emit({ type: "pinch", x, y });
       } else if (lastPinch) {
+        const angle = palmAngle(lm);
+        if (lastAngle != null) {
+          let degrees = ((angle - lastAngle) * 180) / Math.PI;
+          if (degrees > 180) degrees -= 360;
+          if (degrees < -180) degrees += 360;
+          if (Math.abs(degrees) > 4) emit({ type: "rotate", degrees });
+        }
+        lastAngle = angle;
+        smoothDx = smoothDx * 0.55 + (x - lastPinch.x) * 4.5 * 0.45;
+        smoothDy = smoothDy * 0.55 + (y - lastPinch.y) * 4.5 * 0.45;
         emit({
           type: "pinch-drag",
-          dx: (x - lastPinch.x) * 4.5,
-          dy: (y - lastPinch.y) * 4.5,
+          dx: smoothDx,
+          dy: smoothDy,
           x,
           y,
         });
@@ -117,7 +167,16 @@
     if (pinchActive && pinchDist > PINCH_OFF) {
       pinchActive = false;
       lastPinch = null;
+      lastAngle = null;
+      smoothDx = 0;
+      smoothDy = 0;
       emit({ type: "release" });
+      return;
+    }
+    const indexUp = fingerExtended(lm, 8, 6) && !fingerExtended(lm, 12, 10);
+    if (indexUp) {
+      emit({ type: "point", x: lm[8].x, y: lm[8].y });
+      return;
     }
     if (isOpen(lm)) emit({ type: "open" });
   }
@@ -178,6 +237,7 @@
     pinchActive = false;
     lastPinch = null;
     lastTwoHand = null;
+    lastAngle = null;
     loop();
   }
 
@@ -201,6 +261,7 @@
     pinchActive = false;
     lastPinch = null;
     lastTwoHand = null;
+    lastAngle = null;
   }
 
   window.KryptonHands = {

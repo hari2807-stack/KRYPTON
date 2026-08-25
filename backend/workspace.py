@@ -4,9 +4,13 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
+
+from .runtime import UNAVAILABLE as PYTHON_UNAVAILABLE
+from .runtime import embedded_android, execute_python_file, which_python
 
 ALLOWED_BINARIES = {
     "ls",
@@ -14,6 +18,7 @@ ALLOWED_BINARIES = {
     "cat",
     "head",
     "wc",
+    "python",
     "python3",
     "pytest",
     "git",
@@ -93,8 +98,19 @@ class Workspace:
             raise WorkspaceError("File is too large to edit")
         return {"path": rel, "content": target.read_text(encoding="utf-8", errors="replace")}
 
+    def read_bytes(self, rel: str, limit: int = 4_000_000) -> dict[str, Any]:
+        target = self.resolve(rel)
+        if not target.exists() or not target.is_file():
+            raise WorkspaceError("File not found")
+        size = target.stat().st_size
+        payload = target.read_bytes()[: max(1, int(limit))]
+        return {"path": rel, "bytes": payload, "size": size}
+
     def write_file(self, rel: str, content: str) -> dict[str, Any]:
         target = self.resolve(rel)
+        name = target.name
+        if " " in name and "." not in name:
+            raise WorkspaceError("Use a real filename such as calculator.py, not the chat prompt.")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
         return {"path": rel, "size": target.stat().st_size}
@@ -129,6 +145,20 @@ class Workspace:
         binary = Path(parts[0]).name
         if binary not in ALLOWED_BINARIES:
             raise WorkspaceError(f"Binary not allowed: {binary}")
+        if binary in {"python", "python3"}:
+            resolved = which_python()
+            if resolved:
+                parts = [resolved, *parts[1:]]
+            elif embedded_android() or not shutil.which(binary):
+                rel = parts[1] if len(parts) > 1 else "main.py"
+                extra = parts[2:]
+                result = execute_python_file(self.root, rel, extra, timeout=timeout)
+                result["command"] = command
+                if result.get("binary") is None and not result.get("executed"):
+                    result["stderr"] = result.get("stderr") or PYTHON_UNAVAILABLE
+                return result
+            else:
+                raise WorkspaceError(PYTHON_UNAVAILABLE)
         try:
             completed = subprocess.run(
                 parts,
@@ -139,6 +169,14 @@ class Workspace:
                 check=False,
                 env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
             )
+        except FileNotFoundError as exc:
+            if binary in {"python", "python3"}:
+                rel = parts[1] if len(parts) > 1 else "main.py"
+                extra = parts[2:]
+                result = execute_python_file(self.root, rel, extra, timeout=timeout)
+                result["command"] = command
+                return result
+            raise WorkspaceError(f"{binary} is unavailable on this build.") from exc
         except subprocess.TimeoutExpired as exc:
             raise WorkspaceError("Command timed out") from exc
         return {
@@ -164,3 +202,7 @@ class SettingsFile:
     def save(self, payload: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        try:
+            os.chmod(self.path, 0o600)
+        except OSError:
+            pass

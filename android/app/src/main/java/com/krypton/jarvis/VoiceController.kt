@@ -2,8 +2,12 @@ package com.krypton.jarvis
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -39,6 +43,8 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         private set
     @Volatile var ttsReady: Boolean = false
         private set
+    @Volatile var ttsEnabled: Boolean = false
+        private set
 
     private var destroyed = false
     private var listening = false
@@ -50,15 +56,19 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
     private var lastUtteranceId = ""
     private var restartAttempts = 0
     @Volatile private var speechLocale: Locale = Locale.US
+    @Volatile private var forceSpeak = false
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var hasAudioFocus = false
+    private var pendingSpeakText: String? = null
+    private var pendingSpeakForce = false
 
     fun attach(view: WebView) {
         webView = WeakReference(view)
     }
 
     fun create() {
-        val act = activityRef.get() ?: return
-        tts = TextToSpeech(act.applicationContext, this)
-        rebuildRecognizer()
+        // Do not create SpeechRecognizer or TTS until they are actually used.
+        // Holding either at Activity start pauses other apps' media on several OEMs.
     }
 
     fun onResume() {
@@ -71,6 +81,12 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
     fun onPause() {
         stopListeningInternal()
         pendingListen = false
+        destroyRecognizer()
+        stopSpeakingInternal()
+        abandonAudioFocus()
+        if (!voiceMode) {
+            releaseTtsIfIdle()
+        }
     }
 
     fun destroy() {
@@ -88,6 +104,7 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         } catch (_: Exception) {
         }
         tts = null
+        abandonAudioFocus()
         destroyRecognizer()
         webView = null
     }
@@ -96,6 +113,15 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         ttsReady = status == TextToSpeech.SUCCESS
         if (ttsReady) {
             applyTtsVoice(Locale.US)
+            try {
+                tts?.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+            } catch (_: Exception) {
+            }
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
                     main.post {
@@ -117,6 +143,18 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
                     main.post { finishSpeaking(utteranceId) }
                 }
             })
+            pendingSpeakText?.let { queued ->
+                val force = pendingSpeakForce
+                pendingSpeakText = null
+                pendingSpeakForce = false
+                speakInternal(queued, force)
+            }
+        } else {
+            pendingSpeakText = null
+            pendingSpeakForce = false
+            speaking = false
+            emitError("tts-unavailable", "Android TTS is not ready.")
+            emit("onSpeakDone", "true")
         }
         emitState(currentState())
         emitEngine()
@@ -159,8 +197,11 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
             processing = false
             if (!on) {
                 pendingListen = false
+                forceSpeak = false
                 stopListeningInternal()
                 stopSpeakingInternal()
+                destroyRecognizer()
+                abandonAudioFocus()
                 emitState("IDLE")
             } else {
                 if (!requestPermissionIfNeeded()) {
@@ -173,6 +214,7 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
                     emitState("IDLE")
                     return@post
                 }
+                ensureTts()
                 startListeningInternal()
             }
         }
@@ -200,7 +242,20 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
     }
 
     fun speakFromJs(text: String) {
-        main.post { speakInternal(text) }
+        main.post { speakInternal(text, false) }
+    }
+
+    fun speakForcedFromJs(text: String) {
+        main.post { speakInternal(text, true) }
+    }
+
+    fun setTtsEnabled(on: Boolean) {
+        main.post {
+            ttsEnabled = on
+            if (!on && !voiceMode) {
+                stopSpeakingInternal()
+            }
+        }
     }
 
     fun stopSpeakingFromJs() {
@@ -255,27 +310,30 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         }
     }
 
-    private fun speakInternal(text: String) {
+    private fun speakInternal(text: String, force: Boolean = false) {
         val clean = text.trim()
         processing = false
         stopListeningInternal()
-        if (clean.isEmpty()) {
+        forceSpeak = force
+        if (clean.isEmpty() || (!ttsEnabled && !voiceMode && !force)) {
             speaking = false
             emit("onSpeakDone", "true")
             autoListenAfterTts()
             return
         }
+        ensureTts()
         val engine = tts
         if (engine == null || !ttsReady) {
-            speaking = false
-            emitError("tts-unavailable", "Android TTS is not ready.")
-            emit("onSpeakDone", "true")
-            autoListenAfterTts()
+            pendingSpeakText = clean
+            pendingSpeakForce = force
+            speaking = true
+            emitState("SPEAKING")
             return
         }
         lastUtteranceId = UUID.randomUUID().toString()
         speaking = true
         emitState("SPEAKING")
+        requestTransientFocus()
         applyTtsVoice(localeForText(clean))
         val params = Bundle()
         val ok = try {
@@ -292,16 +350,20 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
 
     private fun stopSpeakingInternal() {
         speaking = false
+        forceSpeak = false
         try {
             tts?.stop()
         } catch (_: Exception) {
         }
+        if (!voiceMode && !listening) abandonAudioFocus()
     }
 
     private fun finishSpeaking(utteranceId: String?) {
         if (utteranceId != null && lastUtteranceId.isNotEmpty() && utteranceId != lastUtteranceId) return
         speaking = false
+        forceSpeak = false
         emit("onSpeakDone", "true")
+        if (!voiceMode) abandonAudioFocus()
         autoListenAfterTts()
     }
 
@@ -313,6 +375,66 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         emitState("IDLE")
         // after-tts: return to LISTENING only once utterance completion has fired.
         main.postDelayed({ startListeningInternal() }, 280)
+    }
+
+    private fun audioManager(): AudioManager? {
+        val act = activityRef.get() ?: return null
+        return act.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+
+    private fun requestTransientFocus() {
+        val am = audioManager() ?: return
+        if (hasAudioFocus) return
+        try {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(attrs)
+                .setAcceptsDelayedFocusGain(false)
+                .setWillPauseWhenDucked(false)
+                .setOnAudioFocusChangeListener { }
+                .build()
+            audioFocusRequest = req
+            hasAudioFocus = am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        } catch (_: Exception) {
+            hasAudioFocus = false
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val am = audioManager() ?: return
+        try {
+            val req = audioFocusRequest
+            if (req != null) am.abandonAudioFocusRequest(req)
+        } catch (_: Exception) {
+        }
+        audioFocusRequest = null
+        hasAudioFocus = false
+    }
+
+    private fun ensureTts() {
+        if (destroyed || tts != null) return
+        val act = activityRef.get() ?: return
+        ttsReady = false
+        tts = TextToSpeech(act.applicationContext, this)
+    }
+
+    private fun releaseTtsIfIdle() {
+        if (voiceMode || speaking) return
+        pendingSpeakText = null
+        pendingSpeakForce = false
+        try {
+            tts?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            tts?.shutdown()
+        } catch (_: Exception) {
+        }
+        tts = null
+        ttsReady = false
     }
 
     private fun rebuildRecognizer() {
@@ -490,6 +612,11 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         }
 
         @JavascriptInterface
+        fun speakForced(text: String?) {
+            speakForcedFromJs(text ?: "")
+        }
+
+        @JavascriptInterface
         fun stopSpeaking() {
             stopSpeakingFromJs()
         }
@@ -502,6 +629,11 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         @JavascriptInterface
         fun pause() {
             pauseFromJs()
+        }
+
+        @JavascriptInterface
+        fun setTtsEnabled(on: Boolean) {
+            this@VoiceController.setTtsEnabled(on)
         }
 
         @JavascriptInterface

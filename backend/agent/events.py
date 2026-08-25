@@ -29,6 +29,7 @@ _SECRET_PATTERNS = [
     re.compile(r"\b(AKIA[0-9A-Z]{16})\b"),
     re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"),
     re.compile(r"\bBearer\s+[a-zA-Z0-9_\-\.]{16,}\b", re.IGNORECASE),
+    re.compile(r"\b(AIza[0-9A-Za-z_\-]{20,})\b"),
 ]
 
 
@@ -76,8 +77,11 @@ def redact(value: Any) -> Any:
         return clean
     if isinstance(value, list):
         return [redact(item) for item in value]
-    if isinstance(value, str) and len(value) > 400:
-        return value[:400] + "…"
+    if isinstance(value, str):
+        cleaned = sanitize_secret_content(value)
+        if len(cleaned) > 400:
+            return cleaned[:400] + "…"
+        return cleaned
     return value
 
 

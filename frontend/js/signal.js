@@ -105,6 +105,10 @@
     const lines = [];
     const triangles = [];
     const t = type.toLowerCase();
+    const padded = ` ${t.replace(/[_-]+/g, " ")} `;
+    function typeHas(...words) {
+      return words.some((word) => padded.includes(` ${String(word).toLowerCase()} `));
+    }
     const parts = options.parts || {};
     function partOn(name, fallback = true) {
       if (options.isolate && options.isolate !== name) return false;
@@ -119,7 +123,7 @@
       return 1;
     }
 
-    if (t.includes("train") || t.includes("locomotive")) {
+    if (typeHas("train", "locomotive")) {
       const parts = options.parts || {};
       const isolate = options.isolate;
       const enginePart = parts.engine || {};
@@ -185,7 +189,7 @@
           });
         });
       }
-    } else if (t.includes("car") || t.includes("vehicle")) {
+    } else if (typeHas("car", "vehicle")) {
       if (partOn("body")) {
         pushBox(triangles, -s * 0.9, -s * 0.2, -s * 0.45, s * 0.9, s * 0.1, s * 0.45);
         pushBoxEdges(lines, -s * 0.9, -s * 0.2, -s * 0.45, s * 0.9, s * 0.1, s * 0.45);
@@ -211,7 +215,7 @@
           });
         });
       }
-    } else if (t.includes("robot") || t.includes("avatar")) {
+    } else if (typeHas("robot", "avatar")) {
       if (partOn("head")) {
         pushBox(triangles, -s * 0.2, s * 0.4, -s * 0.2, s * 0.2, s * 0.7, s * 0.2);
         pushBoxEdges(lines, -s * 0.2, s * 0.4, -s * 0.2, s * 0.2, s * 0.7, s * 0.2);
@@ -230,7 +234,7 @@
         pushBox(triangles, s * 0.12, -s * 0.7, -s * 0.1, s * 0.28, -s * 0.2, s * 0.1);
       }
       lines.push(0, s * 0.7, 0, 0, s * 0.9, 0);
-    } else if (t.includes("phone") || t.includes("smartphone")) {
+    } else if (typeHas("phone", "smartphone")) {
       if (partOn("body")) {
         pushBox(triangles, -s * 0.28, -s * 0.55, -s * 0.05, s * 0.28, s * 0.55, s * 0.05);
         pushBoxEdges(lines, -s * 0.28, -s * 0.55, -s * 0.05, s * 0.28, s * 0.55, s * 0.05);
@@ -242,7 +246,7 @@
       if (partOn("camera")) {
         pushBox(triangles, s * 0.12, s * 0.42, -s * 0.07, s * 0.2, s * 0.5, -s * 0.02);
       }
-    } else if (t.includes("chair")) {
+    } else if (typeHas("chair", "seat")) {
       if (partOn("seat")) {
         pushBox(triangles, -s * 0.4, s * 0.05, -s * 0.4, s * 0.4, s * 0.12, s * 0.4);
         pushBoxEdges(lines, -s * 0.4, s * 0.05, -s * 0.4, s * 0.4, s * 0.12, s * 0.4);
@@ -256,7 +260,7 @@
           pushBox(triangles, lx * s * 0.32, -s * 0.5, lz * s * 0.32, lx * s * 0.32 + s * 0.08, s * 0.05, lz * s * 0.32 + s * 0.08);
         });
       }
-    } else if (t.includes("dinosaur") || t.includes("dino")) {
+    } else if (typeHas("dinosaur", "dino", "trex")) {
       if (partOn("body")) {
         pushBox(triangles, -s * 0.55, -s * 0.05, -s * 0.22, s * 0.35, s * 0.28, s * 0.22);
         pushBoxEdges(lines, -s * 0.55, -s * 0.05, -s * 0.22, s * 0.35, s * 0.28, s * 0.22);
@@ -273,7 +277,7 @@
         pushBox(triangles, -s * 0.35, -s * 0.55, -s * 0.18, -s * 0.12, -s * 0.05, s * 0.0);
         pushBox(triangles, s * 0.0, -s * 0.55, -s * 0.18, s * 0.22, -s * 0.05, s * 0.0);
       }
-    } else if (t.includes("spaceship") || t.includes("starship")) {
+    } else if (typeHas("spaceship", "starship", "spacecraft")) {
       if (partOn("body")) {
         pushBox(triangles, -s * 0.7, -s * 0.16, -s * 0.22, s * 0.7, s * 0.16, s * 0.22);
         pushBoxEdges(lines, -s * 0.7, -s * 0.16, -s * 0.22, s * 0.7, s * 0.16, s * 0.22);
@@ -288,7 +292,7 @@
       if (partOn("engine")) {
         pushBox(triangles, -s * 0.85, -s * 0.12, -s * 0.12, -s * 0.68, s * 0.12, s * 0.12);
       }
-    } else if (t.includes("machine") || t.includes("gadget") || t.includes("contraption")) {
+    } else if (typeHas("machine", "gadget", "contraption")) {
       if (partOn("body")) {
         pushBox(triangles, -s * 0.45, -s * 0.25, -s * 0.35, s * 0.45, s * 0.35, s * 0.35);
         pushBoxEdges(lines, -s * 0.45, -s * 0.25, -s * 0.35, s * 0.45, s * 0.35, s * 0.35);
@@ -300,7 +304,7 @@
         pushBox(triangles, -s * 0.75, -s * 0.05, -s * 0.08, -s * 0.45, s * 0.22, s * 0.08);
         pushBox(triangles, s * 0.45, -s * 0.05, -s * 0.08, s * 0.75, s * 0.22, s * 0.08);
       }
-    } else if (t.includes("sphere") || t.includes("orb") || t.includes("planet") || t.includes("earth") || t.includes("globe")) {
+    } else if (typeHas("sphere", "orb", "planet", "earth", "globe", "saturn", "world")) {
       pushSphere(triangles, s);
       const rings = 6;
       for (let i = 0; i < rings; i++) {
@@ -313,7 +317,7 @@
           lines.push(Math.cos(a1) * r, y, Math.sin(a1) * r, Math.cos(a2) * r, y, Math.sin(a2) * r);
         }
       }
-    } else if (t.includes("pyramid")) {
+    } else if (typeHas("pyramid")) {
       const top = [0, s * 0.8, 0];
       const b0 = [-s * 0.6, -s * 0.4, -s * 0.6];
       const b1 = [s * 0.6, -s * 0.4, -s * 0.6];
@@ -327,7 +331,7 @@
       pushTri(triangles, ...top, ...b3, ...b0);
       pushTri(triangles, ...b0, ...b1, ...b2);
       pushTri(triangles, ...b0, ...b2, ...b3);
-    } else if (t.includes("cylinder")) {
+    } else if (typeHas("cylinder")) {
       for (let j = 0; j < 8; j++) {
         const a1 = (j * Math.PI) / 4;
         const a2 = ((j + 1) * Math.PI) / 4;
@@ -339,11 +343,11 @@
         pushTri(triangles, x1, s * 0.6, z1, x2, s * 0.6, z2, x2, -s * 0.6, z2);
         pushTri(triangles, x1, s * 0.6, z1, x2, -s * 0.6, z2, x1, -s * 0.6, z1);
       }
-    } else if (t.includes("building") || t.includes("tower")) {
+    } else if (typeHas("building", "tower")) {
       pushBox(triangles, -s * 0.4, -s * 0.6, -s * 0.4, s * 0.4, s * 0.9, s * 0.4);
       pushBoxEdges(lines, -s * 0.4, -s * 0.6, -s * 0.4, s * 0.4, s * 0.9, s * 0.4);
       lines.push(0, s * 0.9, 0, 0, s * 1.2, 0);
-    } else if (t.includes("tree")) {
+    } else if (typeHas("tree")) {
       pushBox(triangles, -s * 0.08, -s * 0.6, -s * 0.08, s * 0.08, 0, s * 0.08);
       pushBox(triangles, -s * 0.35, -s * 0.05, -s * 0.35, s * 0.35, s * 0.55, s * 0.35);
       lines.push(0, -s * 0.6, 0, 0, 0, 0);
@@ -356,7 +360,7 @@
           lines.push(Math.cos(a1) * lw, ly * s, Math.sin(a1) * lw, Math.cos(a2) * lw, ly * s, Math.sin(a2) * lw);
         }
       }
-    } else if (t.includes("dna") || t.includes("helix")) {
+    } else if (typeHas("dna", "helix")) {
       for (let i = 0; i < 28; i++) {
         const a1 = i * 0.45;
         const a2 = (i + 1) * 0.45;
@@ -370,7 +374,7 @@
           pushBox(triangles, Math.cos(a1) * r - s * 0.04, y1 - s * 0.03, Math.sin(a1) * r - s * 0.04, Math.cos(a1) * r + s * 0.04, y1 + s * 0.03, Math.sin(a1) * r + s * 0.04);
         }
       }
-    } else if (t.includes("solar")) {
+    } else if (typeHas("solar", "solarsystem")) {
       pushSphere(triangles, s * 0.18);
       for (let j = 0; j < 10; j++) {
         const a1 = (j * Math.PI) / 5;
@@ -386,7 +390,7 @@
         const ang = idx * 0.9;
         pushSphere(triangles, s * 0.06, Math.cos(ang) * s * ring, 0, Math.sin(ang) * s * ring, 4, 6);
       });
-    } else if (t.includes("galaxy") || t.includes("particle")) {
+    } else if (typeHas("galaxy", "particle", "particles")) {
       pushSphere(triangles, s * 0.12);
       for (let arm = 0; arm < 3; arm++) {
         for (let i = 0; i < 24; i++) {
@@ -398,7 +402,7 @@
           lines.push(Math.cos(a) * r, (u - 0.5) * s * 0.15, Math.sin(a) * r, Math.cos(a2) * r2, (u - 0.46) * s * 0.15, Math.sin(a2) * r2);
         }
       }
-    } else if (t.includes("engine") || t.includes("motor")) {
+    } else if (typeHas("engine", "motor")) {
       for (let j = 0; j < 10; j++) {
         const a1 = (j * Math.PI) / 5;
         const a2 = ((j + 1) * Math.PI) / 5;
@@ -412,7 +416,7 @@
       lines.push(-s * 0.7, -s * 0.2, 0, s * 0.7, -s * 0.2, 0);
       lines.push(s * 0.55, s * 0.35, 0, s * 0.95, s * 0.55, 0);
       pushBox(triangles, -s * 0.45, -s * 0.55, -s * 0.45, s * 0.45, s * 0.55, s * 0.45);
-    } else if (t.includes("rocket") || t.includes("missile")) {
+    } else if (typeHas("rocket", "missile")) {
       if (partOn("body")) {
         pushBox(triangles, -s * 0.22, -s * 0.7, -s * 0.22, s * 0.22, s * 0.45, s * 0.22);
         pushBoxEdges(lines, -s * 0.22, -s * 0.7, -s * 0.22, s * 0.22, s * 0.45, s * 0.22);
@@ -434,7 +438,7 @@
       if (partOn("engine")) {
         pushBox(triangles, -s * 0.16, -s * 0.95, -s * 0.16, s * 0.16, -s * 0.7, s * 0.16);
       }
-    } else if (t.includes("house") || t.includes("home") || t.includes("cottage")) {
+    } else if (typeHas("house", "home", "cottage")) {
       if (partOn("walls")) {
         pushBox(triangles, -s * 0.7, -s * 0.45, -s * 0.55, s * 0.7, s * 0.25, s * 0.55);
         pushBoxEdges(lines, -s * 0.7, -s * 0.45, -s * 0.55, s * 0.7, s * 0.25, s * 0.55);
@@ -453,7 +457,7 @@
       if (partOn("door")) {
         pushBox(triangles, -s * 0.12, -s * 0.45, s * 0.55, s * 0.12, s * 0.05, s * 0.62);
       }
-    } else if (t.includes("motorcycle") || t.includes("motorbike") || t.includes("bike")) {
+    } else if (typeHas("motorcycle", "motorbike", "bike")) {
       if (partOn("body")) {
         pushBox(triangles, -s * 0.55, -s * 0.05, -s * 0.12, s * 0.45, s * 0.18, s * 0.12);
         pushBoxEdges(lines, -s * 0.55, -s * 0.05, -s * 0.12, s * 0.45, s * 0.18, s * 0.12);
@@ -475,7 +479,7 @@
           }
         });
       }
-    } else if (t.includes("turbine") || t.includes("jet")) {
+    } else if (typeHas("turbine", "jet")) {
       if (partOn("housing")) {
         pushBox(triangles, -s * 0.35, -s * 0.35, -s * 0.55, s * 0.35, s * 0.35, s * 0.55);
         pushBoxEdges(lines, -s * 0.35, -s * 0.35, -s * 0.55, s * 0.35, s * 0.35, s * 0.55);
@@ -489,25 +493,42 @@
       if (partOn("shaft") || partOn("engine")) {
         lines.push(0, 0, -s * 0.7, 0, 0, s * 0.7);
       }
-    } else if (t.includes("heart") || t.includes("organ")) {
+    } else if (typeHas("moon", "luna")) {
+      pushSphere(triangles, s * 0.7, 0, 0, 0, 8, 10);
+      pushSphere(triangles, s * 0.12, s * 0.28, s * 0.22, s * 0.18, 4, 6);
+      pushSphere(triangles, s * 0.08, -s * 0.3, s * 0.1, -s * 0.2, 4, 6);
+    } else if (typeHas("brain", "mind")) {
+      pushSphere(triangles, s * 0.55, 0, s * 0.08, 0, 7, 9);
+      pushSphere(triangles, s * 0.42, -s * 0.12, -s * 0.05, s * 0.1, 6, 8);
+      for (let i = 0; i < 8; i++) {
+        const a = (i * Math.PI) / 4;
+        lines.push(Math.cos(a) * s * 0.5, s * 0.2, Math.sin(a) * s * 0.5, Math.cos(a) * s * 0.35, -s * 0.15, Math.sin(a) * s * 0.35);
+      }
+    } else if (typeHas("pen", "pencil")) {
+      pushBox(triangles, -s * 0.08, -s * 0.85, -s * 0.08, s * 0.08, s * 0.55, s * 0.08);
+      pushBoxEdges(lines, -s * 0.08, -s * 0.85, -s * 0.08, s * 0.08, s * 0.55, s * 0.08);
+      lines.push(0, s * 0.55, 0, 0, s * 0.95, 0);
+      triangles.push(-s * 0.08, s * 0.55, 0, s * 0.08, s * 0.55, 0, 0, s * 0.95, 0);
+      pushBox(triangles, -s * 0.1, -s * 0.95, -s * 0.1, s * 0.1, -s * 0.85, s * 0.1);
+    } else if (typeHas("heart", "organ")) {
       pushSphere(triangles, s * 0.32, -s * 0.16, s * 0.12, 0, 8, 10);
       pushSphere(triangles, s * 0.32, s * 0.16, s * 0.12, 0, 8, 10);
       pushTri(triangles, -s * 0.42, 0, 0, s * 0.42, 0, 0, 0, -s * 0.7, 0);
       pushBox(triangles, -s * 0.08, -s * 0.05, -s * 0.08, s * 0.08, s * 0.55, s * 0.08);
-    } else if (t.includes("molecule") || t.includes("atom") || t.includes("chemistry")) {
+    } else if (typeHas("molecule", "atom", "chemistry")) {
       pushSphere(triangles, s * 0.18);
       [[-0.55, 0.2, 0], [0.5, 0.28, 0.12], [0.1, -0.5, 0.2], [-0.2, 0.45, -0.35]].forEach((p) => {
         pushSphere(triangles, s * 0.1, p[0] * s, p[1] * s, p[2] * s, 5, 7);
         lines.push(0, 0, 0, p[0] * s, p[1] * s, p[2] * s);
       });
-    } else if (t.includes("satellite") || t.includes("sat")) {
+    } else if (typeHas("satellite")) {
       pushBox(triangles, -s * 0.22, -s * 0.18, -s * 0.18, s * 0.22, s * 0.18, s * 0.18);
       pushBoxEdges(lines, -s * 0.22, -s * 0.18, -s * 0.18, s * 0.22, s * 0.18, s * 0.18);
       pushBox(triangles, -s * 0.95, -s * 0.04, -s * 0.18, -s * 0.28, s * 0.04, s * 0.18);
       pushBox(triangles, s * 0.28, -s * 0.04, -s * 0.18, s * 0.95, s * 0.04, s * 0.18);
       lines.push(0, s * 0.18, 0, 0, s * 0.55, 0);
       pushSphere(triangles, s * 0.06, 0, s * 0.6, 0, 4, 6);
-    } else if (t.includes("human") || t.includes("person") || t.includes("body")) {
+    } else if (typeHas("human", "person", "body", "man")) {
       pushSphere(triangles, s * 0.16, 0, s * 0.72, 0, 6, 8);
       pushBox(triangles, -s * 0.18, -s * 0.05, -s * 0.1, s * 0.18, s * 0.55, s * 0.1);
       pushBox(triangles, -s * 0.42, s * 0.18, -s * 0.06, -s * 0.18, s * 0.28, s * 0.06);
@@ -1147,6 +1168,40 @@
       yaw += dx;
       pitch = Math.max(-1.1, Math.min(1.1, pitch + dy));
     },
+    nudgeSelected(dx, dy) {
+      if (!sceneState || !Array.isArray(sceneState.objects)) {
+        yaw += dx;
+        pitch = Math.max(-1.1, Math.min(1.1, pitch + dy));
+        return;
+      }
+      const id = sceneState.selected_id;
+      const obj = sceneState.objects.find((item) => item.id === id) || sceneState.selected;
+      if (!obj) {
+        yaw += dx;
+        pitch = Math.max(-1.1, Math.min(1.1, pitch + dy));
+        return;
+      }
+      obj.position = Array.isArray(obj.position) ? obj.position.slice() : [0, 0, 0];
+      obj.position[0] += dx * 0.85;
+      obj.position[1] -= dy * 0.85;
+      sceneState.selected = obj;
+    },
+    scaleSelected(delta) {
+      if (!sceneState || !Array.isArray(sceneState.objects)) {
+        distance = Math.min(7.5, Math.max(1.7, distance + delta));
+        return;
+      }
+      const id = sceneState.selected_id;
+      const obj = sceneState.objects.find((item) => item.id === id) || sceneState.selected;
+      if (!obj) {
+        distance = Math.min(7.5, Math.max(1.7, distance + delta));
+        return;
+      }
+      const current = Array.isArray(obj.scale) ? Number(obj.scale[0]) || 1 : Number(obj.scale) || 1;
+      const next = Math.min(4, Math.max(0.25, current * (1 + delta * 0.35)));
+      obj.scale = [next, next, next];
+      sceneState.selected = obj;
+    },
     pan(dx, dy) {
       panX += dx;
       panY += dy;
@@ -1160,6 +1215,15 @@
       distance = 3.15;
       panX = 0;
       panY = 0;
+    },
+    rotateSelected(degrees) {
+      if (!sceneState || !Array.isArray(sceneState.objects)) return;
+      const id = sceneState.selected_id;
+      const obj = sceneState.objects.find((item) => item.id === id) || sceneState.selected;
+      if (!obj) return;
+      obj.rotation = Array.isArray(obj.rotation) ? obj.rotation.slice() : [0, 0, 0];
+      obj.rotation[1] += Number(degrees) || 15;
+      sceneState.selected = obj;
     },
   };
   seedParticles();

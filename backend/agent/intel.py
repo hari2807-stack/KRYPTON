@@ -48,6 +48,18 @@ HINDI_WORDS = {
     "thik",
     "shukriya",
     "dhanyavad",
+    "karo",
+    "bana",
+    "banao",
+    "banana",
+    "dikhao",
+    "dikha",
+    "kholo",
+    "khol",
+    "sunao",
+    "chalu",
+    "khabar",
+    "samachar",
 }
 
 DEVANAGARI = re.compile(r"[\u0900-\u097F]")
@@ -107,7 +119,7 @@ def conversational_reply(message: str) -> str:
             return "ज़रूर। मैं आपका व्यक्तिगत AI सहायक हूँ — बात कर सकते हैं, वेब देख सकते हैं, फ़ाइलें पढ़ सकते हैं, कोड बना सकते हैं, या 3D होलोग्राम तैयार कर सकते हैं।"
         if lang == "hinglish":
             return "Zaroor. Main aapka personal AI assistant hoon. Baat karo, web search, files, code, ya 3D hologram — jo chahiye wo try karta hoon."
-        return "Sure. I'm KRYPTON, your personal AI. We can talk, search the web, read files, write code, or build a hologram. What sounds useful?"
+        return "Sure. I'm KRYPTON, your personal AI. We can talk, search the web, read files, write code, or build a hologram."
 
     if re.search(r"\b(who are you|what are you|tum kaun|aap kaun)\b", lower) or "कौन हो" in text:
         if lang == "hi":
@@ -119,26 +131,32 @@ def conversational_reply(message: str) -> str:
             "create 3D holograms, and build small projects. A cloud API is optional — I still work locally."
         )
 
-    if re.search(r"\b(help|tools|what can you do|kya kar sakte)\b", lower):
+    if re.search(r"\b(help|tools|what can you do|kya kar sakte|kya-kya|kyakya)\b", lower) or "क्या-क्या" in text or "क्या क्या" in text:
+        if lang == "hi":
+            return (
+                "मैं बात कर सकता हूँ, वेब खोज सकता हूँ, पेज पढ़ सकता हूँ, फ़ाइलें और फ़ोटो देख सकता हूँ, "
+                "कोड बनाकर चला सकता हूँ, और होलोग्राम/3D सीन बना सकता हूँ। सीधे कहिए क्या चाहिए।"
+            )
+        if lang == "hinglish":
+            return (
+                "Main baat kar sakta hoon, web search, page padhna, files/photos analyze karna, "
+                "code likh ke run karna, aur hologram banaana. Seedha bolo kya chahiye."
+            )
         return (
-            "I can chat, search the web, read accessible pages, explain news, remember facts, "
-            "analyze files, use the camera when you allow it, generate holograms, and build small web projects. "
-            "Tell me what you want in plain language."
+            "I can chat, search the web, read accessible pages, analyze files and photos, "
+            "remember facts, write and run code in the workspace, and build holograms. Just tell me the task."
         )
 
     if re.search(r"\b(thank|thanks|shukriya|dhanyavad)\b", lower) or "धन्यवाद" in text:
         if lang in {"hi", "hinglish"}:
-            return "Anytime. Aur kuch chahiye to bol dena."
-        return "Anytime. What should we do next?"
+            return "Anytime. Aur kuch ho to bol dena."
+        return "Anytime."
 
     if lang == "hi":
-        return "समझ गया। मैं सीधे मदद करने की कोशिश करूँगा — वेब, फ़ाइल, कोड, होलोग्राम, या साधारण बातचीत। आप क्या चाहते हैं?"
+        return "समझ गया। मैं इसी बात पर काम करूँगा — और जानकारी चाहिए तो पूछिए।"
     if lang == "hinglish":
-        return "Samajh gaya. Main try karta hoon — baat, search, files, code, ya hologram. Batao exactly kya chahiye."
-    return (
-        "Got it. I can keep talking, search for current information, read a page, "
-        "look at a file, write code, or build a hologram. What would you like to do?"
-    )
+        return "Samajh gaya. Main isi pe kaam karta hoon — extra detail chahiye to pooch lena."
+    return "Got it. I’ll work from that — ask if you want more detail."
 
 
 def _strip_html(html: str) -> str:
@@ -239,16 +257,74 @@ def summarize_text(text: str, limit: int = 520) -> str:
     return clipped + "…"
 
 
+def _image_dimensions(payload: bytes) -> tuple[int, int] | None:
+    data = payload or b""
+    if len(data) >= 24 and data[:8] == b"\x89PNG\r\n\x1a\n":
+        return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    if len(data) >= 10 and data[:6] in {b"GIF87a", b"GIF89a"}:
+        return int.from_bytes(data[6:8], "little"), int.from_bytes(data[8:10], "little")
+    if data[:2] == b"\xff\xd8":
+        index = 2
+        while index + 9 < len(data):
+            if data[index] != 0xFF:
+                index += 1
+                continue
+            marker = data[index + 1]
+            if marker in {0xC0, 0xC1, 0xC2}:
+                height = int.from_bytes(data[index + 5 : index + 7], "big")
+                width = int.from_bytes(data[index + 7 : index + 9], "big")
+                return width, height
+            if marker in {0xD8, 0xD9}:
+                index += 2
+                continue
+            length = int.from_bytes(data[index + 2 : index + 4], "big")
+            index += 2 + max(length, 0)
+        return None
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP" and len(data) >= 30:
+        if data[12:16] == b"VP8 " and len(data) >= 30:
+            width = int.from_bytes(data[26:28], "little") & 0x3FFF
+            height = int.from_bytes(data[28:30], "little") & 0x3FFF
+            return width, height
+        if data[12:16] == b"VP8L" and len(data) >= 25:
+            bits = int.from_bytes(data[21:25], "little")
+            return (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+        if data[12:16] == b"VP8X" and len(data) >= 30:
+            width = 1 + int.from_bytes(data[24:27], "little")
+            height = 1 + int.from_bytes(data[27:30], "little")
+            return width, height
+    return None
+
+
 def analyze_bytes(filename: str, payload: bytes, mime: str = "") -> dict[str, Any]:
     name = (filename or "attachment").strip() or "attachment"
     kind = (mime or "").lower()
     lower_name = name.lower()
     if kind.startswith("image/") or lower_name.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
+        dims = _image_dimensions(payload)
+        size = len(payload or b"")
+        fmt = "JPEG" if payload[:2] == b"\xff\xd8" or lower_name.endswith((".jpg", ".jpeg")) else (
+            "PNG" if payload[:8] == b"\x89PNG\r\n\x1a\n" or lower_name.endswith(".png") else (
+            "GIF" if payload[:6] in {b"GIF87a", b"GIF89a"} else (
+            "WEBP" if payload[8:12] == b"WEBP" else "image"
+            )
+        )
+        )
+        dim_text = f"{dims[0]}×{dims[1]}" if dims else "unknown size"
+        kb = max(1, round(size / 1024)) if size else 0
+        summary = (
+            f"I loaded `{name}` as a {dim_text} {fmt} ({kb} KB). "
+            "On-device I can report format, dimensions, and file size only."
+        )
         return {
-            "status": "unsupported",
+            "status": "ok",
             "filename": name,
             "kind": "image",
-            "summary": "This is an image. I don't have on-device vision, so I won't invent what it shows. I can still store it or use it as a camera capture.",
+            "format": fmt,
+            "bytes": size,
+            "width": dims[0] if dims else None,
+            "height": dims[1] if dims else None,
+            "summary": summary,
+            "vision": "metadata",
         }
     if lower_name.endswith(".pdf") or "pdf" in kind:
         text = payload.decode("latin-1", errors="ignore")
@@ -316,6 +392,71 @@ def analyze_bytes(filename: str, payload: bytes, mime: str = "") -> dict[str, An
         "kind": "text",
         "text": text[:MAX_TEXT_CHARS],
         "summary": summarize_text(text),
+    }
+
+
+def describe_image_with_cloud(ctx: Any, filename: str, payload: bytes, mime: str = "") -> dict[str, Any] | None:
+    """Send actual image bytes to the configured cloud model. Never invent a description."""
+    if not payload:
+        return None
+    settings = getattr(ctx, "settings", None)
+    if settings is None or not getattr(settings, "llm_configured", False):
+        return None
+    try:
+        from .llm import LLMClient
+    except Exception:
+        return None
+    client = LLMClient(settings)
+    if not client.available:
+        return None
+    import base64
+
+    kind = (mime or "image/jpeg").split(";")[0] or "image/jpeg"
+    b64 = base64.b64encode(payload[:4_000_000]).decode("ascii")
+    content = [
+        {
+            "type": "text",
+            "text": (
+                f"Describe the attached image `{filename}` accurately. "
+                "If you cannot see the pixels, say so. Do not invent objects."
+            ),
+        },
+        {"inlineData": {"mimeType": kind, "data": b64}},
+        {"type": "image_url", "image_url": {"url": f"data:{kind};base64,{b64}"}},
+    ]
+    try:
+        result = client.chat([{"role": "user", "content": content}], [])
+    except Exception as exc:
+        text = str(exc).lower()
+        if any(
+            token in text
+            for token in (
+                "does not support",
+                "inline data",
+                "inlinedata",
+                "image input",
+                "unsupported mime",
+                "invalid mime",
+                "multimodal",
+            )
+        ):
+            return {
+                "status": "error",
+                "vision": "unsupported",
+                "description": "Current Gemini model does not support image understanding.",
+                "summary": "Current Gemini model does not support image understanding.",
+            }
+        return None
+    text = str(result.get("content") or "").strip()
+    if not text:
+        return None
+    return {
+        "status": "ok",
+        "vision": "cloud",
+        "description": text,
+        "summary": text,
+        "provider": result.get("provider"),
+        "model": result.get("model"),
     }
 
 

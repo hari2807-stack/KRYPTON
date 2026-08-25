@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -17,6 +17,7 @@ from .agent.operator import DEFAULT_POLICY, OPERATOR_STATES, merge_policy
 from .agent.runs import ACTIVE_STATUSES
 from .agent.stream import sse_response
 from .agent.suggestions import build_suggestions
+from .agent.api_config import cloud_ai_state, state_label
 from .agent.dispatch import classify_modality
 from .agent.events import redact
 from .agent.providers import local_inference_status
@@ -24,7 +25,7 @@ from .agent.resilience import SUBSYSTEMS
 from .config import Settings, load_settings
 from .news import fetch_research
 from .workspace import WorkspaceError
-from .http_api import KryptonApi, frontend_dir, job_dispatch_message as _shared_job_dispatch_message
+from .http_api import ApiError, KryptonApi, frontend_dir, job_dispatch_message as _shared_job_dispatch_message
 
 FRONTEND_DIR = frontend_dir()
 
@@ -162,6 +163,14 @@ class SettingsUpdateRequest(BaseModel):
     web_access: bool | None = None
 
 
+class SettingsTestRequest(BaseModel):
+    llm_api_key: str | None = None
+    llm_base_url: str | None = None
+    llm_model: str | None = None
+    llm_provider: str | None = None
+    skip: str | None = None
+
+
 class FileWriteRequest(BaseModel):
     path: str = Field(min_length=1)
     content: str = ""
@@ -207,10 +216,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/health")
     def health() -> dict[str, Any]:
+        last_state = None
+        try:
+            last_state = str(ctx.settings_file.load().get("cloud_last_state") or "") or None
+        except Exception:
+            last_state = None
+        state = cloud_ai_state(settings, last_state=last_state)
         return {
             "status": "ok",
             "version": __version__,
             "llm_configured": settings.llm_configured,
+            "cloud_state": state,
+            "cloud_state_label": state_label(state),
+            "model": settings.llm_model if settings.llm_configured else "krypton-local-reasoner",
             "search_enabled": settings.search_enabled,
             "tools": [tool.name for tool in ctx.tools.list()],
             "streaming": "sse",
@@ -584,19 +602,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/workspace/file")
     def workspace_read(path: str = Query(min_length=1)) -> dict[str, Any]:
+        wrapper = KryptonApi.__new__(KryptonApi)
+        wrapper.settings = settings
+        wrapper.ctx = ctx
+        wrapper.agent = agent
         try:
-            return ctx.workspace.read_file(path)
-        except WorkspaceError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return wrapper.workspace_read(path)
+        except ApiError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     @app.put("/api/workspace/file")
     def workspace_write(body: FileWriteRequest) -> dict[str, Any]:
+        wrapper = KryptonApi.__new__(KryptonApi)
+        wrapper.settings = settings
+        wrapper.ctx = ctx
+        wrapper.agent = agent
         try:
-            written = ctx.workspace.write_file(body.path, body.content)
-            ctx.memory.log_activity("workspace", f"Wrote {body.path}", ok=True)
-            return written
-        except WorkspaceError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return wrapper.workspace_write(body.path, body.content)
+        except ApiError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     @app.post("/api/workspace/mkdir")
     def workspace_mkdir(body: MkdirRequest) -> dict[str, Any]:
@@ -635,89 +659,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ctx.telemetry.record("news_fetch", query=q, status=data.get("status"), count=len(data.get("items") or []))
         return data
 
-    @app.get("/api/settings")
-    def get_settings() -> dict[str, Any]:
-        saved = ctx.settings_file.load()
-        key = settings.llm_api_key.strip()
-        return {
-            "llm_configured": settings.llm_configured,
-            "llm_api_key_set": bool(key),
-            "llm_api_key_preview": ("••••" + key[-4:]) if len(key) >= 4 else ("set" if key else ""),
-            "llm_base_url": settings.llm_base_url,
-            "llm_model": settings.llm_model,
-            "search_enabled": settings.search_enabled,
-            "appearance": saved.get("appearance", "command-dark"),
-            "reduce_motion": bool(saved.get("reduce_motion", False)),
-            "reveal_tool_details": bool(saved.get("reveal_tool_details", False)),
-            "local_only": bool(saved.get("local_only", True)),
-            "llm_provider": saved.get("llm_provider") or settings.llm_provider,
-            "llm_temperature": float(saved.get("llm_temperature", getattr(settings, "llm_temperature", 0.6))),
-            "cloud_ai_enabled": bool(saved.get("cloud_ai_enabled", getattr(settings, "cloud_ai_enabled", True))),
-            "developer_mode": bool(saved.get("developer_mode", False)),
-            "voice_language": saved.get("voice_language", "auto"),
-            "hand_tracking": bool(saved.get("hand_tracking", False)),
-            "web_access": bool(saved.get("web_access", settings.search_enabled)),
-            "provider": "openai-compatible" if settings.llm_configured else "krypton-local-reasoner",
-            "local_inference": local_inference_status(settings),
-            **android_health_flags(),
-        }
-
-    @app.put("/api/settings")
-    def update_settings(body: SettingsUpdateRequest) -> dict[str, Any]:
-        saved = ctx.settings_file.load()
-        if body.llm_api_key is not None:
-            key = body.llm_api_key.strip()
-            settings.llm_api_key = key
-            if key:
-                saved["llm_api_key"] = key
-            else:
-                saved.pop("llm_api_key", None)
-        if body.llm_base_url is not None:
-            settings.llm_base_url = body.llm_base_url.strip() or settings.llm_base_url
-            saved["llm_base_url"] = settings.llm_base_url
-        if body.llm_model is not None:
-            settings.llm_model = body.llm_model.strip() or settings.llm_model
-            saved["llm_model"] = settings.llm_model
-        if body.search_enabled is not None:
-            settings.search_enabled = body.search_enabled
-            saved["search_enabled"] = body.search_enabled
-        if body.appearance is not None:
-            saved["appearance"] = body.appearance
-        if body.reduce_motion is not None:
-            saved["reduce_motion"] = body.reduce_motion
-        if body.reveal_tool_details is not None:
-            saved["reveal_tool_details"] = body.reveal_tool_details
-        if body.local_only is not None:
-            saved["local_only"] = body.local_only
-        if body.llm_provider is not None:
-            settings.llm_provider = body.llm_provider.strip() or settings.llm_provider
-            saved["llm_provider"] = settings.llm_provider
-        if body.llm_temperature is not None:
-            settings.llm_temperature = float(body.llm_temperature)
-            saved["llm_temperature"] = settings.llm_temperature
-        if body.cloud_ai_enabled is not None:
-            settings.cloud_ai_enabled = bool(body.cloud_ai_enabled)
-            saved["cloud_ai_enabled"] = settings.cloud_ai_enabled
-        if body.developer_mode is not None:
-            saved["developer_mode"] = bool(body.developer_mode)
-        if body.voice_language is not None:
-            saved["voice_language"] = body.voice_language
-        if body.hand_tracking is not None:
-            saved["hand_tracking"] = bool(body.hand_tracking)
-        if body.web_access is not None:
-            saved["web_access"] = bool(body.web_access)
-        ctx.settings_file.save(saved)
-        agent.llm = LLMClient(settings)
-        ctx.memory.log_activity("settings", "Updated model configuration", ok=True)
-        return get_settings()
-
-    @app.post("/api/settings/test")
-    def test_settings() -> dict[str, Any]:
+    def _api() -> KryptonApi:
         wrapper = KryptonApi.__new__(KryptonApi)
         wrapper.settings = settings
         wrapper.ctx = ctx
         wrapper.agent = agent
-        return wrapper.test_provider()
+        wrapper.embedded = False
+        return wrapper
+
+    @app.get("/api/settings")
+    def get_settings() -> dict[str, Any]:
+        return _api().get_settings()
+
+    @app.put("/api/settings")
+    def update_settings(body: SettingsUpdateRequest) -> dict[str, Any]:
+        try:
+            return _api().update_settings(body.model_dump(exclude_none=True))
+        except ApiError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    @app.post("/api/settings/test")
+    def test_settings(body: SettingsTestRequest = Body(default_factory=SettingsTestRequest)) -> dict[str, Any]:
+        wrapper = KryptonApi.__new__(KryptonApi)
+        wrapper.settings = settings
+        wrapper.ctx = ctx
+        wrapper.agent = agent
+        payload = body.model_dump(exclude_none=True)
+        return wrapper.test_provider(payload)
 
     @app.post("/api/attachments")
     def attachments(body: dict[str, Any]) -> dict[str, Any]:
@@ -773,6 +741,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         payload["digest"] = scene.digest()
         payload["select"] = result
         return payload
+
+    @app.post("/api/scene/edit")
+    def scene_edit(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return _api().scene_edit(body)
+        except ApiError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     @app.post("/api/chat")
     def chat(body: ChatRequest) -> dict[str, Any]:

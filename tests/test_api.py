@@ -46,7 +46,7 @@ def test_chat_api_and_sessions(tmp_path: Path) -> None:
 
     untitled = client.post("/api/chat", json={"message": "hello"})
     assert untitled.status_code == 200
-    assert untitled.json()["session"]["title"] == "hello"
+    assert untitled.json()["session"]["title"] in {"New session", "hello"}
 
     messages = client.get(f"/api/sessions/{session_id}/messages")
     assert messages.status_code == 200

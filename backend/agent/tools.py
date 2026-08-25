@@ -17,8 +17,8 @@ import httpx
 
 from ..news import fetch_article, fetch_research
 from .events import sanitize_secret_content
-from .intel import analyze_bytes, fetch_webpage
-from .projects import scaffold_project as build_project
+from .intel import analyze_bytes, describe_image_with_cloud, fetch_webpage
+from .projects import apply_dark_mode, scaffold_project as build_project
 from .scene import generate_scene_code, search_3d_assets
 
 if TYPE_CHECKING:
@@ -373,6 +373,62 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
     def delete_file(path: str) -> dict[str, Any]:
         return ctx.workspace.delete_path(path)
 
+    def create_file(path: str, content: str = "") -> dict[str, Any]:
+        return write_file(path, content)
+
+    def edit_file(path: str, content: str = "") -> dict[str, Any]:
+        return write_file(path, content)
+
+    def list_files() -> dict[str, Any]:
+        return list_workspace()
+
+    def create_project(kind: str = "webapp") -> dict[str, Any]:
+        return scaffold_project(kind)
+
+    def ensure_project(kind: str = "") -> dict[str, Any]:
+        if kind:
+            return scaffold_project(kind)
+        files = [item for item in ctx.workspace.list_tree() if item.get("kind") == "file" and str(item.get("path") or "").startswith("projects/")]
+        if not files:
+            return {"status": "error", "executed": False, "error": "No project files exist yet. Ask KRYPTON to create a project first."}
+        return {"status": "ok", "executed": True, "files": [item.get("path") for item in files[:20]], "message": "Project files are already in the workspace."}
+
+    def run_code(path: str = "main.py", args: str = "") -> dict[str, Any]:
+        return run_python(path=path, args=args)
+
+    def run_command(command: str = "") -> dict[str, Any]:
+        cmd = (command or "").strip()
+        if not cmd:
+            return {"status": "error", "executed": False, "error": "A command is required."}
+        result = ctx.workspace.run(cmd, timeout=8.0)
+        result["executed"] = True
+        result["ok"] = result.get("code") == 0
+        return result
+
+    def test_project(path: str = "") -> dict[str, Any]:
+        target = (path or "").strip()
+        if not target:
+            files = [item["path"] for item in ctx.workspace.list_tree() if item.get("kind") == "file" and str(item.get("path") or "").endswith(".py")]
+            for candidate in files:
+                if str(candidate).startswith("projects/") and str(candidate).endswith(".py"):
+                    target = candidate
+                    break
+            if not target and files:
+                target = files[0]
+        if not target:
+            return {"status": "error", "executed": False, "error": "No Python file is available to test."}
+        return run_python(path=target)
+
+    def preview_project(path: str = "") -> dict[str, Any]:
+        target = (path or "").strip()
+        files = [item["path"] for item in ctx.workspace.list_tree() if item.get("kind") == "file"]
+        if not target:
+            htmls = [item for item in files if str(item).endswith(".html") and str(item).startswith("projects/")]
+            target = htmls[0] if htmls else ""
+        if not target:
+            return {"status": "error", "previewed": False, "error": "No HTML preview file exists in the workspace."}
+        return {"status": "ok", "previewed": True, "path": target, "rendered_in": "Coding Workspace preview"}
+
     def web_search(query: str, limit: int = 5) -> dict[str, Any]:
         if not ctx.settings.search_enabled:
             return {"status": "disabled", "query": query, "results": []}
@@ -432,18 +488,81 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
     def analyze_file(path: str = "", filename: str = "", content: str = "") -> dict[str, Any]:
         if path:
             try:
-                file_info = ctx.workspace.read_file(path)
+                info = ctx.workspace.read_bytes(path)
             except Exception as exc:
-                return {"status": "error", "path": path, "error": str(exc)}
-            payload = (file_info.get("content") or "").encode("utf-8", errors="ignore")
-            result = analyze_bytes(file_info.get("path") or path, payload, "text/plain")
+                try:
+                    file_info = ctx.workspace.read_file(path)
+                except Exception:
+                    return {"status": "error", "path": path, "error": str(exc)}
+                payload = (file_info.get("content") or "").encode("utf-8", errors="ignore")
+                result = analyze_bytes(file_info.get("path") or path, payload, "text/plain")
+                result["path"] = path
+                return result
+            mime = ""
+            lower = path.lower()
+            if lower.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
+                mime = "image/" + ("jpeg" if lower.endswith((".jpg", ".jpeg")) else lower.rsplit(".", 1)[-1])
+            result = analyze_bytes(filename or path, info.get("bytes") or b"", mime)
             result["path"] = path
+            if result.get("kind") == "image":
+                vision = describe_image_with_cloud(ctx, filename or path, info.get("bytes") or b"", mime)
+                if vision:
+                    result.update(vision)
+                elif not getattr(ctx.settings, "llm_configured", False):
+                    result["vision"] = "unavailable"
+                    result["summary"] = (
+                        f"I loaded `{filename or path}` as an image. "
+                        "Cloud AI is not configured, so I cannot describe objects in the photo. "
+                        "Open Settings to add a vision-capable model."
+                    )
+                else:
+                    result["vision"] = "unavailable"
+                    result["summary"] = (
+                        f"I loaded `{filename or path}` as an image. "
+                        "Current Gemini model does not support image understanding."
+                    )
             return result
         raw = (content or "").encode("utf-8", errors="ignore")
         return analyze_bytes(filename or "attachment.txt", raw, "")
 
+    def run_python(path: str = "main.py", args: str = "") -> dict[str, Any]:
+        import shlex
+
+        from pathlib import Path
+
+        from ..runtime import PYTHON_UNAVAILABLE, execute_python_file, which_python
+
+        rel = (path or "main.py").strip().lstrip("/")
+        extra: list[str] = []
+        raw_args = (args or "").strip()
+        if raw_args:
+            try:
+                extra = shlex.split(raw_args)
+            except ValueError:
+                extra = [raw_args]
+        binary = which_python()
+        if binary:
+            tokens = [rel, *extra]
+            command = " ".join(shlex.quote(token) for token in tokens)
+            result = ctx.workspace.run(f"{Path(binary).name} {command}".strip(), timeout=8.0)
+            result["path"] = rel
+            result["binary"] = binary
+            result["ok"] = result.get("code") == 0
+            result["executed"] = True
+            return result
+        result = execute_python_file(ctx.workspace.root, rel, extra, timeout=8.0)
+        result["command"] = f"python {rel}"
+        if not result.get("executed") and result.get("binary") is None:
+            result["stderr"] = result.get("stderr") or PYTHON_UNAVAILABLE
+            result["error"] = PYTHON_UNAVAILABLE
+        return result
+
     def scaffold_project(kind: str = "webapp") -> dict[str, Any]:
-        payload = build_project(kind)
+        key = (kind or "").strip().lower()
+        if key == "dark_mode":
+            payload = apply_dark_mode(ctx.workspace)
+        else:
+            payload = build_project(kind)
         written = []
         for rel, body in (payload.get("files") or {}).items():
             ctx.workspace.write_file(rel, body)
@@ -888,6 +1007,21 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
     )
     registry.register(
         ToolSpec(
+            name="run_python",
+            description="Run a Python file inside the sandboxed workspace. No device filesystem access.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "args": {"type": "string"},
+                },
+            },
+            handler=run_python,
+            timeout_seconds=10.0,
+        )
+    )
+    registry.register(
+        ToolSpec(
             name="clear_memory",
             description="Clear stored memories, optionally limited to a scope.",
             parameters={
@@ -944,6 +1078,91 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             },
             handler=delete_file,
             requires_approval=True,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="create_project",
+            description="Create a real coding project in the workspace (calculator, python_calculator, webapp, api, landing, portfolio, dashboard).",
+            parameters={"type": "object", "properties": {"kind": {"type": "string"}}, "required": ["kind"]},
+            handler=create_project,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="create_file",
+            description="Create a text file in the personal workspace.",
+            parameters={
+                "type": "object",
+                "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+                "required": ["path"],
+            },
+            handler=create_file,
+            requires_approval=True,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="edit_file",
+            description="Replace the contents of a workspace file.",
+            parameters={
+                "type": "object",
+                "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+                "required": ["path"],
+            },
+            handler=edit_file,
+            requires_approval=True,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="list_files",
+            description="List files in the personal coding workspace.",
+            parameters={"type": "object", "properties": {}},
+            handler=list_files,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="run_code",
+            description="Run a Python file inside the sandboxed workspace.",
+            parameters={"type": "object", "properties": {"path": {"type": "string"}, "args": {"type": "string"}}},
+            handler=run_code,
+            timeout_seconds=10.0,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="run_command",
+            description="Run an allowed sandbox command (python, ls, pwd, cat, head, wc, pytest, git).",
+            parameters={"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]},
+            handler=run_command,
+            timeout_seconds=10.0,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="test_project",
+            description="Run the current project Python file and return stdout/stderr.",
+            parameters={"type": "object", "properties": {"path": {"type": "string"}}},
+            handler=test_project,
+            timeout_seconds=10.0,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="preview_project",
+            description="Select an HTML file for live preview in Coding Workspace.",
+            parameters={"type": "object", "properties": {"path": {"type": "string"}}},
+            handler=preview_project,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="build_project",
+            description="Ensure a project exists in the workspace. Creates one when kind is provided.",
+            parameters={"type": "object", "properties": {"kind": {"type": "string"}}},
+            handler=ensure_project,
         )
     )
 

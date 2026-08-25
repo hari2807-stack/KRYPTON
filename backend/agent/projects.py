@@ -16,12 +16,19 @@ def detect_project_kind(message: str) -> str | None:
         return "portfolio"
     if re.search(r"\bdashboard\b", lower):
         return "dashboard"
-    if re.search(r"\bcalculator\b", lower):
+    pythonish = bool(re.search(r"\b(python|phyton)\b", lower))
+    if re.search(r"\bcalculator\b", lower) or re.search(r"\b(calc|calculator)\s+(bana|banao|banana)\b", lower):
+        if pythonish and not re.search(r"\b(web|website|html|frontend)\b", lower):
+            return "python_calculator"
         return "calculator"
+    if pythonish and re.search(r"\b(calculating|calculator|calc)\b", lower) and not re.search(r"\b(web|website|html|frontend)\b", lower):
+        return "python_calculator"
     if re.search(r"\b(web app|website|small web app)\b", lower):
         return "webapp"
     if re.search(r"\b(api|backend)\b", lower) and re.search(r"\b(create|build|make|generate|scaffold)\b", lower):
         return "api"
+    if re.search(r"\bdark mode\b", lower):
+        return "dark_mode"
     return None
 
 
@@ -441,7 +448,97 @@ document.getElementById("load").onclick=async()=>{
     }
 
 
+def _python_calculator() -> dict[str, str]:
+    calc = '''"""Sandbox calculator. Run: python3 calc.py 12*8"""
+
+from __future__ import annotations
+
+import ast
+import operator
+import sys
+
+OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.Pow: operator.pow,
+    ast.USub: operator.neg,
+    ast.Mod: operator.mod,
+}
+
+
+def _eval(node):
+    if isinstance(node, ast.Expression):
+        return _eval(node.body)
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        return node.value
+    if isinstance(node, ast.BinOp) and type(node.op) in OPS:
+        return OPS[type(node.op)](_eval(node.left), _eval(node.right))
+    if isinstance(node, ast.UnaryOp) and type(node.op) in OPS:
+        return OPS[type(node.op)](_eval(node.operand))
+    raise ValueError("unsupported expression")
+
+
+def calculate(expr: str) -> float:
+    tree = ast.parse(expr, mode="eval")
+    return _eval(tree)
+
+
+def main() -> None:
+    expr = " ".join(sys.argv[1:]) or "12 * 8 + 3"
+    print(f"{expr} = {calculate(expr)}")
+
+
+if __name__ == "__main__":
+    main()
+'''
+    readme = "# Python calculator\n\nRun `python3 calculator.py 12*8` in Coding Studio. Expressions stay inside a tiny AST sandbox.\n"
+    return {
+        "projects/python_calculator/calculator.py": calc.replace("calc.py", "calculator.py"),
+        "projects/python_calculator/calc.py": calc,
+        "projects/python_calculator/README.md": readme,
+    }
+
+
+def apply_dark_mode(workspace: Any) -> dict[str, Any]:
+    snippet = "\n/* krypton-dark-mode */\nhtml,body{background:#070b12;color:#e8f6ff}\nbutton,input,select,textarea{background:#132433;color:#e8f6ff;border-color:#245}\n"
+    written: dict[str, str] = {}
+    files = []
+    try:
+        files = workspace.list_tree()
+    except Exception:
+        files = []
+    css_files = [item["path"] for item in files if item.get("kind") == "file" and str(item.get("path") or "").endswith(".css")]
+    html_files = [item["path"] for item in files if item.get("kind") == "file" and str(item.get("path") or "").endswith(".html")]
+    targets = css_files or []
+    if not targets and html_files:
+        targets = html_files[:1]
+    if not targets:
+        path = "projects/webapp/styles.css"
+        body = "body{font-family:sans-serif}" + snippet
+        written[path] = body
+        return {"kind": "dark_mode", "files": written, "entry": path, "preview": "", "backend": ""}
+    for path in targets[:6]:
+        try:
+            current = workspace.read_file(path).get("content") or ""
+        except Exception:
+            current = ""
+        if "krypton-dark-mode" in current:
+            written[path] = current
+            continue
+        if path.endswith(".html") and "</head>" in current:
+            body = current.replace("</head>", f"<style>{snippet}</style></head>")
+        else:
+            body = current + snippet
+        written[path] = body
+    entry = next(iter(written), "")
+    preview = next((path for path in written if path.endswith(".html")), next((item for item in html_files), entry))
+    return {"kind": "dark_mode", "files": written, "entry": entry, "preview": preview, "backend": ""}
+
+
 TEMPLATES = {
+    "python_calculator": _python_calculator,
     "calculator": _calculator,
     "landing": _landing,
     "portfolio": _portfolio,

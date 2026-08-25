@@ -6,14 +6,18 @@
     <meta name="description" content="KRYPTON personal AI assistant" />
     <title>KRYPTON</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/assets/styles.css?v=22.0.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=30.0.0" />
   </head>
   <body>
     <div id="startup" class="startup" role="dialog" aria-label="KRYPTON startup">
-      <div class="startup-mark">
-        <img src="/assets/logo.svg" alt="KRYPTON" />
+      <div class="startup-stage">
+        <div class="startup-energy" aria-hidden="true"></div>
+        <div class="startup-frame" aria-hidden="true"></div>
+        <img class="startup-logo" src="/assets/logo.svg" alt="KRYPTON" />
+        <p class="startup-word">KRYPTON</p>
+        <span class="startup-sweep" aria-hidden="true"></span>
       </div>
-      <p id="startup-status">Initializing</p>
+      <p id="startup-status">READY</p>
     </div>
 
     <div id="exit-modal" class="modal" hidden>
@@ -25,11 +29,55 @@
         </div>
       </div>
     </div>
+    <div id="api-setup" class="modal" hidden>
+      <div class="modal-card glass api-setup-card">
+        <h2>KRYPTON AI Configuration</h2>
+        <p class="muted">Enter your provider, API key and model to activate Cloud AI. The key stays on this device and is never packed into the APK.</p>
+        <form id="api-setup-form" class="api-form" autocomplete="off">
+          <label class="field">AI Provider
+            <select name="preset" id="api-setup-preset">
+              <option value="gemini" selected>Google Gemini</option>
+              <option value="openai">OpenAI</option>
+              <option value="groq">Groq</option>
+              <option value="openrouter">OpenRouter</option>
+              <option value="custom">Custom OpenAI-compatible</option>
+              <option value="local">Skip / Local</option>
+            </select>
+          </label>
+          <label class="field">API Key
+            <input name="llm_api_key" id="api-setup-key" type="password" placeholder="Paste API Key" autocomplete="off" />
+          </label>
+          <label class="field">Model
+            <select name="llm_model" id="api-setup-model">
+              <option value="gemini-3.5-flash" selected>gemini-3.5-flash</option>
+              <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
+              <option value="gemini-3-flash-preview">gemini-3-flash-preview</option>
+              <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+              <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite</option>
+              <option value="gemini-flash-latest">gemini-flash-latest</option>
+            </select>
+          </label>
+          <label class="field">Base URL
+            <input name="llm_base_url" id="api-setup-url" placeholder="https://generativelanguage.googleapis.com/v1beta" value="https://generativelanguage.googleapis.com/v1beta" />
+          </label>
+          <p id="api-setup-status" class="api-status" role="status">Cloud AI is not configured.</p>
+          <div class="modal-actions api-actions">
+            <button id="api-setup-skip" type="button">Use Local Mode</button>
+            <button id="api-setup-test" type="button">Test Connection</button>
+            <button id="api-setup-save" class="primary-btn" type="submit">Save &amp; Activate</button>
+          </div>
+        </form>
+      </div>
+    </div>
     <div id="camera-modal" class="modal" hidden>
       <div class="modal-card glass camera-card">
         <h2>Camera</h2>
         <p class="muted">Permission is requested the first time. Capture a photo to attach it.</p>
         <video id="camera-preview" playsinline muted></video>
+        <div class="camera-facing">
+          <button id="camera-front" type="button">Front</button>
+          <button id="camera-rear" type="button">Rear</button>
+        </div>
         <p id="camera-status" class="muted">Waiting for camera…</p>
         <div class="modal-actions">
           <button id="camera-cancel" type="button">Cancel</button>
@@ -70,7 +118,7 @@
         <div class="nav-group">
           <h2>Tools</h2>
           <button class="nav-btn" data-view="code" type="button">Code Editor</button>
-          <button class="nav-btn" data-view="systems" type="button">System</button>
+          <button class="nav-btn dev-only" data-view="systems" type="button">System</button>
           <button class="nav-btn" data-view="settings" type="button">⚙ Settings</button>
         </div>
       </nav>
@@ -85,6 +133,7 @@
           </div>
           <div class="top-meta">
             <span id="health-dot" class="dot">connecting</span>
+            <button id="voice-output-toggle" class="tiny ghost" type="button" title="Voice replies off for typed chat">Voice Off</button>
             <button id="inspector-toggle" class="tiny ghost" type="button" hidden>Diagnostics</button>
           </div>
         </header>
@@ -103,24 +152,36 @@
                   <div id="jarvis-avatar" class="avatar avatar-idle" aria-hidden="true">
                     <div class="avatar-ring avatar-ring-1"></div>
                     <div class="avatar-ring avatar-ring-2"></div>
+                    <span class="avatar-mouth" aria-hidden="true"></span>
                   </div>
                   <span id="jarvis-avatar-state" class="avatar-state-text">ready</span>
                 </div>
                 <aside class="version-card glass">
-                  <div>VERSION 22.0.0</div>
+                  <div>VERSION 30.0.0</div>
                   <div>MODEL: <span id="model-name">KRYPTON CORE</span></div>
-                  <div>STATUS: <b id="ai-status">LOCAL</b></div>
+                  <div>STATUS: <b id="ai-status">NOT CONFIGURED</b></div>
                 </aside>
+              </div>
+              <div id="cloud-banner" class="cloud-banner" hidden>
+                <div>
+                  <strong>Cloud AI is not configured.</strong>
+                  Enter your provider, API key and model to activate it.
+                </div>
+                <div class="row">
+                  <button id="open-api-setup" type="button">Configure Cloud AI</button>
+                  <button id="banner-skip-local" class="ghost" type="button">Skip / Local</button>
+                </div>
               </div>
               <div class="console-meta">
                 <div id="chat-context" class="chat-context">New conversation</div>
+                <div id="attach-chip" class="attach-chip" hidden></div>
                 <div id="tool-names" class="chips" hidden></div>
               </div>
               <section id="log" class="log" aria-live="polite"></section>
               <form id="composer" class="composer glass" aria-busy="false">
                 <button id="attach-btn" type="button" title="Attach a file">📎 Attach</button>
                 <button id="camera-btn" type="button" title="Use camera">📷 Camera</button>
-                <input id="file-input" type="file" hidden accept=".pdf,.txt,.csv,.json,.md,.html,.png,.jpg,.jpeg,.webp,.gif,application/pdf,text/plain,text/csv,application/json,image/*" />
+                <input id="file-input" type="file" hidden multiple accept=".pdf,.txt,.csv,.json,.md,.html,.css,.js,.py,.xml,.png,.jpg,.jpeg,.webp,.gif,.svg,application/pdf,text/plain,text/csv,application/json,text/markdown,image/*,*/*" />
                 <label class="sr-only" for="prompt">Message</label>
                 <textarea id="prompt" rows="1" placeholder="Type your message..."></textarea>
                 <button id="send" type="submit">Send</button>
@@ -129,28 +190,37 @@
             </section>
 
             <section id="view-signal" class="view" data-view="signal">
-              <div class="studio-toolbar">
+              <div class="studio-head">
+                <h2>KRYPTON 3D</h2>
+                <p class="muted">Ask KRYPTON to create a model, then use the tools below.</p>
+              </div>
+              <div class="studio-toolbar compact">
+                <button data-scene="create" type="button">Create</button>
+                <button data-scene="select" type="button">Select</button>
+                <button data-scene="move" type="button">Move</button>
+                <button data-scene="rotate" type="button">Rotate</button>
+                <button data-scene="scale" type="button">Scale</button>
+                <button data-scene="duplicate" type="button">Duplicate</button>
+                <button data-scene="delete" type="button">Delete</button>
                 <button data-scene="reset" type="button">Reset</button>
-                <button data-scene="clear" type="button">Clear</button>
-                <button data-scene="camera" type="button">Camera</button>
-                <button id="hand-toggle" type="button">Hand Control</button>
-                <button data-scene="add" type="button">Add</button>
-                <button data-scene="edit" type="button">Edit</button>
-                <button data-scene="materials" type="button">Materials</button>
+                <button data-scene="materials" type="button">Material</button>
                 <button data-scene="lighting" type="button">Lighting</button>
-                <button data-scene="environment" type="button">Environment</button>
                 <button data-scene="animation" type="button">Animation</button>
-                <button id="effects-toggle" type="button">Effects Off</button>
+                <button id="hand-toggle" type="button">Hand Control</button>
               </div>
               <div class="signal-frame">
-                <canvas id="signal-canvas" aria-label="KRYPTON 3D studio"></canvas>
+                <canvas id="signal-canvas" aria-label="KRYPTON 3D viewport"></canvas>
                 <video id="hand-video" class="hand-video" playsinline muted hidden></video>
-                <aside id="scene-inspector" class="scene-inspector glass">
-                  <h3>3D Studio</h3>
-                  <div id="scene-inspector-body">Ask KRYPTON to create a hologram, then rotate, scale, or edit it.</div>
+                <aside id="scene-inspector" class="scene-inspector glass collapsed">
+                  <h3>Selected</h3>
+                  <div id="scene-inspector-body">No object yet. Tap Create or ask KRYPTON for a rocket, car, Earth, or any model.</div>
                   <p id="hand-status" class="muted">Hand control is off.</p>
+                  <form id="scene-command" class="scene-command">
+                    <input id="scene-command-input" placeholder="Create a rocket…" />
+                    <button type="submit">Go</button>
+                  </form>
                 </aside>
-                <div id="signal-hud" class="signal-hud">Drag to orbit. Pinch to zoom. Two fingers pan.</div>
+                <div id="signal-hud" class="signal-hud">Drag to orbit. Pinch to zoom.</div>
               </div>
             </section>
 
@@ -190,13 +260,85 @@
               <div id="facts" class="facts"></div>
             </section>
             <section id="view-systems" class="view" data-view="systems"></section>
-            <section id="view-settings" class="view" data-view="settings"></section>
+            <section id="view-settings" class="view" data-view="settings">
+              <div class="panel-head"><h2>Settings</h2><span class="muted" id="settings-provider-label">Local</span></div>
+              <form id="settings-form" class="settings-form api-form" autocomplete="off">
+                <section class="api-panel panel">
+                  <h2>AI / API</h2>
+                  <p class="muted">Cloud AI stays LOCAL until Test Connection succeeds. States: LOCAL, CONNECTING, CONNECTED, RATE LIMITED, AUTH ERROR, MODEL ERROR, NETWORK ERROR.</p>
+                  <label class="field">AI Provider
+                    <select name="preset" id="settings-preset">
+                      <option value="gemini" selected>Google Gemini</option>
+                      <option value="openai">OpenAI</option>
+                      <option value="groq">Groq</option>
+                      <option value="openrouter">OpenRouter</option>
+                      <option value="custom">Custom OpenAI-compatible</option>
+                      <option value="local">Use Local Mode</option>
+                    </select>
+                  </label>
+                  <label class="field">API Key
+                    <input name="llm_api_key" id="settings-key" type="password" placeholder="Paste API Key" autocomplete="off" />
+                  </label>
+                  <label class="field">Model
+                    <select name="llm_model" id="settings-model">
+                      <option value="gemini-3.5-flash" selected>gemini-3.5-flash</option>
+                      <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
+                      <option value="gemini-3-flash-preview">gemini-3-flash-preview</option>
+                      <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+                      <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite</option>
+                      <option value="gemini-flash-latest">gemini-flash-latest</option>
+                    </select>
+                  </label>
+                  <label class="field">Base URL
+                    <input name="llm_base_url" id="settings-url" placeholder="https://generativelanguage.googleapis.com/v1beta" value="https://generativelanguage.googleapis.com/v1beta" />
+                  </label>
+                  <p id="test-provider-out" class="api-status" role="status"></p>
+                  <div class="row api-actions">
+                    <button id="test-provider" type="button">Test connection</button>
+                    <button id="change-api" type="button">Change API</button>
+                    <button id="save-activate" class="primary-btn" type="submit">Save &amp; Activate</button>
+                  </div>
+                </section>
+                <h2>Voice</h2>
+                <label class="field check"><input name="voice_output" type="checkbox" /> Male voice output</label>
+                <label class="field">Language
+                  <select name="voice_language">
+                    <option value="auto">Auto (English / Hindi / Hinglish)</option>
+                    <option value="en">English</option>
+                    <option value="hi">Hindi</option>
+                  </select>
+                </label>
+                <h2>Web</h2>
+                <label class="field check"><input name="search_enabled" type="checkbox" checked /> Web access</label>
+                <h2>Camera</h2>
+                <p class="muted">Camera is requested only when you tap Camera or say “camera on”. Front preview is mirrored; saved photos are not flipped.</p>
+                <h2>Hand gestures</h2>
+                <label class="field check"><input name="hand_tracking" type="checkbox" /> Hand tracking in 3D Studio</label>
+                <h2>Memory</h2>
+                <p class="muted">Memories stay on this device.</p>
+                <h2>Appearance</h2>
+                <label class="field check"><input name="reduce_motion" type="checkbox" /> Reduce motion</label>
+                <h2>About</h2>
+                <p class="muted">KRYPTON 30.0.0. API keys stay in Android Keystore-backed storage and are never packed into the APK.</p>
+                <h2>Developer</h2>
+                <label class="field check"><input name="developer_mode" type="checkbox" /> Developer Mode (diagnostics)</label>
+                <div id="developer-extra" hidden>
+                  <label class="field check"><input name="reveal_tool_details" type="checkbox" /> Show tool payloads</label>
+                  <input name="llm_temperature" type="hidden" value="0.6" />
+                  <input name="cloud_ai_enabled" type="hidden" value="1" />
+                  <input name="local_only" type="hidden" value="" />
+                </div>
+              </form>
+            </section>
             <section id="view-command" class="view" data-view="command" hidden></section>
             <section id="view-plans" class="view" data-view="plans" hidden></section>
           </main>
 
-          <aside id="system-widget" class="system-widget glass">
-            <h2>System</h2>
+          <aside id="system-widget" class="system-widget glass home-only" hidden>
+            <div class="row">
+              <h2>System</h2>
+              <button id="sys-hide" class="tiny ghost" type="button" aria-label="Hide system card">✕</button>
+            </div>
             <div class="sys-row"><span>Battery</span><b id="sys-battery">—</b></div>
             <div class="sys-row"><span>Wi-Fi</span><b id="sys-wifi">—</b></div>
             <div class="sys-row"><span>Device</span><b id="sys-device">Online</b></div>
@@ -245,8 +387,8 @@
     <button id="voice-input-btn" type="button" hidden>Voice</button>
     <button id="voice-output-btn" type="button" hidden>TTS</button>
 
-    <script src="/assets/js/signal.js?v=22.0.0"></script>
-    <script src="/assets/js/hands.js?v=22.0.0"></script>
-    <script src="/assets/app.js?v=22.0.0"></script>
+    <script src="/assets/js/signal.js?v=30.0.0"></script>
+    <script src="/assets/js/hands.js?v=30.0.0"></script>
+    <script src="/assets/app.js?v=30.0.0"></script>
   </body>
 </html>

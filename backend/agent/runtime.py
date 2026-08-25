@@ -85,6 +85,8 @@ class AgentContext:
             self.settings.llm_model = str(saved["llm_model"])
         if saved.get("llm_provider"):
             self.settings.llm_provider = str(saved["llm_provider"])
+        elif saved.get("llm_api_key") and saved.get("cloud_ai_enabled", True):
+            self.settings.llm_provider = "auto"
         if saved.get("llm_temperature") is not None:
             try:
                 self.settings.llm_temperature = float(saved["llm_temperature"])
@@ -96,4 +98,25 @@ class AgentContext:
             self.settings.search_enabled = bool(saved["search_enabled"])
         if "policy" in saved and isinstance(saved["policy"], dict):
             self.policy = merge_policy(DEFAULT_POLICY, saved["policy"])
+        from .gemini import is_gemini_settings, normalize_gemini_settings
+
+        if is_gemini_settings(self.settings) and normalize_gemini_settings(self.settings):
+            saved["llm_provider"] = self.settings.llm_provider
+            saved["llm_base_url"] = self.settings.llm_base_url
+            saved["llm_model"] = self.settings.llm_model
+            self.settings_file.save(saved)
+        else:
+            from .api_config import sanitize_llm_base_url, validate_llm_base_url
+
+            cleaned, error = validate_llm_base_url(self.settings.llm_base_url)
+            if cleaned and cleaned != self.settings.llm_base_url:
+                self.settings.llm_base_url = cleaned
+                saved["llm_base_url"] = cleaned
+                self.settings_file.save(saved)
+            elif error and self.settings.llm_base_url:
+                extracted = sanitize_llm_base_url(self.settings.llm_base_url)
+                if extracted:
+                    self.settings.llm_base_url = extracted
+                    saved["llm_base_url"] = extracted
+                    self.settings_file.save(saved)
 

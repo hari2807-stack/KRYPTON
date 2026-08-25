@@ -37,7 +37,7 @@ class LLMClient:
             return result
         try:
             return stream_fn(messages, tools, on_delta=on_delta)
-        except LLMError:
+        except Exception:
             result = self.chat(messages, tools)
             result["stream_fallback"] = True
             result["streamed"] = False

@@ -51,7 +51,7 @@ class AgentService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun extractWww(): File {
@@ -63,8 +63,13 @@ class AgentService : Service() {
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(NotificationManager::class.java)
-        val channel = NotificationChannel(CHANNEL_ID, "KRYPTON agent", NotificationManager.IMPORTANCE_LOW)
+        val channel = NotificationChannel(CHANNEL_ID, "KRYPTON agent", NotificationManager.IMPORTANCE_MIN)
         channel.setShowBadge(false)
+        channel.setSound(null, null)
+        channel.enableVibration(false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            channel.setShowBadge(false)
+        }
         manager.createNotificationChannel(channel)
     }
 
@@ -75,11 +80,17 @@ class AgentService : Service() {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            builder.setCategory(Notification.CATEGORY_SERVICE)
+        }
+        builder.setDefaults(0)
         return builder
             .setContentTitle("KRYPTON")
             .setContentText(text)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setOngoing(true)
+            .setSound(null)
+            .setOnlyAlertOnce(true)
             .build()
     }
 

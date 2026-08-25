@@ -17,7 +17,105 @@ LOCAL_INFERENCE_REMAINING = [
 
 
 class LLMError(Exception):
-    pass
+    """Provider request failure. kind is auth | not_found | quota | network | error."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        kind: str | None = None,
+        retryable_model: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        inferred_kind, inferred_retry = infer_llm_error_kind(message, status_code)
+        self.kind = kind or inferred_kind
+        self.retryable_model = retryable_model or inferred_retry
+
+
+def infer_llm_error_kind(message: str, status_code: int | None = None) -> tuple[str, bool]:
+    text = (message or "").lower()
+    status = int(status_code or 0)
+    if status in {401, 403} or any(
+        token in text
+        for token in (
+            "api key not valid",
+            "api_key_invalid",
+            "invalid api key",
+            "unauthorized",
+            "unauthenticated",
+            "permission_denied",
+            "forbidden",
+        )
+    ):
+        return "auth", False
+    if status == 429 or "resource_exhausted" in text or "quota" in text or "rate limit" in text:
+        return "quota", False
+    if status >= 500:
+        return "server", True
+    if (
+        status == 404
+        or "not_found" in text
+        or "not found" in text
+        or "is not found for api version" in text
+        or "is not supported for" in text
+    ):
+        return "not_found", True
+    if status == 400 and any(token in text for token in ("model", "not supported", "unknown", "invalid")):
+        return "not_found", True
+    if "connect" in text or "timeout" in text or "network" in text:
+        return "network", False
+    return "error", False
+
+
+def consume_http_body(response: Any) -> None:
+    """httpx streaming responses raise if .json()/.text are used before read()."""
+    try:
+        consumed = getattr(response, "is_stream_consumed", True)
+        if consumed is False and hasattr(response, "read"):
+            response.read()
+    except Exception:
+        return
+
+
+def raise_for_llm_response(response: Any, *, provider: str) -> None:
+    status = int(getattr(response, "status_code", 200) or 200)
+    if status < 400:
+        return
+    consume_http_body(response)
+    body = ""
+    try:
+        data = response.json()
+        if isinstance(data, dict):
+            err = data.get("error")
+            if isinstance(err, dict):
+                body = str(err.get("message") or err)
+            elif err:
+                body = str(err)
+            else:
+                body = str(data)[:400]
+        else:
+            body = str(data)[:400]
+    except RuntimeError:
+        consume_http_body(response)
+        try:
+            body = str(getattr(response, "text", "") or "")[:400]
+        except Exception:
+            body = ""
+    except Exception:
+        try:
+            body = str(getattr(response, "text", "") or "")[:400]
+        except Exception:
+            body = ""
+    kind, retryable = infer_llm_error_kind(body or str(status), status)
+    detail = body or getattr(response, "reason_phrase", "") or "request failed"
+    raise LLMError(
+        f"{provider} HTTP {status}: {detail}",
+        status_code=status,
+        kind=kind,
+        retryable_model=retryable,
+    )
 
 
 class ModelProvider(Protocol):
@@ -109,10 +207,17 @@ class LocalOnDeviceProvider:
 
 
 def build_provider(settings: Settings) -> ModelProvider:
-    """Select a completion provider. Default remains OpenAI-compatible / local reasoner."""
+    """Select a completion provider. Gemini uses native generateContent, not chat/completions."""
+    from .gemini import GeminiProvider, is_gemini_settings, normalize_gemini_settings
+
     name = (getattr(settings, "llm_provider", None) or "auto").strip().lower()
     if name == "on-device":
         return LocalOnDeviceProvider(settings)
+    if name == "local-reasoner":
+        return OpenAICompatibleProvider(settings)
+    if is_gemini_settings(settings):
+        normalize_gemini_settings(settings)
+        return GeminiProvider(settings)
     if name == "auto":
         local = LocalOnDeviceProvider(settings)
         if local.available:
@@ -166,10 +271,12 @@ class OpenAICompatibleProvider:
         try:
             with httpx.Client(timeout=self.settings.request_timeout_seconds) as client:
                 response = client.post(url, headers=headers, json=payload)
-                response.raise_for_status()
+                raise_for_llm_response(response, provider="OpenAI-compatible")
                 data = response.json()
+        except LLMError:
+            raise
         except httpx.HTTPError as exc:
-            raise LLMError(f"LLM request failed: {exc}") from exc
+            raise LLMError(f"LLM request failed: {exc}", kind="network") from exc
         choices = data.get("choices") or []
         if not choices:
             raise LLMError("LLM returned no choices")
@@ -209,8 +316,7 @@ class OpenAICompatibleProvider:
         try:
             with httpx.Client(timeout=self.settings.request_timeout_seconds) as client:
                 with client.stream("POST", url, headers=headers, json=payload) as response:
-                    if response.status_code >= 400:
-                        raise LLMError(f"LLM stream failed: HTTP {response.status_code}")
+                    raise_for_llm_response(response, provider="OpenAI-compatible")
                     pieces: list[str] = []
                     tool_acc: dict[int, dict[str, Any]] = {}
                     for raw in response.iter_lines():
@@ -257,7 +363,7 @@ class OpenAICompatibleProvider:
                 "model": self.settings.llm_model,
                 "streamed": True,
             }
-        except (LLMError, httpx.HTTPError, json.JSONDecodeError):
+        except Exception:
             result = self.complete(messages, tools)
             result["streamed"] = False
             result["stream_fallback"] = True

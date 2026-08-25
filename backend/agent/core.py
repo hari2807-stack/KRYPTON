@@ -9,6 +9,7 @@ from .android import plan_device_steps
 from .scene import plan_scene_steps
 from .intel import conversational_reply, extract_url
 from .projects import detect_project_kind
+from .routing import exclusive_device_steps, remap_planned_steps, remap_step
 from .context_engine import build_operator_context, compact_context_for_llm, context_event_payload
 from .decompose import PlanError, make_subgoal, registered_capabilities, subgoals_from_steps, topological_order
 from .events import make_event, redact, summarize_tool
@@ -21,6 +22,7 @@ from .operator import (
     is_path_protected,
     is_tool_allowed,
     merge_policy,
+    activity_label_for,
     operator_state_for,
     server_requires_approval,
 )
@@ -29,6 +31,19 @@ from .runtime import AgentContext
 from .runs import ACTIVE_STATUSES, run_state_for
 from .tools import ToolError
 from .verify import verify_subgoal
+
+
+def _friendly_runtime_error(exc: BaseException) -> str:
+    text = str(exc)
+    if "without having called" in text or "streaming response content" in text:
+        return (
+            "The cloud model stream failed. I could not complete that reply. "
+            "Try again, or open Settings and tap Test Connection."
+        )
+    cleaned = text.replace("KRYPTON hit an unexpected error: ", "").strip()
+    if len(cleaned) > 180:
+        cleaned = cleaned[:177] + "..."
+    return f"I could not complete that request. {cleaned}" if cleaned else "I could not complete that request."
 
 
 SYSTEM_PROMPT = """You are KRYPTON, a futuristic personal AI assistant.
@@ -156,7 +171,7 @@ class KryptonAgent:
                 result = self._run_local(user_message, execution, context, policy=effective_policy)
         except Exception as exc:
             result = {
-                "reply": f"KRYPTON hit an unexpected error: {exc}",
+                "reply": _friendly_runtime_error(exc),
                 "mode": "error",
                 "tool_calls": [],
                 "error": str(exc),
@@ -164,7 +179,6 @@ class KryptonAgent:
             }
             self._set_status(execution, "error")
             execution["reply"] = result["reply"]
-            self._emit("error", message=str(exc), execution_id=execution.get("id"))
         execution = result.get("execution") or execution
         operator = execution.get("operator") or {}
         self._emit(
@@ -314,7 +328,7 @@ class KryptonAgent:
                 spec = self.ctx.tools.get(name)
             except ToolError:
                 spec = None
-            if spec and spec.requires_approval:
+            if spec and server_requires_approval(name, self.ctx.tools, arguments):
                 resume = execution.get("resume") or {}
                 resume["user_message"] = resume.get("user_message") or ""
                 execution["resume"] = resume
@@ -622,6 +636,40 @@ class KryptonAgent:
             "execution": execution,
         }
 
+    def _vision_user_content(self, user_message: str) -> list[dict[str, Any]] | None:
+        path = ""
+        try:
+            facts = self.ctx.memory.search_facts("last_attachment_path", limit=4)
+            path = next((item.get("value") for item in facts if item.get("key") == "last_attachment_path"), "") or ""
+        except Exception:
+            path = ""
+        if not path or not re.search(r"\.(png|jpe?g|webp|gif)$", str(path), re.I):
+            return None
+        try:
+            info = self.ctx.workspace.read_bytes(path)
+        except Exception:
+            return None
+        payload = info.get("bytes") or b""
+        if not payload:
+            return None
+        import base64
+
+        lower = str(path).lower()
+        mime = "image/jpeg"
+        if lower.endswith(".png"):
+            mime = "image/png"
+        elif lower.endswith(".webp"):
+            mime = "image/webp"
+        elif lower.endswith(".gif"):
+            mime = "image/gif"
+        b64 = base64.b64encode(payload[:4_000_000]).decode("ascii")
+        prompt = user_message or "Describe this image accurately. Do not invent objects you cannot see."
+        return [
+            {"type": "text", "text": prompt},
+            {"inlineData": {"mimeType": mime, "data": b64}},
+            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+        ]
+
     def _run_llm(
         self,
         session_id: str,
@@ -639,6 +687,12 @@ class KryptonAgent:
                 messages.append({"role": item["role"], "content": item["content"]})
         if not messages or messages[-1].get("content") != user_message:
             messages.append({"role": "user", "content": user_message})
+        vision = self._vision_user_content(user_message)
+        if vision is not None:
+            if messages and messages[-1].get("role") == "user":
+                messages[-1]["content"] = vision
+            else:
+                messages.append({"role": "user", "content": vision})
         execution["intent"] = "llm-reason"
         if policy:
             execution.setdefault("operator", {})["policy"] = merge_policy(getattr(self.ctx, "policy", DEFAULT_POLICY), policy)
@@ -657,7 +711,7 @@ class KryptonAgent:
             if self._cancel_requested(execution):
                 return self._stop_cancelled(execution, tool_trace)
             self._set_status(execution, "executing")
-            self._emit("processing", status="processing", message="Consulting the language model")
+            self._emit("processing", status="working", message="WORKING")
             streamed_notice = {"sent": False}
 
             def on_delta(piece: str) -> None:
@@ -711,6 +765,11 @@ class KryptonAgent:
                     arguments = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
                 except json.JSONDecodeError:
                     arguments = {}
+                mapped = remap_step({"name": name, "arguments": arguments}, user_message)
+                if mapped is None:
+                    continue
+                name = mapped["name"]
+                arguments = mapped.get("arguments") or {}
                 policy = (execution.get("operator") or {}).get("policy") or getattr(self.ctx, "policy", DEFAULT_POLICY)
                 budget = (policy.get("budget") or {}) if isinstance(policy, dict) else {}
                 max_steps = budget.get("max_steps")
@@ -893,7 +952,7 @@ class KryptonAgent:
                         }
                     )
                     continue
-                if spec and spec.requires_approval:
+                if spec and server_requires_approval(name, self.ctx.tools, arguments):
                     self._set_status(execution, "awaiting_approval")
                     execution["pending"] = self._pending_payload(name, arguments, subgoal.get("id"), call_id=call.get("id") or name)
                     execution["resume"] = {"kind": "llm", "messages": messages, "user_message": user_message, "mode": "llm"}
@@ -950,8 +1009,10 @@ class KryptonAgent:
             arguments=redact(arguments or {}),
             status="running",
         )
-        self._emit("tool_started", tool=name, arguments=redact(arguments or {}), status="running")
-        self._emit("tool_progress", tool=name, status="running", message=f"Running `{name}`")
+        activity = activity_label_for(name)
+        self._emit("tool_started", tool=name, arguments=redact(arguments or {}), status="running", activity=activity)
+        self._emit("processing", status=activity.lower(), message=activity)
+        self._emit("tool_progress", tool=name, status="running", message=activity)
         try:
             result = self.ctx.tools.run(name, arguments or {})
             executed = {"name": name, "arguments": arguments, "ok": True, "result": result}
@@ -1279,7 +1340,7 @@ class KryptonAgent:
                     skipped = True
                     continue
 
-            requires = server_requires_approval(name, self.ctx.tools) or bool(current.get("requires_approval"))
+            requires = server_requires_approval(name, self.ctx.tools, arguments)
             if requires:
                 current["status"] = "waiting_approval"
                 remaining = [
@@ -1409,7 +1470,7 @@ class KryptonAgent:
             subgoal["status"] = "blocked"
             subgoal["rationale"] = f"capability `{name}` is not registered"
             return
-        subgoal["requires_approval"] = server_requires_approval(name, self.ctx.tools)
+        subgoal["requires_approval"] = server_requires_approval(name, self.ctx.tools, subgoal.get("arguments") or {})
         subgoal["risk"] = classify_tool(name) if name else "READ_ONLY"
 
     def _dependency_state(self, subgoal: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> str:
@@ -1612,6 +1673,15 @@ class LocalReasoner:
             )
             stored = True
 
+        device_exclusive = exclusive_device_steps(text)
+        if device_exclusive:
+            return {
+                "intent": "tools",
+                "goal": goal,
+                "constraints": constraints,
+                "steps": device_exclusive,
+            }
+
         recall_match = re.search(
             r"(?:what(?:'s| is)|recall|remember(?:ed)?)\s+(?:my\s+)?(.+?)(?:\?|$)",
             lower,
@@ -1698,28 +1768,35 @@ class LocalReasoner:
 
         # News and current events
         if (
-            has_word("news", "headlines")
+            has_word("news", "headlines", "khabar", "samachar")
             or "latest news" in lower
             or "news summary" in lower
             or re.search(r"what(?:'s| is) happening", lower)
             or re.search(r"what happened", lower)
             or re.search(r"happening with", lower)
             or re.search(r"latest information", lower)
+            or re.search(r"\b(news|headlines|khabar|samachar).{0,16}\b(dikhao|dikha|sunao|batao)\b", lower)
+            or re.search(r"\b(dikhao|sunao).{0,16}\b(news|khabar|samachar)\b", lower)
         ):
             news_topic = re.sub(
-                r"^(please\s+)?(get|read|show|tell me|fetch|what is the|what's the|find)?\s*(latest|recent)?\s*(news|headlines|information)?\s*(about|on|for|with)?\s*",
+                r"^(please\s+)?(get|read|show|tell me|fetch|what is the|what's the|find)?\s*(latest|recent)?\s*(news|headlines|information|khabar|samachar)?\s*(about|on|for|with)?\s*",
                 "",
                 text,
                 flags=re.I,
             ).strip(" ?.")
             news_topic = re.sub(r"^(what(?:'s| is) happening(?: with)?|what happened(?: in| with)?)\s*", "", news_topic, flags=re.I)
-            steps.append({"name": "get_news", "arguments": {"query": news_topic or "artificial intelligence"}})
-            if news_topic:
-                steps.append({"name": "web_search", "arguments": {"query": news_topic}})
+            news_topic = re.sub(r"\b(dikhao|dikha|sunao|batao|karo|please)\b", "", news_topic, flags=re.I).strip(" ?.")
+            if news_topic.lower() in {"", "latest", "recent", "today", "top stories"}:
+                news_topic = "top stories"
+            steps.append({"name": "get_news", "arguments": {"query": news_topic}})
 
         project_kind = detect_project_kind(text)
         if not scene_planned and project_kind:
             steps.append({"name": "scaffold_project", "arguments": {"kind": project_kind}})
+            if project_kind == "python_calculator":
+                steps.append({"name": "run_python", "arguments": {"path": "projects/python_calculator/calculator.py", "args": "12*8+3"}})
+            elif project_kind and project_kind != "dark_mode" and re.search(r"\bdark mode\b", lower):
+                steps.append({"name": "scaffold_project", "arguments": {"kind": "dark_mode"}})
 
         page_url = extract_url(text)
         if page_url and re.search(r"\b(read|summarize|inspect|article|this page|this website|this site)\b", lower):
@@ -1727,12 +1804,24 @@ class LocalReasoner:
         elif re.search(r"\b(read this article|summarize this (article|page)|inspect this page)\b", lower) and page_url:
             steps.append({"name": "read_webpage", "arguments": {"url": page_url}})
 
-        if re.search(r"\b(summarize this|what does this file|this file contain|explain this data|analyze this file)\b", lower):
-            path_match = re.search(r"([\w./-]+\.(?:txt|csv|json|pdf|md|html))", lower)
+        if (
+            "[attached" in lower
+            or re.search(
+                r"\b(summarize this|what does this file|this file contain|explain this data|analyze this file|this photo|this image|this picture|what's in this|what is in this|describe this|what is this|what's this|ye kya hai|is image|is photo|image ko analyze|photo ko analyze|analyze karo|ye photo|ye image)\b",
+                lower,
+            )
+        ):
+            path_match = re.search(r"([\w./-]+\.(?:txt|csv|json|pdf|md|html|png|jpg|jpeg|webp|gif))", lower)
+            last = ""
+            try:
+                facts = self.ctx.memory.search_facts("last_attachment_path", limit=4)
+                last = next((item.get("value") for item in facts if item.get("key") == "last_attachment_path"), "") or ""
+            except Exception:
+                last = ""
             steps.append(
                 {
                     "name": "analyze_file",
-                    "arguments": {"path": path_match.group(1) if path_match else "notes/inbox.md"},
+                    "arguments": {"path": path_match.group(1) if path_match else (last or "notes/inbox.md")},
                 }
             )
 
@@ -1743,7 +1832,7 @@ class LocalReasoner:
             text,
             flags=re.I | re.S,
         )
-        if not write_match and not scene_planned and (lower.startswith("create a python file") or lower.startswith("create python file") or lower.startswith("create a file") or (has_word("create", "make") and "file" in lower)):
+        if not write_match and not scene_planned and not project_kind and (lower.startswith("create a python file") or lower.startswith("create python file") or lower.startswith("create a file") or (has_word("create", "make") and re.search(r"\bfile\b", lower))):
             filename = "main.py"
             file_content = 'def main():\n    print("Hello from KRYPTON")\n\nif __name__ == "__main__":\n    main()\n'
             if create_file_match and create_file_match.group(1):
@@ -1764,6 +1853,18 @@ class LocalReasoner:
             filepath = modify_match.group(1).strip() if modify_match.group(1) else "main.py"
             new_content = modify_match.group(2).strip() if modify_match.group(2) else '# Updated by KRYPTON coding agent\ndef hello():\n    return "KRYPTON updated"\n'
             steps.append({"name": "write_file", "arguments": {"path": filepath, "content": new_content}})
+
+        if re.search(r"\b(run this|run the code|run it|execute the (code|script|file)|test the code|run the script)\b", lower):
+            path_match = re.search(r"([\w./-]+\.py)", lower)
+            py_path = path_match.group(1) if path_match else "main.py"
+            try:
+                files = self.ctx.workspace.list_tree()
+                py_files = [item["path"] for item in files if item.get("kind") == "file" and str(item.get("path") or "").endswith(".py")]
+                if not path_match and any(str(path).endswith("projects/python_calculator/calc.py") for path in py_files):
+                    py_path = "projects/python_calculator/calc.py"
+            except Exception:
+                pass
+            steps.append({"name": "run_python", "arguments": {"path": py_path}})
 
         # "fix this error", "fix error", "fix the bug"
         if "fix this error" in lower or "fix error" in lower or "fix the bug" in lower or "fix bug" in lower:
@@ -1801,6 +1902,13 @@ class LocalReasoner:
                 continue
             seen.add(key)
             unique.append(step)
+        unique = remap_planned_steps(unique, text)
+        if not scene_planned and detect_project_kind(text) == "python_calculator":
+            if not any(step["name"] == "run_python" for step in unique):
+                unique.append({"name": "run_python", "arguments": {"path": "projects/python_calculator/calculator.py", "args": "12*8+3"}})
+        if re.search(r"\bdark mode\b", lower) and not any(step["name"] == "scaffold_project" and (step.get("arguments") or {}).get("kind") == "dark_mode" for step in unique):
+            if detect_project_kind(text) != "dark_mode":
+                unique.append({"name": "scaffold_project", "arguments": {"kind": "dark_mode"}})
         return {
             "intent": "tools" if unique else "chat",
             "goal": goal,
@@ -1931,6 +2039,10 @@ class LocalReasoner:
             elif name == "scaffold_project":
                 files = ", ".join(result.get("written") or [])
                 result_lines.append(f"- Created {result.get('kind')} project files: {files}")
+            elif name == "run_python":
+                out = (result.get("stdout") or "").strip() or (result.get("stderr") or "").strip() or "(no output)"
+                code = result.get("code")
+                result_lines.append(f"- Ran `{result.get('path')}` (exit {code}): {out[:400]}")
             elif name == "clear_memory":
                 result_lines.append(f"- Cleared {result.get('deleted') or 0} memories.")
             elif name == "web_search":
@@ -2051,8 +2163,20 @@ class LocalReasoner:
             last = next((item for item in results if item.get("human")), {})
             return f"It's {last.get('human')}."
         if "scaffold_project" in names:
-            kind = (results[-1] or {}).get("kind") or "project"
-            return f"I created a {kind} project with working files. Open Coding Studio for the live preview."
+            created = next((item for item in results if item.get("written") is not None), results[0] if results else {})
+            kind = created.get("kind") or "project"
+            run = next((item for item in results if item.get("stdout") or item.get("stderr")), None)
+            extra = ""
+            if run and (run.get("stdout") or run.get("stderr")):
+                extra = f" I ran it: {(run.get('stdout') or run.get('stderr') or '').strip()[:180]}"
+            return f"I created a {kind} project with working files. Open Coding Studio to edit, run, or preview.{extra}"
+        if "run_python" in names:
+            last = results[-1] or {}
+            out = (last.get("stdout") or "").strip()
+            err = (last.get("stderr") or "").strip()
+            if last.get("code") not in (0, None):
+                return f"The script failed:\n{err or out or 'unknown error'}"
+            return f"Ran `{last.get('path') or 'script'}`.\n{out or '(no output)'}"
         if "read_webpage" in names or "read_article" in names:
             page = next((item for item in results if item.get("title") or item.get("error")), results[-1] if results else {})
             if page.get("status") not in {"ok", None} and page.get("error"):
@@ -2080,7 +2204,7 @@ class LocalReasoner:
             extra = " External GLB was unavailable, so I used a procedural hologram." if fallback else ""
             return (
                 f"Sure. Loading a {kind} into the 3D Workshop.{extra} "
-                f"The {name} is ready. What would you like to change?"
+                f"The {name} is ready — rotate, scale, or edit it in 3D Studio."
             )
         ops = [item.get("op") for item in results]
         if "scale" in ops:
@@ -2111,7 +2235,9 @@ class LocalReasoner:
         if "device_control" in names or "open_settings" in names or "open_app" in names or "open_url" in names:
             last = results[-1] if results else {}
             return last.get("message") or last.get("reason") or "Done."
-        if "web_search" in names or "search_3d_asset" in names:
+        if "search_3d_asset" in names and not any(item in names for item in ("import_3d_asset", "display_3d_object", "run_scene_code")):
+            return "I looked for a 3D asset and will use a procedural hologram if nothing compatible is available."
+        if "web_search" in names:
             return "Here is what I found."
         return f"Done. The {name} is ready. Anything else?"
 
