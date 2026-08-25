@@ -317,6 +317,28 @@
         pushCylinderZ(triangles, s * 0.028, -d - s * 0.03, -d - s * 0.006, w * 0.72, h * 0.5, 8);
         pushSphere(triangles, s * 0.014, w * 0.52, h * 0.7, -d - s * 0.016, 4, 6);
       }
+    } else if (typeHas("headphone", "headphones", "headset", "earphone", "earbuds")) {
+      if (partOn("band")) {
+        pushCylinder(triangles, s * 0.035, s * 0.22, s * 0.58, 0, 0, 12);
+        pushCylinderX(triangles, s * 0.035, -s * 0.42, s * 0.42, s * 0.58, 0, 12);
+      }
+      if (partOn("hinge")) {
+        pushSphere(triangles, s * 0.06, -s * 0.42, s * 0.22, 0, 6, 8);
+        pushSphere(triangles, s * 0.06, s * 0.42, s * 0.22, 0, 6, 8);
+      }
+      if (partOn("left_cup") || partOn("right_cup")) {
+        if (partOn("left_cup")) {
+          pushCylinderZ(triangles, s * 0.18, -s * 0.08, s * 0.08, -s * 0.48, -s * 0.02, 14);
+        }
+        if (partOn("right_cup")) {
+          pushCylinderZ(triangles, s * 0.18, -s * 0.08, s * 0.08, s * 0.48, -s * 0.02, 14);
+        }
+      }
+      if (partOn("cushions")) {
+        pushCylinderZ(triangles, s * 0.22, s * 0.08, s * 0.14, -s * 0.48, -s * 0.02, 12);
+        pushCylinderZ(triangles, s * 0.22, s * 0.08, s * 0.14, s * 0.48, -s * 0.02, 12);
+      }
+      pushBoxEdges(lines, -s * 0.7, -s * 0.28, -s * 0.16, s * 0.7, s * 0.62, s * 0.16);
     } else if (typeHas("chair", "seat")) {
       if (partOn("seat")) {
         pushBox(triangles, -s * 0.4, s * 0.05, -s * 0.4, s * 0.4, s * 0.12, s * 0.4);

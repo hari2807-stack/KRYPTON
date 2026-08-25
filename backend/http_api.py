@@ -506,10 +506,19 @@ class KryptonApi:
         except WorkspaceError as exc:
             raise ApiError(400, str(exc)) from exc
 
-    def news(self, q: str = "artificial intelligence") -> dict[str, Any]:
+    def news(self, q: str = "top stories", refresh: bool = False) -> dict[str, Any]:
         from .news import article_identity, fetch_research
 
-        data = fetch_research(q, timeout=self.settings.request_timeout_seconds, exclude_seen=list(self._news_seen))
+        query = (q or "").strip() or "top stories"
+        seen = getattr(self.ctx, "news_seen", None)
+        if seen is None:
+            from collections import deque
+
+            seen = deque(maxlen=48)
+            self.ctx.news_seen = seen
+        self._news_seen = seen
+        exclude = list(seen) if refresh else None
+        data = fetch_research(query, timeout=self.settings.request_timeout_seconds, exclude_seen=exclude)
         if data.get("errors"):
             self.ctx.resilience.record_failure("news", "; ".join(str(item) for item in data["errors"][:3]))
         elif data.get("items"):
@@ -517,11 +526,13 @@ class KryptonApi:
             for item in data["items"]:
                 key = article_identity(item)
                 if key:
-                    self._news_seen.append(key)
-        self.ctx.telemetry.record("news_fetch", query=q, status=data.get("status"), count=len(data.get("items") or []))
+                    seen.append(key)
+        self.ctx.telemetry.record("news_fetch", query=query, status=data.get("status"), count=len(data.get("items") or []), refresh=bool(refresh))
         if not data.get("items") and data.get("errors"):
             data["status"] = data.get("status") if data.get("status") not in {"ok", ""} else "unavailable"
-            data["message"] = data.get("message") or "Trusted news feeds are unavailable right now."
+            data["message"] = data.get("message") or "Live news unavailable. Trusted feeds could not be reached."
+        if data.get("status") == "unavailable":
+            data["message"] = data.get("message") or "Live news unavailable."
         return data
 
     def get_settings(self) -> dict[str, Any]:

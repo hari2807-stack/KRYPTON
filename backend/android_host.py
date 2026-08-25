@@ -304,7 +304,14 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(200, api.workspace_terminal(self._read_json().get("command") or ""))
             return True
         if method == "GET" and path == "/api/news":
-            self._send_json(200, api.news(params.get("q", ["artificial intelligence"])[0]))
+            refresh_raw = (params.get("refresh", ["0"])[0] or "").strip().lower()
+            self._send_json(
+                200,
+                api.news(
+                    params.get("q", ["top stories"])[0],
+                    refresh=refresh_raw in {"1", "true", "yes"},
+                ),
+            )
             return True
         if method == "GET" and path == "/api/settings":
             self._send_json(200, api.get_settings())

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import time
-from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +23,6 @@ from .agent.events import redact
 from .agent.providers import local_inference_status
 from .agent.resilience import SUBSYSTEMS
 from .config import Settings, load_settings
-from .news import fetch_research
 from .workspace import WorkspaceError
 from .http_api import ApiError, KryptonApi, frontend_dir, job_dispatch_message as _shared_job_dispatch_message
 
@@ -663,26 +661,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/news")
-    def news(q: str = "artificial intelligence") -> JSONResponse:
-        from .news import article_identity
-
-        seen = getattr(ctx, "_news_seen", None)
-        if seen is None:
-            seen = deque(maxlen=48)
-            ctx._news_seen = seen
-        data = fetch_research(q, timeout=settings.request_timeout_seconds, exclude_seen=list(seen))
-        if data.get("errors"):
-            ctx.resilience.record_failure("news", "; ".join(str(item) for item in data["errors"][:3]))
-        elif data.get("items"):
-            ctx.resilience.record_success("news")
-            for item in data["items"]:
-                key = article_identity(item)
-                if key:
-                    seen.append(key)
-        ctx.telemetry.record("news_fetch", query=q, status=data.get("status"), count=len(data.get("items") or []))
-        if not data.get("items") and data.get("errors"):
-            data["status"] = "unavailable"
-            data["message"] = data.get("message") or "Trusted news feeds are unavailable right now."
+    def news(q: str = "top stories", refresh: bool = False) -> JSONResponse:
+        wrapper = _api()
+        data = wrapper.news(q, refresh=refresh)
         return JSONResponse(content=data, headers={"Cache-Control": "no-store, max-age=0"})
 
     def _api() -> KryptonApi:

@@ -136,7 +136,6 @@
         const rawDx = (x - lastPinch.x) * GAIN;
         const rawDy = (y - lastPinch.y) * GAIN;
         if (Math.hypot(rawDx, rawDy) < DEAD_ZONE) {
-          lastPinch = { x, y };
           return;
         }
         smoothDx = smoothDx * (1 - SMOOTH) + rawDx * SMOOTH;
@@ -313,6 +312,16 @@
     DEAD_ZONE,
     SMOOTH,
     GAIN,
+    config: {
+      deadZone: DEAD_ZONE,
+      smoothing: SMOOTH,
+      gain: GAIN,
+      pinchOn: PINCH_ON,
+      pinchOff: PINCH_OFF,
+      rotateDead: ROTATE_DEAD,
+      scaleDead: SCALE_DEAD,
+      confidence: 0.5,
+    },
     available() {
       return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
     },

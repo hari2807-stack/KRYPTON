@@ -212,11 +212,17 @@ def fetch_research(query: str, timeout: float = 12.0, exclude_seen: list[str] | 
 
     seen: set[str] = set()
     unique: list[dict[str, str]] = []
+    titles: set[str] = set()
     for item in items:
         key = article_identity(item)
+        title_key = normalize_news_title(item.get("title") or "")
         if not key or key in seen:
             continue
+        if title_key and title_key in titles:
+            continue
         seen.add(key)
+        if title_key:
+            titles.add(title_key)
         unique.append(item)
     unique.sort(key=lambda item: item.get("published_at") or "", reverse=True)
     exclude = {str(key) for key in (exclude_seen or []) if key}

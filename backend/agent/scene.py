@@ -69,6 +69,11 @@ KIND_ALIASES = {
     "smartphone": "phone",
     "mobile": "phone",
     "cellphone": "phone",
+    "headphone": "headphone",
+    "headphones": "headphone",
+    "headset": "headphone",
+    "earphone": "headphone",
+    "earbuds": "headphone",
     "chair": "chair",
     "seat": "chair",
     "heart": "heart",
@@ -126,6 +131,7 @@ SPAWN_KINDS = {
     "turbine",
     "spaceship",
     "phone",
+    "headphone",
     "chair",
     "heart",
     "molecule",
@@ -169,6 +175,16 @@ PART_NAMES = (
     "back",
     "cockpit",
     "camera",
+    "buttons",
+    "port",
+    "bezel",
+    "band",
+    "left_cup",
+    "right_cup",
+    "cushions",
+    "hinge",
+    "nozzle",
+    "exhaust",
 )
 
 CAMERA_VIEWS = {
@@ -312,6 +328,14 @@ def default_parts(kind: str) -> dict[str, Any]:
             "camera": {"visible": True, "scale": 1.0},
             "buttons": {"visible": True, "scale": 1.0},
             "port": {"visible": True, "scale": 1.0},
+        }
+    if kind == "headphone":
+        return {
+            "band": {"visible": True, "scale": 1.0},
+            "left_cup": {"visible": True, "scale": 1.0},
+            "right_cup": {"visible": True, "scale": 1.0},
+            "cushions": {"visible": True, "scale": 1.0},
+            "hinge": {"visible": True, "scale": 1.0},
         }
     if kind == "chair":
         return {
@@ -1779,7 +1803,7 @@ _KIND_TOKEN_RE = re.compile(
     r"\b(train|locomotive|engine|earth|globe|planet|dna|helix|galaxy|solar(?:\s+system)?|"
     r"particle(?:s|\s+galaxy)?|rocket|house|home|motorcycle|motorbike|bike|turbine|"
     r"car|cube|sphere|pyramid|cylinder|torus|robot|building|tree|airplane|boat|model|mesh|object|"
-    r"phone|smartphone|mobile|cellphone|chair|heart|molecule|satellite|human|person|dinosaur|dino|"
+    r"phone|smartphone|mobile|cellphone|headphone|headphones|headset|earphone|earbuds|chair|heart|molecule|satellite|human|person|dinosaur|dino|"
     r"spaceship|starship|spacecraft|machine|pen|pencil|moon|brain|atom|saturn|"
     r"drone|quadcopter|uav)\b"
 )

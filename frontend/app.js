@@ -36,6 +36,10 @@ const state = {
   codingStatus: "",
   codeRunToken: 0,
   codingRunSettled: false,
+  submitLock: false,
+  draftMessage: "",
+  networkPhase: "CONNECTING",
+  uiPhase: "READY",
 };
 
 const els = {
@@ -336,10 +340,8 @@ function handleHeardTranscript(text, source) {
     if (nativeVoiceActive()) NativeVoice.stopSpeaking();
     else VoiceProvider.stopSpeaking();
   }
-  const target = state.voiceTarget || document.getElementById("omni-input") || els.prompt;
   setAvatarState("thinking");
-  if (target) target.value = spoken;
-  sendMessage(spoken, source || "voice");
+  submitMessage(spoken, source || "voice");
 }
 
 function jarvisSpeakText(reply) {
@@ -370,8 +372,11 @@ function speakAssistantReply(reply, source) {
     state.nativeVoice = true;
     state.speaking = true;
     setAvatarState("speaking");
-    if (micTurn && !state.voiceOutput && NativeVoice.speakForced) NativeVoice.speakForced(jarvisSpeakText(reply));
-    else NativeVoice.speak(jarvisSpeakText(reply));
+    const spoken = jarvisSpeakText(reply);
+    const hindi = /[\u0900-\u097F]/.test(spoken) || state.voiceLanguage === "hi" || /\b(hai|kya|namaste|kaise|bhai)\b/i.test(spoken);
+    NativeVoice.setLanguage(hindi ? "hi-IN" : "en-US");
+    if (micTurn && !state.voiceOutput && NativeVoice.speakForced) NativeVoice.speakForced(spoken);
+    else NativeVoice.speak(spoken);
     return;
   }
   VoiceProvider.speak(
@@ -500,6 +505,7 @@ function setAvatarState(st) {
     speaking: "SPEAKING",
     working: "WORKING",
     error: "ERROR",
+    rate_limited: "RATE LIMITED",
     searching: "SEARCHING",
     generating: "GENERATING",
     building: "BUILDING",
@@ -510,40 +516,49 @@ function setAvatarState(st) {
   setAiChrome(map[st] || (typeof st === "string" && st === st.toUpperCase() ? st : "Ready"));
 }
 
+function canonicalUiPhase(label) {
+  if (state.listening) return "LISTENING";
+  if (state.speaking) return "SPEAKING";
+  if (state.sending) return "WORKING";
+  const text = String(label || state.uiPhase || "READY").toUpperCase().replace(/_/g, " ");
+  if (text === "LISTENING") return "LISTENING";
+  if (text === "SPEAKING") return "SPEAKING";
+  if (["WORKING", "SEARCHING", "GENERATING", "BUILDING", "WRITING", "RUNNING", "READING", "PREVIEW", "OPENING", "CALCULATING"].includes(text)) {
+    return text === "WORKING" ? "WORKING" : text;
+  }
+  if (text === "TIMEOUT") return "TIMEOUT";
+  if (text === "RATE LIMITED" || text === "RATELIMITED") return "RATE LIMITED";
+  if (text === "CANCELLED") return "READY";
+  if (text === "ERROR") return "ERROR";
+  if (state.cloudState === "RATE_LIMITED") return "RATE LIMITED";
+  return "READY";
+}
+
 function setAiChrome(label) {
   const listen = document.getElementById("state-listening");
   const ready = document.getElementById("state-ready");
   const working = document.getElementById("state-working") || document.getElementById("state-thinking");
   const speak = document.getElementById("state-speaking");
   const error = document.getElementById("state-error");
+  const limited = document.getElementById("state-rate-limited");
   const detail = document.getElementById("state-detail");
-  [listen, ready, working, speak, error].forEach((el) => el && el.classList.remove("active"));
-  const workLabels = ["WORKING", "SEARCHING", "GENERATING", "BUILDING", "WRITING", "RUNNING", "READING", "PREVIEW", "OPENING", "CALCULATING"];
-  const text = String(label || "READY").toUpperCase();
-  if (detail) {
-    const cloud = state.cloudState;
-    const cloudBit = cloud === "CONNECTED" ? "CLOUD AI CONNECTED" : (cloud === "RATE_LIMITED" ? "RATE LIMITED" : (cloud === "AUTH_ERROR" ? "AUTH ERROR" : (cloud === "NETWORK_ERROR" ? "NETWORK ERROR" : (cloud === "MODEL_ERROR" ? "MODEL ERROR" : "LOCAL"))));
-    detail.textContent = cloudBit;
-  }
-  if ((text === "LISTENING") && listen) { listen.classList.add("active"); return; }
-  if (text === "SPEAKING" && speak) { speak.classList.add("active"); return; }
-  if (text === "TIMEOUT" && error) {
-    error.textContent = "TIMEOUT";
+  const phase = canonicalUiPhase(label);
+  state.uiPhase = phase;
+  [listen, ready, working, speak, error, limited].forEach((el) => el && el.classList.remove("active"));
+  if (error) error.textContent = phase === "TIMEOUT" ? "TIMEOUT" : "ERROR";
+  if (working) working.textContent = phase === "WORKING" ? "WORKING" : (["SEARCHING", "GENERATING", "BUILDING", "WRITING", "RUNNING", "READING", "PREVIEW", "OPENING", "CALCULATING"].includes(phase) ? phase : "WORKING");
+  if (detail) detail.textContent = phase;
+  if (phase === "LISTENING" && listen) { listen.classList.add("active"); return; }
+  if (phase === "SPEAKING" && speak) { speak.classList.add("active"); return; }
+  if (phase === "RATE LIMITED" && limited) { limited.classList.add("active"); return; }
+  if ((phase === "ERROR" || phase === "TIMEOUT") && error) {
     error.classList.add("active");
     return;
   }
-  if ((text === "ERROR" || text === "CANCELLED") && error) {
-    error.textContent = "ERROR";
-    error.classList.add("active");
-    return;
-  }
-  if (error) error.textContent = "ERROR";
-  if (workLabels.includes(text) && working) {
+  if (phase !== "READY" && working) {
     working.classList.add("active");
-    working.textContent = text === "WORKING" ? "WORKING" : text;
     return;
   }
-  if (working) working.textContent = "WORKING";
   if (ready) ready.classList.add("active");
 }
 
@@ -575,16 +590,52 @@ function errorMessage(data, fallback) {
   return fallback;
 }
 
-async function api(path, options = {}) {
-  const response = await fetch(path, {
-    cache: "no-store",
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-    ...options,
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(errorMessage(data, response.statusText || "Request failed"));
-  return data;
+function classifyNetworkError(error, status) {
+  const text = String((error && error.message) || error || "");
+  if (!navigator.onLine) return "OFFLINE";
+  if (status === 429 || /429|quota|rate limit/i.test(text)) return "RATE_LIMITED";
+  if (status === 401 || status === 403 || /auth/i.test(text)) return "AUTH_ERROR";
+  if (error && (error.code === "TIMEOUT" || /TIMEOUT/i.test(text))) return "TIMEOUT";
+  if (status >= 500) return "SERVER_ERROR";
+  return "SERVER_ERROR";
 }
+
+async function api(path, options = {}) {
+  try {
+    const response = await fetch(path, {
+      cache: "no-store",
+      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+      ...options,
+    });
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 429) {
+      state.networkPhase = "RATE_LIMITED";
+      state.cloudState = "RATE_LIMITED";
+    } else if (response.ok && state.networkPhase === "OFFLINE") {
+      state.networkPhase = "CONNECTED";
+    } else if (response.ok && state.networkPhase === "CONNECTING") {
+      state.networkPhase = navigator.onLine ? "CONNECTED" : "OFFLINE";
+    }
+    if (!response.ok) {
+      state.networkPhase = classifyNetworkError(data.detail || data.message, response.status);
+      throw new Error(errorMessage(data, response.statusText || "Request failed"));
+    }
+    return data;
+  } catch (error) {
+    if (error && error.message && /Request failed|detail/i.test(error.message) && state.networkPhase) throw error;
+    if (!navigator.onLine) state.networkPhase = "OFFLINE";
+    else if (error && (error.name === "AbortError" || error.code === "TIMEOUT")) state.networkPhase = error.code === "TIMEOUT" ? "TIMEOUT" : state.networkPhase;
+    throw error;
+  }
+}
+
+const KryptonApiClient = {
+  request: api,
+  phase() {
+    return state.networkPhase || "CONNECTING";
+  },
+};
+window.KryptonApiClient = KryptonApiClient;
 
 function escapeHtml(value) {
   return String(value)
@@ -1529,7 +1580,11 @@ async function loadHealth() {
     }
     if (sysAi) sysAi.textContent = labels[state.cloudState] || "";
     setCloudBanner(state.cloudState !== "NOT_CONFIGURED");
-    setAiChrome((document.getElementById("jarvis-avatar-state") || {}).textContent === "ready" ? "READY" : (state.avatarState || "READY").toUpperCase());
+    if (state.sending) setAiChrome("WORKING");
+    else if (state.listening) setAiChrome("LISTENING");
+    else if (state.speaking) setAiChrome("SPEAKING");
+    else if (state.cloudState === "RATE_LIMITED") setAiChrome("RATE LIMITED");
+    else setAiChrome((document.getElementById("jarvis-avatar-state") || {}).textContent === "ready" ? "READY" : (state.avatarState || "READY").toUpperCase());
     if (state.cloudState === "CONNECTED") showApiSetup(false);
     updateSystemWidget();
     els.tools.innerHTML = "";
@@ -1745,8 +1800,21 @@ async function loadMemoryLayers() {
 async function loadSessions() {
   try {
     const data = await api("/api/sessions");
-    els.sessions.innerHTML = data.sessions.length ? "" : '<div class="fact">No conversations yet.</div>';
-    data.sessions.forEach((session) => {
+    const sessions = data.sessions || [];
+    const hasLocalChat = !!(els.log && els.log.querySelector(".msg.user"));
+    if (!sessions.length && hasLocalChat) {
+      els.sessions.innerHTML = "";
+      const item = document.createElement("div");
+      item.className = "session-item active";
+      const label = document.createElement("span");
+      label.textContent = "Current chat";
+      item.appendChild(label);
+      item.onclick = () => setView("chat");
+      els.sessions.appendChild(item);
+      return;
+    }
+    els.sessions.innerHTML = sessions.length ? "" : '<div class="fact">No conversations yet.</div>';
+    sessions.forEach((session) => {
       const item = document.createElement("div");
       item.className = "session-item" + (session.id === state.sessionId ? " active" : "");
       const label = document.createElement("span");
@@ -1871,13 +1939,47 @@ async function startNewSession() {
   els.prompt.focus();
 }
 
+function draftFields() {
+  return [els.prompt, document.getElementById("omni-input"), document.getElementById("code-ask"), document.getElementById("scene-command-input")].filter(Boolean);
+}
+
+function readActiveDraft() {
+  const prompt = els.prompt && els.prompt.value;
+  if (prompt && String(prompt).trim()) return String(prompt).trim();
+  for (const field of draftFields()) {
+    if (field && String(field.value || "").trim()) return String(field.value).trim();
+  }
+  return "";
+}
+
+function clearDrafts() {
+  state.draftMessage = "";
+  draftFields().forEach((field) => {
+    field.value = "";
+  });
+}
+
+function submitMessage(raw, source = "typed") {
+  const message = raw == null || raw === "" ? readActiveDraft() : String(raw);
+  return sendMessage(message, source);
+}
+
+function isRateLimitError(error) {
+  const text = String((error && error.message) || error || "");
+  return /429|quota|rate limit/i.test(text);
+}
+
 async function sendMessage(raw, source = "typed") {
   const message = (raw || "").trim();
-  if (!message || state.sending) return;
+  if (!message || state.sending || state.submitLock) return;
+  state.submitLock = true;
+  state.draftMessage = message;
+  clearDrafts();
   if (/\b(camera on|open camera|start camera|camera on karo|camera chalu|camera kholo|camera chalu karo)\b/i.test(message)) {
     addMessage("user", message);
     startCamera();
     addMessage("assistant", "Camera is on. Capture a photo when you are ready.");
+    state.submitLock = false;
     return;
   }
   setView("chat");
@@ -1887,13 +1989,13 @@ async function sendMessage(raw, source = "typed") {
   if (nativeVoiceActive()) NativeVoice.stopSpeaking();
   VoiceProvider.stopSpeaking();
   state.speaking = false;
-  els.prompt.value = "";
   addMessage("user", message);
   addThinkingBubble("Working");
   const live = createLiveTimeline();
   const payload = { message, session_id: state.sessionId, source };
   if (state.attachment && state.attachment.path) {
     payload.attachment_path = state.attachment.path;
+    payload.attachment_id = state.attachment.attachment_id || state.attachment.path;
     if (!/\b(this|file|photo|image|picture|attach)/i.test(message)) {
       payload.message = `${message}\n\n[Attached ${state.attachment.filename || state.attachment.path}]`;
     }
@@ -1958,7 +2060,6 @@ async function sendMessage(raw, source = "typed") {
     }
 
     Promise.allSettled([
-      loadSessions(),
       loadMemory(),
       loadActivity(),
       loadRunHistory(),
@@ -1989,25 +2090,35 @@ async function sendMessage(raw, source = "typed") {
   } catch (error) {
     if (state.sendToken !== token) return;
     if (error && error.code === "SUPERSEDED") return;
-    els.prompt.value = message;
     state.speaking = false;
     if (nativeVoiceActive()) NativeVoice.stopSpeaking();
     VoiceProvider.stopSpeaking();
-    setAvatarState("error");
+    const rateLimited = isRateLimitError(error);
+    if (rateLimited) {
+      state.cloudState = "RATE_LIMITED";
+      state.networkPhase = "RATE_LIMITED";
+      setAvatarState("rate_limited");
+    } else {
+      setAvatarState("error");
+    }
     const timedOut = error && (error.code === "TIMEOUT" || String(error.message || "") === "TIMEOUT");
     const cancelled = error && (error.code === "CANCELLED" || error.code === "ABORTED" || /aborted/i.test(String(error.message || "")));
     const text = timedOut
       ? "That request timed out. I stopped waiting so KRYPTON would not stay in WORKING."
       : cancelled
         ? "That request was cancelled before it finished."
-        : friendlyClientError(error.message);
-    addMessage("assistant", text, [], timedOut || cancelled ? "info" : "error");
+        : rateLimited
+          ? "Gemini is rate limited. I stopped retrying so KRYPTON would not keep spinning."
+          : friendlyClientError(error.message);
+    addMessage("assistant", text, [], timedOut || cancelled || rateLimited ? "info" : "error");
     if (state.voiceMode) scheduleListen(700);
     else onVoiceTurnComplete();
   } finally {
+    state.submitLock = false;
     if (state.sendToken === token) {
       removeThinkingBubble();
       setSending(false);
+      try { await loadSessions(); } catch (_err) {}
       try { await loadHealth(); } catch (_err) {}
       els.prompt.focus();
     }
@@ -2513,9 +2624,25 @@ async function renderCode() {
   };
   const runBtn = document.getElementById("run-file");
   if (runBtn) runBtn.onclick = async () => {
-    if (state.filePath && state.filePath.endsWith(".py")) {
-      await runTerm(pythonRunCommand(state.filePath));
-    } else updateLivePreview(files);
+    const path = state.filePath || "";
+    if (path.endsWith(".py")) {
+      await runTerm(pythonRunCommand(path));
+      return;
+    }
+    if (/\.(sql|json|ts)$/i.test(path)) {
+      const out = document.getElementById("term-out");
+      if (out) {
+        out.hidden = false;
+        out.textContent = `Unsupported runtime for ${path}. The file is saved, but this APK does not execute that language.`;
+      }
+      applyCodingRunStatus("ERROR", state.codeRunToken);
+      return;
+    }
+    if (/\.sh$/i.test(path)) {
+      await runTerm(`bash ${path}`);
+      return;
+    }
+    updateLivePreview(files);
   };
   const testBtn = document.getElementById("test-file");
   if (testBtn) testBtn.onclick = async () => {
@@ -2590,7 +2717,8 @@ async function renderCode() {
     const ask = ((box && box.value) || "").trim() || window.prompt("Ask KRYPTON to build or edit this project");
     if (ask) {
       setCodingStatus("Creating...");
-      sendMessage(ask);
+      if (box) box.value = "";
+      submitMessage(ask);
     }
   };
   updateLivePreview(files);
@@ -2608,10 +2736,37 @@ function speakAloud(text, lang) {
   }
 }
 
-function findHtmlPreview(files) {
-  return (files || []).find((item) => item.kind === "file" && item.path.endsWith("index.html") && item.path.startsWith("projects/"))
-    || (state.filePath && state.filePath.endsWith(".html") ? { path: state.filePath } : null);
+function projectDirFor(path) {
+  const parts = String(path || "").replace(/\\/g, "/").split("/").filter(Boolean);
+  if (parts[0] === "projects" && parts.length >= 2) return parts.slice(0, 2).join("/");
+  return parts.slice(0, -1).join("/");
 }
+
+function findHtmlPreview(files) {
+  const current = state.filePath || "";
+  const dir = projectDirFor(current);
+  const listed = files || [];
+  const inProject = listed.find((item) => item.kind === "file" && /\.html?$/i.test(item.path || "") && dir && item.path.startsWith(dir + "/"));
+  if (inProject) return inProject;
+  if (current && /\.html?$/i.test(current)) return { path: current };
+  return null;
+}
+
+function inlinePreviewDocument(html, css, js) {
+  let doc = String(html || "");
+  doc = doc.replace(/<link\b[^>]*rel=["']stylesheet["'][^>]*>/gi, "");
+  doc = doc.replace(/<script\b[^>]*\bsrc=["'][^"']+["'][^>]*>\s*<\/script>/gi, "");
+  if (css) {
+    const style = `<style>${css}</style>`;
+    doc = /<\/head>/i.test(doc) ? doc.replace(/<\/head>/i, `${style}</head>`) : `${style}${doc}`;
+  }
+  if (js) {
+    const script = `<script>${js}<\/script>`;
+    doc = /<\/body>/i.test(doc) ? doc.replace(/<\/body>/i, `${script}</body>`) : `${doc}${script}`;
+  }
+  return doc;
+}
+window.KryptonPreview = { inlinePreviewDocument, findHtmlPreview, projectDirFor };
 
 function setPreviewVisible(show) {
   const layout = document.querySelector("#view-code .code-layout");
@@ -2640,10 +2795,8 @@ function updateLivePreview(files) {
   const jsPath = `${dir}/app.js`;
   const css = state.buffers[cssPath] || "";
   const js = state.buffers[jsPath] || "";
-  let doc = html;
-  if (css && !/<style/i.test(doc)) doc = doc.replace("</head>", `<style>${css}</style></head>`) || `${doc}<style>${css}</style>`;
-  if (js && !/<script/i.test(doc.split("</body>")[0] || "")) doc = doc.replace("</body>", `<script>${js}<\/script></body>`) || `${doc}<script>${js}<\/script>`;
-  if (!doc || doc.length < 20) {
+  let doc = inlinePreviewDocument(html, css, js);
+  if (!html || html.length < 20) {
     Promise.all([
       api(`/api/workspace/file?path=${encodeURIComponent(path)}`).catch(() => ({ content: "" })),
       api(`/api/workspace/file?path=${encodeURIComponent(cssPath)}`).catch(() => ({ content: "" })),
@@ -2659,14 +2812,14 @@ function updateLivePreview(files) {
   frame.srcdoc = doc;
 }
 
-async function renderPulse(query = "top stories") {
+async function renderPulse(query = "top stories", refresh = false) {
   const root = document.getElementById("view-pulse");
   root.innerHTML = `<p class="muted">Loading live sources…</p>`;
   try {
-    const data = await api(`/api/news?q=${encodeURIComponent(query)}`);
+    const data = await api(`/api/news?q=${encodeURIComponent(query)}&refresh=${refresh ? "1" : "0"}`);
     const items = data.items || [];
-    const emptyNote = (!items.length && (data.message || (data.status === "unavailable" ? "Trusted news feeds are unavailable right now." : "")))
-      ? `<p class="muted">${escapeHtml(data.message || "Trusted news feeds are unavailable right now.")}</p>`
+    const emptyNote = (!items.length && (data.message || (data.status === "unavailable" ? "Live news unavailable." : data.status === "no_new" ? "No new stories are currently available." : "")))
+      ? `<p class="muted">${escapeHtml(data.message || (data.status === "unavailable" ? "Live news unavailable." : "No new stories are currently available."))}</p>`
       : "";
     root.innerHTML = `
       <div class="panel-head"><h2>Official news</h2><span class="muted">${escapeHtml(data.status)}${(data.errors || []).length ? " · some feeds unreachable" : " · BBC / NPR / NASA / Guardian / Reuters / GOV.UK"}</span></div>
@@ -2743,11 +2896,11 @@ async function renderPulse(query = "top stories") {
     });
     document.getElementById("pulse-form").onsubmit = (event) => {
       event.preventDefault();
-      renderPulse(document.getElementById("pulse-q").value.trim());
+      renderPulse(document.getElementById("pulse-q").value.trim(), false);
     };
-    document.getElementById("pulse-refresh").onclick = () => renderPulse(document.getElementById("pulse-q").value.trim());
+    document.getElementById("pulse-refresh").onclick = () => renderPulse(document.getElementById("pulse-q").value.trim(), true);
   } catch (error) {
-    root.innerHTML = `<div class="panel"><h2>Official news unavailable</h2><p class="muted">Trusted feeds could not be reached: ${escapeHtml(error.message)}. No headlines were invented.</p></div>`;
+    root.innerHTML = `<div class="panel"><h2>Live news unavailable</h2><p class="muted">Trusted feeds could not be reached: ${escapeHtml(error.message)}. No headlines were invented.</p></div>`;
   }
 }
 
@@ -3020,6 +3173,9 @@ function friendlyClientError(message) {
   }
   if (/aborted|AbortError|CANCELLED|ABORTED/i.test(text)) {
     return "That request was cancelled before it finished.";
+  }
+  if (/429|quota|rate limit/i.test(text)) {
+    return "Gemini is rate limited. I stopped retrying so KRYPTON would not keep spinning.";
   }
   if (/without having called|streaming response content/i.test(text)) {
     return "The cloud model stream failed. Try again, or open Settings and tap Test Connection.";
@@ -3332,9 +3488,7 @@ document.querySelectorAll(".nav-btn, .dock button[data-view]").forEach((btn) => 
 });
 document.getElementById("omni").onsubmit = async (event) => {
   event.preventDefault();
-  const value = document.getElementById("omni-input").value;
-  document.getElementById("omni-input").value = "";
-  await sendMessage(value);
+  await submitMessage();
 };
 document.getElementById("memory-form").onsubmit = async (event) => {
   event.preventDefault();
@@ -3356,7 +3510,7 @@ document.getElementById("memory-search").onsubmit = async (event) => {
 };
 els.composer.onsubmit = async (event) => {
   event.preventDefault();
-  await sendMessage(els.prompt.value);
+  await submitMessage();
 };
 els.prompt.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey) {
@@ -3626,8 +3780,7 @@ function bindProductionChrome() {
       const input = document.getElementById("scene-command-input");
       const text = ((input && input.value) || "").trim();
       if (!text) return;
-      input.value = "";
-      sendMessage(text);
+      submitMessage(text);
     };
   }
   const exitCancel = document.getElementById("exit-cancel");

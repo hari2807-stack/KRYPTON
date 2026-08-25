@@ -60,17 +60,17 @@ class StreamingErrorResponse:
 def test_phase28_version(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "33.0.0"
+    assert health["version"] == "34.0.0"
     assert health["version"] == __version__
     assert health["cloud_state"] in {CLOUD_NOT_CONFIGURED, CLOUD_LOCAL_MODE, CLOUD_CONNECTED, CLOUD_FAILED}
     gradle = (ROOT / "android/app/build.gradle.kts").read_text(encoding="utf-8")
-    assert "versionCode = 33" in gradle
-    assert 'versionName = "33.0.0"' in gradle
+    assert "versionCode = 34" in gradle
+    assert 'versionName = "34.0.0"' in gradle
     workflow = (ROOT / ".github/workflows/build-apk.yml").read_text(encoding="utf-8")
-    assert "krypton-33.0.0-debug.apk" in workflow
+    assert "krypton-34.0.0-debug.apk" in workflow
     html = (FRONTEND / "index.html").read_text(encoding="utf-8")
-    assert "VERSION 33.0.0" in html
-    assert "v=33.0.0" in html
+    assert "VERSION 34.0.0" in html
+    assert "v=34.0.0" in html
     assert "KRYPTON AI Configuration" in html
     assert "Google Gemini" in html
     assert "gemini-3.5-flash" in html

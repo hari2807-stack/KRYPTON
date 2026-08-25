@@ -8,6 +8,7 @@ from typing import Any, Callable
 from .android import plan_device_steps
 from .scene import plan_scene_steps
 from .intel import conversational_reply, extract_url
+from .intent import is_local_fast_intent
 from .projects import detect_project_kind
 from .routing import exclusive_device_steps, is_internal_path, remap_planned_steps, remap_step
 from .context_engine import build_operator_context, compact_context_for_llm, context_event_payload
@@ -175,18 +176,7 @@ class KryptonAgent:
         return True
 
     def _prefer_local_intent(self, message: str) -> bool:
-        lower = (message or "").lower()
-        if re.search(r"\b(calculate|what(?:'s| is) \d|current time|what time)\b", lower):
-            return True
-        if re.search(r"\b(latest news|top stories|headlines|official news)\b", lower):
-            return True
-        if re.search(r"\b(create|show|spawn|make)\b.{0,40}\b(hologram|rocket|phone|drone|car|train|mobile)\b", lower):
-            return True
-        if re.search(r"\b(rotate|scale|move|select|delete|duplicate)\b.{0,40}\b(rocket|phone|drone|car|train|object|hologram)\b", lower):
-            return True
-        if re.search(r"\b(python calculator|run the python|run calculator|create a website)\b", lower):
-            return True
-        return False
+        return is_local_fast_intent(message)
 
     def _cancel_requested(self, execution: dict[str, Any]) -> bool:
         execution_id = execution.get("id") or ""
