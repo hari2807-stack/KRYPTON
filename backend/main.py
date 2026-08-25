@@ -178,6 +178,7 @@ class FileWriteRequest(BaseModel):
 
 class TerminalRequest(BaseModel):
     command: str = Field(default="", max_length=400)
+    timeout: float | None = Field(default=None, ge=0.05, le=30.0)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -652,7 +653,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/workspace/terminal")
     def workspace_terminal(body: TerminalRequest) -> dict[str, Any]:
         try:
-            result = ctx.workspace.run(body.command)
+            timeout = float(body.timeout) if body.timeout is not None else 8.0
+            result = ctx.workspace.run(body.command, timeout=timeout)
             ctx.memory.log_activity("terminal", body.command, result.get("stderr") or result.get("stdout") or "", ok=result["code"] == 0)
             return result
         except WorkspaceError as exc:

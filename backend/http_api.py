@@ -497,9 +497,9 @@ class KryptonApi:
         except WorkspaceError as exc:
             raise ApiError(400, str(exc)) from exc
 
-    def workspace_terminal(self, command: str) -> dict[str, Any]:
+    def workspace_terminal(self, command: str, timeout: float | None = None) -> dict[str, Any]:
         try:
-            result = self.ctx.workspace.run(command)
+            result = self.ctx.workspace.run(command, timeout=float(timeout) if timeout is not None else 8.0)
             self.ctx.memory.log_activity("terminal", command, result.get("stderr") or result.get("stdout") or "", ok=result["code"] == 0)
             return result
         except WorkspaceError as exc:

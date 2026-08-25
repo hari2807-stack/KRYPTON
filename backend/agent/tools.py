@@ -397,13 +397,15 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
         return run_python(path=path, args=args)
 
     def run_command(command: str = "") -> dict[str, Any]:
+        from ..runtime import attach_execution_state
+
         cmd = (command or "").strip()
         if not cmd:
             return {"status": "error", "executed": False, "error": "A command is required."}
         result = ctx.workspace.run(cmd, timeout=8.0)
         result["executed"] = True
         result["ok"] = result.get("code") == 0
-        return result
+        return attach_execution_state(result)
 
     def test_project(path: str = "") -> dict[str, Any]:
         target = (path or "").strip()
@@ -531,7 +533,7 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
 
         from pathlib import Path
 
-        from ..runtime import PYTHON_UNAVAILABLE, embedded_android, execute_python_file, which_python
+        from ..runtime import PYTHON_UNAVAILABLE, attach_execution_state, embedded_android, execute_python_file, which_python
 
         rel = (path or "main.py").strip().lstrip("/")
         extra: list[str] = []
@@ -550,13 +552,13 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             result["binary"] = binary
             result["ok"] = result.get("code") == 0
             result["executed"] = True
-            return result
+            return attach_execution_state(result)
         result = execute_python_file(ctx.workspace.root, rel, extra, timeout=8.0)
         result["command"] = f"python {rel}"
         if not result.get("executed") and result.get("binary") is None:
             result["stderr"] = result.get("stderr") or PYTHON_UNAVAILABLE
             result["error"] = PYTHON_UNAVAILABLE
-        return result
+        return attach_execution_state(result)
 
     def scaffold_project(kind: str = "webapp") -> dict[str, Any]:
         key = (kind or "").strip().lower()

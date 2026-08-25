@@ -34,6 +34,8 @@ const state = {
   lastAssistantText: "",
   cloudState: "NOT_CONFIGURED",
   codingStatus: "",
+  codeRunToken: 0,
+  codingRunSettled: false,
 };
 
 const els = {
@@ -515,7 +517,17 @@ function setAiChrome(label) {
   }
   if ((text === "LISTENING") && listen) { listen.classList.add("active"); return; }
   if (text === "SPEAKING" && speak) { speak.classList.add("active"); return; }
-  if (text === "ERROR" && error) { error.classList.add("active"); return; }
+  if (text === "TIMEOUT" && error) {
+    error.textContent = "TIMEOUT";
+    error.classList.add("active");
+    return;
+  }
+  if ((text === "ERROR" || text === "CANCELLED") && error) {
+    error.textContent = "ERROR";
+    error.classList.add("active");
+    return;
+  }
+  if (error) error.textContent = "ERROR";
   if (workLabels.includes(text) && working) {
     working.classList.add("active");
     working.textContent = text === "WORKING" ? "WORKING" : text;
@@ -2426,9 +2438,9 @@ async function renderCode() {
     return `python ${path}`;
   };
   const runTerm = async (command) => {
-    const out = document.getElementById("term-out");
-    if (out) out.hidden = false;
-    setCodingStatus("RUNNING");
+    const token = (state.codeRunToken = (state.codeRunToken || 0) + 1);
+    state.codingRunSettled = false;
+    applyCodingRunStatus("RUNNING", token);
     try {
       const result = await api("/api/workspace/terminal", { method: "POST", body: JSON.stringify({ command }) });
       const chunks = [`$ ${command}`];
@@ -2436,14 +2448,20 @@ async function renderCode() {
       if (result.stderr) chunks.push(String(result.stderr).replace(/\s+$/, ""));
       const code = result.code == null ? "?" : result.code;
       chunks.push(`exit ${code}`);
-      if (out) out.textContent = chunks.join("\n");
-      if (result.timed_out || Number(code) === 124) setCodingStatus("TIMEOUT");
-      else if (Number(code) === 0) setCodingStatus("SUCCESS");
-      else setCodingStatus("ERROR");
+      const out = document.getElementById("term-out");
+      if (out) {
+        out.hidden = false;
+        out.textContent = chunks.join("\n");
+      }
+      applyPythonRunResult(result, token);
       return result;
     } catch (error) {
-      if (out) out.textContent = `$ ${command}\n${error.message}\nexit 1`;
-      setCodingStatus("ERROR");
+      const out = document.getElementById("term-out");
+      if (out) {
+        out.hidden = false;
+        out.textContent = `$ ${command}\n${error.message}\nexit 1`;
+      }
+      applyCodingRunStatus("ERROR", token);
       return null;
     }
   };
@@ -2952,12 +2970,69 @@ function friendlyClientError(message) {
   return text.replace(/^Error:\s*/i, "") || "I could not complete that request.";
 }
 
+function pythonExecutionState(result) {
+  if (!result) return "ERROR";
+  const explicit = String(result.state || "").toUpperCase();
+  if (explicit === "SUCCESS" || explicit === "ERROR" || explicit === "TIMEOUT" || explicit === "CANCELLED") return explicit;
+  if (result.cancelled) return "CANCELLED";
+  const code = Number(result.code);
+  if (result.timed_out || code === 124) return "TIMEOUT";
+  if (result.ok === false || (Number.isFinite(code) && code !== 0)) return "ERROR";
+  return "SUCCESS";
+}
+
+function applyCodingRunStatus(label, token) {
+  if (token !== state.codeRunToken) return false;
+  const text = String(label || "").toUpperCase();
+  if (state.codingRunSettled && text === "RUNNING") return false;
+  const previous = state.codingStatus;
+  if (text === "RUNNING") {
+    state.codingRunSettled = false;
+    setCodingStatus("RUNNING");
+    setAiChrome("RUNNING");
+    return true;
+  }
+  if (text === "SUCCESS") {
+    state.codingRunSettled = true;
+    setCodingStatus("SUCCESS");
+    if (previous === "RUNNING") setAiChrome("READY");
+    return true;
+  }
+  if (text === "ERROR") {
+    state.codingRunSettled = true;
+    setCodingStatus("ERROR");
+    if (previous === "RUNNING") setAiChrome("ERROR");
+    return true;
+  }
+  if (text === "TIMEOUT") {
+    state.codingRunSettled = true;
+    setCodingStatus("TIMEOUT");
+    if (previous === "RUNNING") setAiChrome("TIMEOUT");
+    return true;
+  }
+  if (text === "CANCELLED") {
+    state.codingRunSettled = true;
+    setCodingStatus("CANCELLED");
+    if (previous === "RUNNING") setAiChrome("ERROR");
+    return true;
+  }
+  setCodingStatus(label);
+  return true;
+}
+
+function applyPythonRunResult(result, token) {
+  return applyCodingRunStatus(pythonExecutionState(result), token);
+}
+
 function setCodingStatus(label) {
-  state.codingStatus = label || "";
+  const text = String(label || "");
+  if (state.codingRunSettled && text === "RUNNING") return;
+  state.codingStatus = text;
   const el = document.getElementById("code-status");
   if (!el) return;
-  el.hidden = !label;
-  el.textContent = label || "";
+  el.hidden = !text;
+  el.classList.toggle("hidden", !text);
+  el.textContent = text;
 }
 
 function setApiStatus(el, kind, text) {

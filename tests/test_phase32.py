@@ -20,7 +20,16 @@ from backend.agent.llm import LLMError
 from backend.agent.scene import SceneGraph, plan_scene_steps
 from backend.config import Settings
 from backend.main import create_app
-from backend.runtime import embedded_android, execute_python_file, execute_python_source, which_python
+from backend.runtime import (
+    ERROR,
+    SUCCESS,
+    TIMEOUT,
+    attach_execution_state,
+    embedded_android,
+    execute_python_file,
+    execute_python_source,
+    which_python,
+)
 from backend.workspace import Workspace
 from tests.test_phase27 import FakeGeminiClient
 from tests.test_phase30 import FAKE_KEY
@@ -203,6 +212,8 @@ def test_phase32_request_lifecycle_reaches_terminal_states(tmp_path: Path) -> No
     timed = execute_python_source("while True:\n    pass\n", timeout=0.2)
     assert timed["timed_out"] is True
     assert timed["code"] == 124
+    assert timed["state"] == TIMEOUT
+    assert timed["ok"] is False
     app = (FRONTEND / "app.js").read_text(encoding="utf-8")
     assert 'timeoutErr.code = "TIMEOUT"' in app
     assert "would not stay in WORKING" in app
@@ -212,6 +223,10 @@ def test_phase32_request_lifecycle_reaches_terminal_states(tmp_path: Path) -> No
     assert "setCodingStatus(\"SUCCESS\")" in app
     assert "setCodingStatus(\"ERROR\")" in app
     assert "setCodingStatus(\"TIMEOUT\")" in app
+    assert "function pythonExecutionState(result)" in app
+    assert "function applyPythonRunResult(result, token)" in app
+    assert "if (token !== state.codeRunToken) return false;" in app
+    assert "if (state.codingRunSettled && text === \"RUNNING\") return false;" in app
     assert "Fixing..." not in app
     assert "setCodingStatus(\"Writing...\")" not in app
 
@@ -227,6 +242,7 @@ def test_phase32_python_calculator_really_runs(tmp_path: Path) -> None:
     assert ran["executed"] is True
     assert ran["ok"] is True
     assert ran["code"] == 0
+    assert ran["state"] == SUCCESS
     assert "12*8 = 96" in (ran["stdout"] or "")
     assert (ran["stderr"] or "") == ""
     boom = execute_python_file(root, rel, ["not-a-sum"], timeout=4.0)
@@ -271,11 +287,122 @@ def test_phase32_python_runtime_error_and_nonzero_exit(tmp_path: Path) -> None:
     result = execute_python_file(ws.root, "boom.py", timeout=4.0)
     assert result["ok"] is False
     assert result["code"] == 7
+    assert result["state"] == ERROR
     assert "going" in result["stdout"]
     assert "bad" in result["stderr"]
     timed = execute_python_source("while True:\n    pass\n", timeout=0.2)
     assert timed["timed_out"] is True
     assert timed["code"] == 124
+    assert timed["state"] == TIMEOUT
+    assert timed["ok"] is False
+
+
+def _simulate_coding_status_machine():
+    """Mirror frontend applyCodingRunStatus token + settled guards."""
+    ui = {"token": 0, "settled": False, "status": ""}
+
+    def apply(label: str, token: int) -> None:
+        if token != ui["token"]:
+            return
+        if ui["settled"] and label == "RUNNING":
+            return
+        if label == "RUNNING":
+            ui["settled"] = False
+            ui["status"] = "RUNNING"
+            return
+        if label in {SUCCESS, ERROR, TIMEOUT, "CANCELLED"}:
+            ui["settled"] = True
+            ui["status"] = label
+
+    return ui, apply
+
+
+def test_phase32_python_timeout_sets_terminal_state(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("KRYPTON_EMBEDDED", "1")
+    hang_src = "while True:\n    pass\n"
+    source = execute_python_source(hang_src, timeout=0.25)
+    assert source["code"] == 124
+    assert source["timed_out"] is True
+    assert source["state"] == TIMEOUT
+    assert source["ok"] is False
+    assert source["state"] != "RUNNING"
+
+    ws = Workspace(tmp_path / "ws")
+    ws.write_file("hang.py", hang_src)
+    file_res = execute_python_file(ws.root, "hang.py", timeout=0.25)
+    assert file_res["code"] == 124
+    assert file_res["timed_out"] is True
+    assert file_res["state"] == TIMEOUT
+    assert file_res["ok"] is False
+
+    term = ws.run("python hang.py", timeout=0.25)
+    assert term["code"] == 124
+    assert term["timed_out"] is True
+    assert term["state"] == TIMEOUT
+    assert term["ok"] is False
+    assert "dalvik-cache" not in (term.get("stderr") or "")
+
+    client = make_client(tmp_path / "http")
+    written = client.put("/api/workspace/file", json={"path": "hang.py", "content": hang_src})
+    assert written.status_code == 200
+    http_res = client.post(
+        "/api/workspace/terminal",
+        json={"command": "python hang.py", "timeout": 0.25},
+    ).json()
+    assert http_res["code"] == 124
+    assert http_res["timed_out"] is True
+    assert http_res["state"] == TIMEOUT
+    assert http_res["ok"] is False
+
+    stamped = attach_execution_state(
+        {"ok": False, "code": 124, "timed_out": True, "executed": True, "stdout": "", "stderr": ""}
+    )
+    assert stamped["state"] == TIMEOUT
+    assert stamped["ok"] is False
+    success = attach_execution_state({"ok": True, "code": 0, "executed": True, "stdout": "ok", "stderr": ""})
+    assert success["state"] == SUCCESS
+
+    ui, apply = _simulate_coding_status_machine()
+    ui["token"] += 1
+    token = ui["token"]
+    apply("RUNNING", token)
+    assert ui["status"] == "RUNNING"
+    apply(http_res["state"], token)
+    assert ui["status"] == TIMEOUT
+    apply("RUNNING", token)
+    assert ui["status"] == TIMEOUT
+    apply("SUCCESS", token - 1)
+    apply("RUNNING", token - 1)
+    assert ui["status"] == TIMEOUT
+    assert ui["status"] != "RUNNING"
+
+    app = (FRONTEND / "app.js").read_text(encoding="utf-8")
+    assert "codeRunToken" in app
+    assert "codingRunSettled" in app
+    assert "applyPythonRunResult(result, token)" in app
+    assert "pythonExecutionState(result)" in app
+    assert "if (state.codingRunSettled && text === \"RUNNING\") return;" in app
+
+    agent = make_agent(tmp_path / "agent")
+    agent.ctx.workspace.write_file("hang.py", hang_src)
+    monkeypatch.setattr(
+        "backend.runtime.execute_python_file",
+        lambda *args, **kwargs: attach_execution_state(
+            {
+                "ok": False,
+                "code": 124,
+                "timed_out": True,
+                "executed": True,
+                "stdout": "",
+                "stderr": "Execution timed out.",
+                "path": "hang.py",
+            }
+        ),
+    )
+    executed = agent._execute_tool("run_python", {"path": "hang.py"})
+    assert executed["ok"] is False
+    assert executed["result"]["state"] == TIMEOUT
+    assert executed["result"]["code"] == 124
 
 
 def test_phase32_3d_geometry_is_recognizable() -> None:

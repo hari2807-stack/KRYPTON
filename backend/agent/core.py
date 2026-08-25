@@ -13,6 +13,9 @@ from .routing import exclusive_device_steps, remap_planned_steps, remap_step
 from .context_engine import build_operator_context, compact_context_for_llm, context_event_payload
 from .decompose import PlanError, make_subgoal, registered_capabilities, subgoals_from_steps, topological_order
 from .events import make_event, redact, summarize_tool
+from ..runtime import CANCELLED as EXEC_CANCELLED
+from ..runtime import ERROR as EXEC_ERROR
+from ..runtime import TIMEOUT as EXEC_TIMEOUT
 from .api_config import (
     CLOUD_AUTH_ERROR,
     CLOUD_RATE_LIMITED,
@@ -1079,7 +1082,15 @@ class KryptonAgent:
         self._emit("tool_progress", tool=name, status="running", message=activity)
         try:
             result = self.ctx.tools.run(name, arguments or {})
-            executed = {"name": name, "arguments": arguments, "ok": True, "result": result}
+            ok = True
+            if isinstance(result, dict):
+                terminal = str(result.get("state") or "")
+                if terminal in {EXEC_TIMEOUT, EXEC_CANCELLED, EXEC_ERROR}:
+                    ok = False
+                elif result.get("timed_out") or result.get("cancelled") or result.get("ok") is False:
+                    if name in {"run_python", "run_code", "run_command", "test_project"}:
+                        ok = False
+            executed = {"name": name, "arguments": arguments, "ok": ok, "result": result}
         except ToolError as exc:
             sanitized_err = redact(str(exc))
             executed = {"name": name, "arguments": arguments, "ok": False, "result": {"error": sanitized_err}}
@@ -2244,6 +2255,8 @@ class LocalReasoner:
             last = results[-1] or {}
             out = (last.get("stdout") or "").strip()
             err = (last.get("stderr") or "").strip()
+            if last.get("state") == "TIMEOUT" or last.get("timed_out") or last.get("code") == 124:
+                return f"The script timed out:\n{err or out or 'Execution timed out.'}"
             if last.get("code") not in (0, None):
                 return f"The script failed:\n{err or out or 'unknown error'}"
             return f"Ran `{last.get('path') or 'script'}`.\n{out or '(no output)'}"
