@@ -96,6 +96,9 @@ KIND_ALIASES = {
     "machine": "machine",
     "gadget": "machine",
     "contraption": "machine",
+    "drone": "drone",
+    "quadcopter": "drone",
+    "uav": "drone",
 }
 
 SPAWN_KINDS = {
@@ -133,6 +136,7 @@ SPAWN_KINDS = {
     "pen",
     "moon",
     "brain",
+    "drone",
 }
 
 PART_NAMES = (
@@ -1789,7 +1793,7 @@ def _extract_subject(lower: str) -> str:
         specific = [kind for kind in kinds if kind not in _GENERIC_KINDS]
         return specific[-1] if specific else kinds[-1]
     match = re.search(
-        r"\b(?:show(?: me)?|display|render|spawn|create|make|build|view|load|bring)\s+(?:me\s+)?(?:a|an|the)?\s+(.+)$",
+        r"\b(?:show(?: me)?|display|render|spawn|create|make|build|view|load|bring|bana|banao|banana)\s+(?:me\s+)?(?:a|an|the)?\s+(.+)$",
         lower,
     )
     if not match:
@@ -1837,7 +1841,11 @@ def _mentioned_target(lower: str, scene: SceneGraph | None) -> str:
 
 
 def _spawn_request(lower: str) -> tuple[str, str] | None:
-    if re.search(r"\b(show|display|render|spawn|create|view|load|place|bring|make|build)\b", lower) is None and "3d" not in lower:
+    create_verb = re.search(
+        r"\b(show|display|render|spawn|create|view|load|place|bring|make|build|bana|banao|banana|dikhao|dikha)\b",
+        lower,
+    )
+    if create_verb is None and "3d" not in lower and not re.search(r"\b(hologram|holographic)\b", lower):
         return None
     if re.search(r"\b(python|javascript)\s+file\b", lower) or _is_web_app_request(lower):
         return None
@@ -1850,7 +1858,7 @@ def _spawn_request(lower: str) -> tuple[str, str] | None:
     if kind and (
         "3d" in lower
         or hologram
-        or re.search(r"\b(show|display|render|spawn|create|view|load|place|bring)\b", lower)
+        or re.search(r"\b(show|display|render|spawn|create|view|load|place|bring|make|build|bana|banao|banana)\b", lower)
     ):
         # Avoid treating generic "make it larger" as spawn.
         if re.search(r"\b(make it|make the|change the|remove the|add another|show the)\b", lower) and selected_edit_language(lower):

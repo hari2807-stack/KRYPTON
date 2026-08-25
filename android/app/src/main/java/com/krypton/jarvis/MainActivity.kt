@@ -123,6 +123,12 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         if (::voice.isInitialized) voice.onPause()
+        if (::webView.isInitialized) {
+            webView.evaluateJavascript(
+                "(function(){if(window.KryptonHands&&window.KryptonHands.stop){window.KryptonHands.stop();}if(window.KryptonReleaseMedia){window.KryptonReleaseMedia();}return true;})()",
+                null,
+            )
+        }
         super.onPause()
     }
 
@@ -234,14 +240,29 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setMessage(getString(R.string.exit_confirm))
             .setNegativeButton(getString(R.string.exit_cancel), null)
-            .setPositiveButton(getString(R.string.exit_yes)) { _, _ -> finish() }
+            .setPositiveButton(getString(R.string.exit_yes)) { _, _ -> shutdownAndFinish() }
             .show()
+    }
+
+    private fun shutdownAndFinish() {
+        if (::webView.isInitialized) {
+            webView.evaluateJavascript(
+                "(function(){if(window.KryptonHands&&window.KryptonHands.stop){window.KryptonHands.stop();}if(window.KryptonReleaseMedia){window.KryptonReleaseMedia();}return true;})()",
+                null,
+            )
+        }
+        if (::voice.isInitialized) voice.destroy()
+        try {
+            stopService(Intent(this, AgentService::class.java))
+        } catch (_: Exception) {
+        }
+        finish()
     }
 
     private inner class AppBridge {
         @JavascriptInterface
         fun exitApp() {
-            runOnUiThread { finish() }
+            runOnUiThread { shutdownAndFinish() }
         }
 
         @JavascriptInterface

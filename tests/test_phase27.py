@@ -114,16 +114,16 @@ class FakeGeminiClient:
 def test_phase27_version(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "28.0.0"
+    assert health["version"] == "29.0.0"
     assert health["version"] == __version__
     gradle = (ROOT / "android/app/build.gradle.kts").read_text(encoding="utf-8")
-    assert "versionCode = 28" in gradle
-    assert 'versionName = "28.0.0"' in gradle
+    assert "versionCode = 29" in gradle
+    assert 'versionName = "29.0.0"' in gradle
     workflow = (ROOT / ".github/workflows/build-apk.yml").read_text(encoding="utf-8")
-    assert "krypton-28.0.0-debug.apk" in workflow
+    assert "krypton-29.0.0-debug.apk" in workflow
     html = (FRONTEND / "index.html").read_text(encoding="utf-8")
-    assert "VERSION 28.0.0" in html
-    assert "v=28.0.0" in html
+    assert "VERSION 29.0.0" in html
+    assert "v=29.0.0" in html
 
 
 def test_phase27_obsolete_model_is_not_a_default() -> None:

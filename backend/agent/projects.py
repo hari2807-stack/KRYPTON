@@ -17,7 +17,7 @@ def detect_project_kind(message: str) -> str | None:
     if re.search(r"\bdashboard\b", lower):
         return "dashboard"
     pythonish = bool(re.search(r"\b(python|phyton)\b", lower))
-    if re.search(r"\bcalculator\b", lower):
+    if re.search(r"\bcalculator\b", lower) or re.search(r"\b(calc|calculator)\s+(bana|banao|banana)\b", lower):
         if pythonish and not re.search(r"\b(web|website|html|frontend)\b", lower):
             return "python_calculator"
         return "calculator"

@@ -48,6 +48,18 @@ HINDI_WORDS = {
     "thik",
     "shukriya",
     "dhanyavad",
+    "karo",
+    "bana",
+    "banao",
+    "banana",
+    "dikhao",
+    "dikha",
+    "kholo",
+    "khol",
+    "sunao",
+    "chalu",
+    "khabar",
+    "samachar",
 }
 
 DEVANAGARI = re.compile(r"[\u0900-\u097F]")

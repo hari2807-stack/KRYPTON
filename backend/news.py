@@ -15,16 +15,27 @@ def _strip(text: str) -> str:
 
 
 def fetch_research(query: str, timeout: float = 12.0) -> dict[str, Any]:
-    query = (query or "artificial intelligence").strip() or "artificial intelligence"
+    raw_query = (query or "").strip()
+    general = raw_query.lower() in {
+        "",
+        "news",
+        "latest",
+        "latest news",
+        "headlines",
+        "top stories",
+        "today",
+        "current events",
+    }
+    query = raw_query or "top stories"
     headers = {"User-Agent": "KRYPTON/3.0"}
     items: list[dict[str, str]] = []
     errors: list[str] = []
     try:
         with httpx.Client(timeout=timeout, follow_redirects=True, headers=headers) as client:
-            hn = client.get(
-                "https://hn.algolia.com/api/v1/search",
-                params={"query": query, "tags": "story", "hitsPerPage": 8},
-            )
+            params: dict[str, Any] = {"hitsPerPage": 8, "tags": "front_page" if general else "story"}
+            if not general:
+                params["query"] = query
+            hn = client.get("https://hn.algolia.com/api/v1/search", params=params)
             hn.raise_for_status()
             for hit in hn.json().get("hits") or []:
                 title = _strip(hit.get("title") or "")

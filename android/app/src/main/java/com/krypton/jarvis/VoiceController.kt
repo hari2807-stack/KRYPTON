@@ -81,10 +81,10 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
     fun onPause() {
         stopListeningInternal()
         pendingListen = false
+        destroyRecognizer()
+        stopSpeakingInternal()
+        abandonAudioFocus()
         if (!voiceMode) {
-            destroyRecognizer()
-            stopSpeakingInternal()
-            abandonAudioFocus()
             releaseTtsIfIdle()
         }
     }
@@ -390,9 +390,10 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
                 .setUsage(AudioAttributes.USAGE_ASSISTANT)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build()
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                 .setAudioAttributes(attrs)
                 .setAcceptsDelayedFocusGain(false)
+                .setWillPauseWhenDucked(false)
                 .setOnAudioFocusChangeListener { }
                 .build()
             audioFocusRequest = req

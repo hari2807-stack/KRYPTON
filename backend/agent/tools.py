@@ -373,6 +373,62 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
     def delete_file(path: str) -> dict[str, Any]:
         return ctx.workspace.delete_path(path)
 
+    def create_file(path: str, content: str = "") -> dict[str, Any]:
+        return write_file(path, content)
+
+    def edit_file(path: str, content: str = "") -> dict[str, Any]:
+        return write_file(path, content)
+
+    def list_files() -> dict[str, Any]:
+        return list_workspace()
+
+    def create_project(kind: str = "webapp") -> dict[str, Any]:
+        return scaffold_project(kind)
+
+    def ensure_project(kind: str = "") -> dict[str, Any]:
+        if kind:
+            return scaffold_project(kind)
+        files = [item for item in ctx.workspace.list_tree() if item.get("kind") == "file" and str(item.get("path") or "").startswith("projects/")]
+        if not files:
+            return {"status": "error", "executed": False, "error": "No project files exist yet. Ask KRYPTON to create a project first."}
+        return {"status": "ok", "executed": True, "files": [item.get("path") for item in files[:20]], "message": "Project files are already in the workspace."}
+
+    def run_code(path: str = "main.py", args: str = "") -> dict[str, Any]:
+        return run_python(path=path, args=args)
+
+    def run_command(command: str = "") -> dict[str, Any]:
+        cmd = (command or "").strip()
+        if not cmd:
+            return {"status": "error", "executed": False, "error": "A command is required."}
+        result = ctx.workspace.run(cmd, timeout=8.0)
+        result["executed"] = True
+        result["ok"] = result.get("code") == 0
+        return result
+
+    def test_project(path: str = "") -> dict[str, Any]:
+        target = (path or "").strip()
+        if not target:
+            files = [item["path"] for item in ctx.workspace.list_tree() if item.get("kind") == "file" and str(item.get("path") or "").endswith(".py")]
+            for candidate in files:
+                if str(candidate).startswith("projects/") and str(candidate).endswith(".py"):
+                    target = candidate
+                    break
+            if not target and files:
+                target = files[0]
+        if not target:
+            return {"status": "error", "executed": False, "error": "No Python file is available to test."}
+        return run_python(path=target)
+
+    def preview_project(path: str = "") -> dict[str, Any]:
+        target = (path or "").strip()
+        files = [item["path"] for item in ctx.workspace.list_tree() if item.get("kind") == "file"]
+        if not target:
+            htmls = [item for item in files if str(item).endswith(".html") and str(item).startswith("projects/")]
+            target = htmls[0] if htmls else ""
+        if not target:
+            return {"status": "error", "previewed": False, "error": "No HTML preview file exists in the workspace."}
+        return {"status": "ok", "previewed": True, "path": target, "rendered_in": "Coding Workspace preview"}
+
     def web_search(query: str, limit: int = 5) -> dict[str, Any]:
         if not ctx.settings.search_enabled:
             return {"status": "disabled", "query": query, "results": []}
@@ -1023,6 +1079,91 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             },
             handler=delete_file,
             requires_approval=True,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="create_project",
+            description="Create a real coding project in the workspace (calculator, python_calculator, webapp, api, landing, portfolio, dashboard).",
+            parameters={"type": "object", "properties": {"kind": {"type": "string"}}, "required": ["kind"]},
+            handler=create_project,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="create_file",
+            description="Create a text file in the personal workspace.",
+            parameters={
+                "type": "object",
+                "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+                "required": ["path"],
+            },
+            handler=create_file,
+            requires_approval=True,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="edit_file",
+            description="Replace the contents of a workspace file.",
+            parameters={
+                "type": "object",
+                "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+                "required": ["path"],
+            },
+            handler=edit_file,
+            requires_approval=True,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="list_files",
+            description="List files in the personal coding workspace.",
+            parameters={"type": "object", "properties": {}},
+            handler=list_files,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="run_code",
+            description="Run a Python file inside the sandboxed workspace.",
+            parameters={"type": "object", "properties": {"path": {"type": "string"}, "args": {"type": "string"}}},
+            handler=run_code,
+            timeout_seconds=10.0,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="run_command",
+            description="Run an allowed sandbox command (python, ls, pwd, cat, head, wc, pytest, git).",
+            parameters={"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]},
+            handler=run_command,
+            timeout_seconds=10.0,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="test_project",
+            description="Run the current project Python file and return stdout/stderr.",
+            parameters={"type": "object", "properties": {"path": {"type": "string"}}},
+            handler=test_project,
+            timeout_seconds=10.0,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="preview_project",
+            description="Select an HTML file for live preview in Coding Workspace.",
+            parameters={"type": "object", "properties": {"path": {"type": "string"}}},
+            handler=preview_project,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="build_project",
+            description="Ensure a project exists in the workspace. Creates one when kind is provided.",
+            parameters={"type": "object", "properties": {"kind": {"type": "string"}}},
+            handler=ensure_project,
         )
     )
 

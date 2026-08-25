@@ -484,8 +484,21 @@ function setAvatarState(st) {
   const stage = document.getElementById("jarvis-avatar-container");
   if (stage) stage.className = `avatar-stage avatar-${st}`;
   if (els.avatarState) els.avatarState.textContent = st === "idle" ? "ready" : st;
-  const map = { idle: "Ready", thinking: "Working", listening: "Listening", speaking: "Speaking", working: "Working", error: "Ready" };
-  setAiChrome(map[st] || "Ready");
+  const map = {
+    idle: "Ready",
+    thinking: "WORKING",
+    listening: "Listening",
+    speaking: "Speaking",
+    working: "WORKING",
+    error: "Ready",
+    searching: "SEARCHING",
+    generating: "GENERATING",
+    building: "BUILDING",
+    writing: "WRITING",
+    running: "RUNNING",
+    reading: "READING",
+  };
+  setAiChrome(map[st] || (typeof st === "string" && st === st.toUpperCase() ? st : "Ready"));
 }
 
 function setAiChrome(label) {
@@ -503,7 +516,9 @@ function setAiChrome(label) {
   }
   if (think) {
     think.classList.add("active");
-    think.textContent = label === "Thinking" ? "Working" : (label || "Ready");
+    const keep = ["Ready", "WORKING", "SEARCHING", "GENERATING", "BUILDING", "WRITING", "RUNNING", "READING", "PREVIEW", "OPENING", "CALCULATING"];
+    if (keep.includes(label)) think.textContent = label;
+    else think.textContent = label === "Thinking" ? "WORKING" : (label || "Ready");
   }
 }
 
@@ -695,16 +710,31 @@ function toolLabel(name) {
     forget: "Forgetting fact",
     list_memory: "Listing memory",
     plan_tasks: "Planning tasks",
-    web_search: "Searching the web",
-    list_workspace: "Searching workspace",
-    read_file: "Reading file",
-    write_file: "Writing file",
+    get_news: "SEARCHING",
+    web_search: "SEARCHING",
+    list_workspace: "READING",
+    list_files: "READING",
+    read_file: "READING",
+    write_file: "WRITING",
+    create_file: "WRITING",
+    edit_file: "WRITING",
     delete_file: "Deleting file",
-    display_3d_object: "Creating hologram",
-    edit_3d_scene: "Editing 3D scene",
-    search_3d_asset: "Searching 3D assets",
-    import_3d_asset: "Importing 3D asset",
-    run_scene_code: "Running scene code",
+    display_3d_object: "GENERATING",
+    edit_3d_scene: "GENERATING",
+    search_3d_asset: "SEARCHING",
+    import_3d_asset: "GENERATING",
+    run_scene_code: "GENERATING",
+    scaffold_project: "BUILDING",
+    create_project: "BUILDING",
+    build_project: "BUILDING",
+    run_python: "RUNNING",
+    run_code: "RUNNING",
+    run_command: "RUNNING",
+    test_project: "RUNNING",
+    preview_project: "PREVIEW",
+    read_webpage: "READING",
+    read_article: "READING",
+    analyze_file: "READING",
     device_control: "Device control",
     open_settings: "Opening settings",
     open_app: "Opening app",
@@ -945,8 +975,9 @@ function createLiveTimeline() {
         live.upsert({ key: "operator", label: event.operator_state || "COMPLETED", state: event.operator_state === "FAILED" ? "failed" : "done", event });
       }
       if (type === "thinking" || type === "processing") {
-        const label = event.message || "Working";
+        const label = event.message || event.activity || "WORKING";
         setThinkingLabel(label);
+        setAiChrome(label);
         live.upsert({ key: "think", label, state: "active", event });
       }
       if (type === "token" && event.text) {
@@ -960,6 +991,9 @@ function createLiveTimeline() {
       }
       if (type === "tool_started" || type === "tool_progress") {
         setAvatarState("working");
+        const label = event.activity || event.message || toolLabel(event.tool);
+        setThinkingLabel(label);
+        setAiChrome(label);
         live.upsert({
           key: `tool-${event.tool}`,
           label: toolLabel(event.tool),
@@ -1780,7 +1814,7 @@ async function startNewSession() {
 async function sendMessage(raw, source = "typed") {
   const message = (raw || "").trim();
   if (!message || state.sending) return;
-  if (/\b(camera on|open camera|start camera|camera on karo)\b/i.test(message)) {
+  if (/\b(camera on|open camera|start camera|camera on karo|camera chalu|camera kholo|camera chalu karo)\b/i.test(message)) {
     addMessage("user", message);
     startCamera();
     addMessage("assistant", "Camera is on. Capture a photo when you are ready.");
@@ -2056,7 +2090,7 @@ async function renderWorkspace() {
   const section = (title, items) => `
     <section class="panel">
       <h2>${title}</h2>
-      <div class="file-list compact">${items.slice(0, 14).map((file) => `<div class="file-item" data-open="${escapeHtml(file.path)}" data-kind="${fileCategory(file.path, file.category)}">${escapeHtml(file.name || file.path.split("/").pop())}</div>`).join("") || '<p class="muted">Nothing here yet.</p>'}</div>
+      <div class="file-list compact">${items.slice(0, 14).map((file) => `<div class="file-item" data-open="${escapeHtml(file.path)}" data-kind="${fileCategory(file.path, file.category)}"><span>${escapeHtml(file.name || file.path.split("/").pop())}</span><span class="file-actions"><button type="button" class="tiny ghost" data-act="open" data-path="${escapeHtml(file.path)}">Open</button><button type="button" class="tiny ghost" data-act="preview" data-path="${escapeHtml(file.path)}">Preview</button><button type="button" class="tiny ghost" data-act="rename" data-path="${escapeHtml(file.path)}">Rename</button><button type="button" class="tiny ghost" data-act="delete" data-path="${escapeHtml(file.path)}">Delete</button><button type="button" class="tiny ghost" data-act="share" data-path="${escapeHtml(file.path)}">Share</button></span></div>`).join("") || '<p class="muted">Nothing here yet.</p>'}</div>
     </section>`;
   root.innerHTML = `
     <div class="panel-head"><h2>Files</h2><input id="files-search" placeholder="Search files" /></div>
@@ -2069,7 +2103,58 @@ async function renderWorkspace() {
       ${section("Other", groups.other)}
     </div>`;
   root.querySelectorAll("[data-open]").forEach((el) => {
-    el.onclick = () => openWorkspaceFile(el.dataset.open);
+    el.onclick = (event) => {
+      if (event.target && event.target.dataset && event.target.dataset.act) return;
+      openWorkspaceFile(el.dataset.open);
+    };
+  });
+  root.querySelectorAll("[data-act]").forEach((btn) => {
+    btn.onclick = async (event) => {
+      event.stopPropagation();
+      const act = btn.dataset.act;
+      const path = btn.dataset.path;
+      if (!path) return;
+      if (act === "open" || act === "preview") {
+        await openWorkspaceFile(path);
+        return;
+      }
+      if (act === "rename") {
+        const next = window.prompt("New file name", path.split("/").pop());
+        if (!next) return;
+        const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/") + 1) : "";
+        try {
+          const data = await api(`/api/workspace/file?path=${encodeURIComponent(path)}`);
+          await api("/api/workspace/file", { method: "PUT", body: JSON.stringify({ path: parent + next, content: data.content || "" }) });
+          await api(`/api/workspace/file?path=${encodeURIComponent(path)}`, { method: "DELETE" });
+          await renderWorkspace();
+        } catch (error) {
+          addMessage("assistant", `Rename failed: ${error.message}`, [], "error");
+        }
+        return;
+      }
+      if (act === "delete") {
+        if (!window.confirm(`Delete ${path}?`)) return;
+        try {
+          await api(`/api/workspace/file?path=${encodeURIComponent(path)}`, { method: "DELETE" });
+          await renderWorkspace();
+        } catch (error) {
+          addMessage("assistant", `Delete failed: ${error.message}`, [], "error");
+        }
+        return;
+      }
+      if (act === "share") {
+        try {
+          const data = await api(`/api/workspace/file?path=${encodeURIComponent(path)}`);
+          const blob = new Blob([data.content || ""], { type: "text/plain" });
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = path.split("/").pop();
+          a.click();
+        } catch (error) {
+          addMessage("assistant", `Share failed: ${error.message}`, [], "error");
+        }
+      }
+    };
   });
   const search = document.getElementById("files-search");
   if (search) {
@@ -2146,10 +2231,17 @@ async function openFile(path, kind) {
 async function renderCode() {
   const root = document.getElementById("view-code");
   const listing = await api("/api/workspace/files");
-  const files = (listing.files || []).filter((item) => !item.internal || state.developer);
+  const files = (listing.files || []).filter((item) => {
+    if (item.kind !== "file") return !item.internal || state.developer;
+    if (item.internal && !state.developer) return false;
+    const rel = String(item.path || "").replace(/\\/g, "/").toLowerCase();
+    if (!state.developer && (rel === "readme.md" || rel === "notes/inbox.md" || rel.startsWith("notes/"))) return false;
+    return true;
+  });
+  const projectFiles = files.filter((item) => item.kind === "file" && String(item.path).startsWith("projects/"));
+  const codeFiles = projectFiles.length ? projectFiles : files.filter((item) => item.kind === "file" && isCodePath(item.path));
   if (!files.find((item) => item.path === state.filePath && item.kind === "file") || looksLikePromptPath(state.filePath) || isImagePath(state.filePath)) {
-    const first = files.find((item) => item.kind === "file" && String(item.path).startsWith("projects/") && isCodePath(item.path))
-      || files.find((item) => item.kind === "file" && isCodePath(item.path))
+    const first = codeFiles[0]
       || files.find((item) => item.kind === "file" && !looksLikePromptPath(item.path) && !isImagePath(item.path));
     if (first && (!state.filePath || looksLikePromptPath(state.filePath) || state.filePath === "main.py")) state.filePath = first.path;
   }
@@ -2190,7 +2282,7 @@ async function renderCode() {
       <div class="code-layout ${showPreview ? "has-preview" : "no-preview"}">
         <div class="file-list">
           <h2>Project</h2>
-          ${files.filter((file) => file.kind === "file").map((file) => `<div class="file-item${file.path === state.filePath ? " active" : ""}" data-path="${escapeHtml(file.path)}" data-kind="${file.kind}">${escapeHtml(file.name)}</div>`).join("")}
+          ${codeFiles.map((file) => `<div class="file-item${file.path === state.filePath ? " active" : ""}" data-path="${escapeHtml(file.path)}" data-kind="${file.kind}">${escapeHtml(file.name || file.path.split("/").pop())}</div>`).join("") || '<p class="muted">Ask KRYPTON to create a project.</p>'}
           <form id="new-file" class="split-form">
             <input id="new-path" placeholder="new file.py" />
             <button type="submit">Create</button>
@@ -3233,6 +3325,24 @@ function bindProductionChrome() {
     else window.close();
   };
   window.KryptonExit = { request() { document.getElementById("exit-modal").hidden = false; } };
+  window.KryptonReleaseMedia = function releaseMedia() {
+    closeCameraCapture();
+    if (state.handOn && window.KryptonHands) {
+      window.KryptonHands.stop();
+      state.handOn = false;
+      const video = document.getElementById("hand-video");
+      if (video) video.hidden = true;
+      const btn = document.getElementById("hand-toggle");
+      if (btn) btn.textContent = "Hand Control";
+    }
+    if (VoiceProvider && VoiceProvider.stopSpeaking) VoiceProvider.stopSpeaking();
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && window.KryptonReleaseMedia) window.KryptonReleaseMedia();
+  });
+  window.addEventListener("pagehide", () => {
+    if (window.KryptonReleaseMedia) window.KryptonReleaseMedia();
+  });
 }
 
 function showAttachChip(analysis) {
@@ -3344,8 +3454,11 @@ async function toggleHandControl() {
         if (gesture.type === "pinch" && window.KryptonSignal.onPickObject) {
           /* pinch starts a grab; selection happens on pick */
         }
-        if (gesture.type === "point" && window.KryptonSignal.orbit) {
-          /* pointing is tracked; drag still moves the selected object */
+        if (gesture.type === "rotate" && window.KryptonSignal.rotateSelected) {
+          window.KryptonSignal.rotateSelected(gesture.degrees || 0);
+        }
+        if (gesture.type === "release") {
+          /* grab ended */
         }
       },
       onError(message) {
@@ -3355,7 +3468,7 @@ async function toggleHandControl() {
     });
     state.handOn = true;
     if (video) video.hidden = false;
-    if (status) status.textContent = "Hand control is on. Pinch to grab, open hand to release, two hands to scale.";
+    if (status) status.textContent = "Hand control is on. Pinch to grab, pinch+move to move, two-hand pinch to scale, twist to rotate.";
     if (btn) btn.textContent = "Hand Control On";
   } catch (error) {
     if (status) status.textContent = error.message || "Hand tracking could not start.";

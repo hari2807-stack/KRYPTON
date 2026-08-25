@@ -22,6 +22,7 @@ from .operator import (
     is_path_protected,
     is_tool_allowed,
     merge_policy,
+    activity_label_for,
     operator_state_for,
     server_requires_approval,
 )
@@ -710,7 +711,7 @@ class KryptonAgent:
             if self._cancel_requested(execution):
                 return self._stop_cancelled(execution, tool_trace)
             self._set_status(execution, "executing")
-            self._emit("processing", status="processing", message="Consulting the language model")
+            self._emit("processing", status="working", message="WORKING")
             streamed_notice = {"sent": False}
 
             def on_delta(piece: str) -> None:
@@ -1008,8 +1009,10 @@ class KryptonAgent:
             arguments=redact(arguments or {}),
             status="running",
         )
-        self._emit("tool_started", tool=name, arguments=redact(arguments or {}), status="running")
-        self._emit("tool_progress", tool=name, status="running", message=f"Running `{name}`")
+        activity = activity_label_for(name)
+        self._emit("tool_started", tool=name, arguments=redact(arguments or {}), status="running", activity=activity)
+        self._emit("processing", status=activity.lower(), message=activity)
+        self._emit("tool_progress", tool=name, status="running", message=activity)
         try:
             result = self.ctx.tools.run(name, arguments or {})
             executed = {"name": name, "arguments": arguments, "ok": True, "result": result}
@@ -1765,24 +1768,27 @@ class LocalReasoner:
 
         # News and current events
         if (
-            has_word("news", "headlines")
+            has_word("news", "headlines", "khabar", "samachar")
             or "latest news" in lower
             or "news summary" in lower
             or re.search(r"what(?:'s| is) happening", lower)
             or re.search(r"what happened", lower)
             or re.search(r"happening with", lower)
             or re.search(r"latest information", lower)
+            or re.search(r"\b(news|headlines|khabar|samachar).{0,16}\b(dikhao|dikha|sunao|batao)\b", lower)
+            or re.search(r"\b(dikhao|sunao).{0,16}\b(news|khabar|samachar)\b", lower)
         ):
             news_topic = re.sub(
-                r"^(please\s+)?(get|read|show|tell me|fetch|what is the|what's the|find)?\s*(latest|recent)?\s*(news|headlines|information)?\s*(about|on|for|with)?\s*",
+                r"^(please\s+)?(get|read|show|tell me|fetch|what is the|what's the|find)?\s*(latest|recent)?\s*(news|headlines|information|khabar|samachar)?\s*(about|on|for|with)?\s*",
                 "",
                 text,
                 flags=re.I,
             ).strip(" ?.")
             news_topic = re.sub(r"^(what(?:'s| is) happening(?: with)?|what happened(?: in| with)?)\s*", "", news_topic, flags=re.I)
-            steps.append({"name": "get_news", "arguments": {"query": news_topic or "artificial intelligence"}})
-            if news_topic:
-                steps.append({"name": "web_search", "arguments": {"query": news_topic}})
+            news_topic = re.sub(r"\b(dikhao|dikha|sunao|batao|karo|please)\b", "", news_topic, flags=re.I).strip(" ?.")
+            if news_topic.lower() in {"", "latest", "recent", "today", "top stories"}:
+                news_topic = "top stories"
+            steps.append({"name": "get_news", "arguments": {"query": news_topic}})
 
         project_kind = detect_project_kind(text)
         if not scene_planned and project_kind:
@@ -1801,7 +1807,7 @@ class LocalReasoner:
         if (
             "[attached" in lower
             or re.search(
-                r"\b(summarize this|what does this file|this file contain|explain this data|analyze this file|this photo|this image|this picture|what's in this|what is in this|describe this|what is this|what's this|ye kya hai)\b",
+                r"\b(summarize this|what does this file|this file contain|explain this data|analyze this file|this photo|this image|this picture|what's in this|what is in this|describe this|what is this|what's this|ye kya hai|is image|is photo|image ko analyze|photo ko analyze|analyze karo|ye photo|ye image)\b",
                 lower,
             )
         ):
