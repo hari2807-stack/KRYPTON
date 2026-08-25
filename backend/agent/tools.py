@@ -17,7 +17,7 @@ import httpx
 
 from ..news import fetch_article, fetch_research
 from .events import sanitize_secret_content
-from .intel import analyze_bytes, fetch_webpage
+from .intel import analyze_bytes, describe_image_with_cloud, fetch_webpage
 from .projects import apply_dark_mode, scaffold_project as build_project
 from .scene import generate_scene_code, search_3d_assets
 
@@ -448,6 +448,24 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
                 mime = "image/" + ("jpeg" if lower.endswith((".jpg", ".jpeg")) else lower.rsplit(".", 1)[-1])
             result = analyze_bytes(filename or path, info.get("bytes") or b"", mime)
             result["path"] = path
+            if result.get("kind") == "image":
+                vision = describe_image_with_cloud(ctx, filename or path, info.get("bytes") or b"", mime)
+                if vision:
+                    result.update(vision)
+                elif not getattr(ctx.settings, "llm_configured", False):
+                    result["vision"] = "unavailable"
+                    result["summary"] = (
+                        f"I loaded `{filename or path}` as an image. "
+                        "Cloud AI is not configured, so I cannot describe objects in the photo. "
+                        "Open Settings to add a vision-capable model."
+                    )
+                else:
+                    result["vision"] = "unavailable"
+                    result["summary"] = (
+                        f"I loaded `{filename or path}` as an image. "
+                        "The current model did not return a vision description. "
+                        "I will not invent objects in the photo."
+                    )
             return result
         raw = (content or "").encode("utf-8", errors="ignore")
         return analyze_bytes(filename or "attachment.txt", raw, "")
@@ -455,24 +473,33 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
     def run_python(path: str = "main.py", args: str = "") -> dict[str, Any]:
         import shlex
 
+        from pathlib import Path
+
+        from ..runtime import PYTHON_UNAVAILABLE, execute_python_file, which_python
+
         rel = (path or "main.py").strip().lstrip("/")
-        tokens = [rel]
-        extra = (args or "").strip()
-        if extra:
+        extra: list[str] = []
+        raw_args = (args or "").strip()
+        if raw_args:
             try:
-                tokens.extend(shlex.split(extra))
+                extra = shlex.split(raw_args)
             except ValueError:
-                tokens.append(extra)
-        command = " ".join(shlex.quote(token) for token in tokens)
-        binary = "python3"
-        try:
-            result = ctx.workspace.run(f"python3 {command}".strip(), timeout=8.0)
-        except Exception:
-            binary = "python"
-            result = ctx.workspace.run(f"python {command}".strip(), timeout=8.0)
-        result["path"] = rel
-        result["binary"] = binary
-        result["ok"] = result.get("code") == 0
+                extra = [raw_args]
+        binary = which_python()
+        if binary:
+            tokens = [rel, *extra]
+            command = " ".join(shlex.quote(token) for token in tokens)
+            result = ctx.workspace.run(f"{Path(binary).name} {command}".strip(), timeout=8.0)
+            result["path"] = rel
+            result["binary"] = binary
+            result["ok"] = result.get("code") == 0
+            result["executed"] = True
+            return result
+        result = execute_python_file(ctx.workspace.root, rel, extra, timeout=8.0)
+        result["command"] = f"python {rel}"
+        if not result.get("executed") and result.get("binary") is None:
+            result["stderr"] = result.get("stderr") or PYTHON_UNAVAILABLE
+            result["error"] = PYTHON_UNAVAILABLE
         return result
 
     def scaffold_project(kind: str = "webapp") -> dict[str, Any]:

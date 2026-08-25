@@ -114,16 +114,16 @@ class FakeGeminiClient:
 def test_phase27_version(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "27.0.0"
+    assert health["version"] == "28.0.0"
     assert health["version"] == __version__
     gradle = (ROOT / "android/app/build.gradle.kts").read_text(encoding="utf-8")
-    assert "versionCode = 27" in gradle
-    assert 'versionName = "27.0.0"' in gradle
+    assert "versionCode = 28" in gradle
+    assert 'versionName = "28.0.0"' in gradle
     workflow = (ROOT / ".github/workflows/build-apk.yml").read_text(encoding="utf-8")
-    assert "krypton-27.0.0-debug.apk" in workflow
+    assert "krypton-28.0.0-debug.apk" in workflow
     html = (FRONTEND / "index.html").read_text(encoding="utf-8")
-    assert "VERSION 27.0.0" in html
-    assert "v=27.0.0" in html
+    assert "VERSION 28.0.0" in html
+    assert "v=28.0.0" in html
 
 
 def test_phase27_obsolete_model_is_not_a_default() -> None:
@@ -330,10 +330,10 @@ def test_phase27_test_connection_activates_working_gemini(tmp_path: Path, monkey
     ).json()
     assert failed_old["ok"] is True
     assert failed_old["mode"] == "cloud"
-    assert failed_old["state"] == "connected"
+    assert failed_old["state"] == "CONNECTED"
     assert failed_old["provider"] == "gemini"
     assert failed_old["model"] == "gemini-3.5-flash"
-    assert "Cloud AI connected" in failed_old["message"]
+    assert "CLOUD AI CONNECTED" in failed_old["message"]
     saved = client.get("/api/settings").json()
     assert saved["llm_configured"] is True
     assert saved["cloud_ai_enabled"] is True

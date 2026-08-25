@@ -87,7 +87,7 @@ def classify_terminal(command: str) -> str:
         return "DESTRUCTIVE"
     if binary in {"ls", "pwd", "cat", "head", "wc"}:
         return "READ_ONLY"
-    if binary in {"git", "pytest", "python3"}:
+    if binary in {"git", "pytest", "python3", "python"}:
         return "LOW_RISK"
     return "MODIFY"
 
@@ -102,10 +102,38 @@ def classify_plan(steps: list[dict[str, Any]]) -> str:
     return level if steps else "READ_ONLY"
 
 
-def server_requires_approval(capability: str, tools: Any | None = None) -> bool:
-    """Server-derived gate. Planner/LLM cannot disable write/delete/destructive."""
+SAFE_WRITE_PREFIXES = ("projects/", "uploads/")
+SAFE_WRITE_ROOT_EXTS = {".py", ".html", ".htm", ".css", ".js", ".ts", ".json", ".md", ".txt", ".svg"}
+GATED_WRITE_PREFIXES = ("notes/",)
+
+
+def is_safe_workspace_write(path: str) -> bool:
+    rel = (path or "").strip().lstrip("/").replace("\\", "/")
+    if not rel or ".." in rel.split("/"):
+        return False
+    lower = rel.lower()
+    if lower.startswith(GATED_WRITE_PREFIXES) or lower == "notes":
+        return False
+    if lower.startswith(SAFE_WRITE_PREFIXES):
+        return True
+    if "/" not in rel:
+        suffix = ""
+        if "." in rel:
+            suffix = "." + rel.rsplit(".", 1)[-1].lower()
+        return suffix in SAFE_WRITE_ROOT_EXTS
+    return False
+
+
+def server_requires_approval(capability: str, tools: Any | None = None, arguments: dict[str, Any] | None = None) -> bool:
+    """Server-derived gate. Planner/LLM cannot disable delete/destructive or notes writes."""
     name = capability or ""
-    if name in {"write_file", "delete_file"}:
+    args = arguments or {}
+    if name == "delete_file":
+        return True
+    if name == "write_file":
+        path = str(args.get("path") or "")
+        if path and is_safe_workspace_write(path):
+            return False
         return True
     if name and classify_tool(name) == "DESTRUCTIVE":
         return True
@@ -115,6 +143,9 @@ def server_requires_approval(capability: str, tools: Any | None = None) -> bool:
         except Exception:
             spec = None
         if spec is not None and getattr(spec, "requires_approval", False):
+            if name == "write_file":
+                path = str(args.get("path") or "")
+                return not (path and is_safe_workspace_write(path))
             return True
     return False
 
@@ -127,7 +158,7 @@ def action_fingerprint(capability: str, arguments: dict[str, Any] | None = None)
 def approval_required_for(steps: list[dict[str, Any]], tools: Any | None = None) -> bool:
     for step in steps or []:
         name = step.get("name") or step.get("capability") or ""
-        if server_requires_approval(name, tools):
+        if server_requires_approval(name, tools, step.get("arguments") if isinstance(step, dict) else None):
             return True
     return False
 

@@ -17,6 +17,7 @@ from .agent.operator import DEFAULT_POLICY, OPERATOR_STATES, merge_policy
 from .agent.runs import ACTIVE_STATUSES
 from .agent.stream import sse_response
 from .agent.suggestions import build_suggestions
+from .agent.api_config import cloud_ai_state, state_label
 from .agent.dispatch import classify_modality
 from .agent.events import redact
 from .agent.providers import local_inference_status
@@ -219,6 +220,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "status": "ok",
             "version": __version__,
             "llm_configured": settings.llm_configured,
+            "cloud_state": cloud_ai_state(settings),
+            "cloud_state_label": state_label(cloud_ai_state(settings)),
+            "model": settings.llm_model if settings.llm_configured else "krypton-local-reasoner",
             "search_enabled": settings.search_enabled,
             "tools": [tool.name for tool in ctx.tools.list()],
             "streaming": "sse",
@@ -728,6 +732,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         payload["digest"] = scene.digest()
         payload["select"] = result
         return payload
+
+    @app.post("/api/scene/edit")
+    def scene_edit(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return _api().scene_edit(body)
+        except ApiError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     @app.post("/api/chat")
     def chat(body: ChatRequest) -> dict[str, Any]:

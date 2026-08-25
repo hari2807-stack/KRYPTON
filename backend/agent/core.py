@@ -32,6 +32,19 @@ from .tools import ToolError
 from .verify import verify_subgoal
 
 
+def _friendly_runtime_error(exc: BaseException) -> str:
+    text = str(exc)
+    if "without having called" in text or "streaming response content" in text:
+        return (
+            "The cloud model stream failed. I could not complete that reply. "
+            "Try again, or open Settings and tap Test Connection."
+        )
+    cleaned = text.replace("KRYPTON hit an unexpected error: ", "").strip()
+    if len(cleaned) > 180:
+        cleaned = cleaned[:177] + "..."
+    return f"I could not complete that request. {cleaned}" if cleaned else "I could not complete that request."
+
+
 SYSTEM_PROMPT = """You are KRYPTON, a futuristic personal AI assistant.
 Speak like a capable human partner: warm, clear, and concise. Never expose internal routing,
 tool names as diagnostics, INTENT/PLAN/RISK/POLICY text, or phrases like
@@ -157,7 +170,7 @@ class KryptonAgent:
                 result = self._run_local(user_message, execution, context, policy=effective_policy)
         except Exception as exc:
             result = {
-                "reply": f"KRYPTON hit an unexpected error: {exc}",
+                "reply": _friendly_runtime_error(exc),
                 "mode": "error",
                 "tool_calls": [],
                 "error": str(exc),
@@ -165,7 +178,6 @@ class KryptonAgent:
             }
             self._set_status(execution, "error")
             execution["reply"] = result["reply"]
-            self._emit("error", message=str(exc), execution_id=execution.get("id"))
         execution = result.get("execution") or execution
         operator = execution.get("operator") or {}
         self._emit(
@@ -315,7 +327,7 @@ class KryptonAgent:
                 spec = self.ctx.tools.get(name)
             except ToolError:
                 spec = None
-            if spec and spec.requires_approval:
+            if spec and server_requires_approval(name, self.ctx.tools, arguments):
                 resume = execution.get("resume") or {}
                 resume["user_message"] = resume.get("user_message") or ""
                 execution["resume"] = resume
@@ -623,6 +635,40 @@ class KryptonAgent:
             "execution": execution,
         }
 
+    def _vision_user_content(self, user_message: str) -> list[dict[str, Any]] | None:
+        path = ""
+        try:
+            facts = self.ctx.memory.search_facts("last_attachment_path", limit=4)
+            path = next((item.get("value") for item in facts if item.get("key") == "last_attachment_path"), "") or ""
+        except Exception:
+            path = ""
+        if not path or not re.search(r"\.(png|jpe?g|webp|gif)$", str(path), re.I):
+            return None
+        try:
+            info = self.ctx.workspace.read_bytes(path)
+        except Exception:
+            return None
+        payload = info.get("bytes") or b""
+        if not payload:
+            return None
+        import base64
+
+        lower = str(path).lower()
+        mime = "image/jpeg"
+        if lower.endswith(".png"):
+            mime = "image/png"
+        elif lower.endswith(".webp"):
+            mime = "image/webp"
+        elif lower.endswith(".gif"):
+            mime = "image/gif"
+        b64 = base64.b64encode(payload[:4_000_000]).decode("ascii")
+        prompt = user_message or "Describe this image accurately. Do not invent objects you cannot see."
+        return [
+            {"type": "text", "text": prompt},
+            {"inlineData": {"mimeType": mime, "data": b64}},
+            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+        ]
+
     def _run_llm(
         self,
         session_id: str,
@@ -640,6 +686,12 @@ class KryptonAgent:
                 messages.append({"role": item["role"], "content": item["content"]})
         if not messages or messages[-1].get("content") != user_message:
             messages.append({"role": "user", "content": user_message})
+        vision = self._vision_user_content(user_message)
+        if vision is not None:
+            if messages and messages[-1].get("role") == "user":
+                messages[-1]["content"] = vision
+            else:
+                messages.append({"role": "user", "content": vision})
         execution["intent"] = "llm-reason"
         if policy:
             execution.setdefault("operator", {})["policy"] = merge_policy(getattr(self.ctx, "policy", DEFAULT_POLICY), policy)
@@ -899,7 +951,7 @@ class KryptonAgent:
                         }
                     )
                     continue
-                if spec and spec.requires_approval:
+                if spec and server_requires_approval(name, self.ctx.tools, arguments):
                     self._set_status(execution, "awaiting_approval")
                     execution["pending"] = self._pending_payload(name, arguments, subgoal.get("id"), call_id=call.get("id") or name)
                     execution["resume"] = {"kind": "llm", "messages": messages, "user_message": user_message, "mode": "llm"}
@@ -1285,7 +1337,7 @@ class KryptonAgent:
                     skipped = True
                     continue
 
-            requires = server_requires_approval(name, self.ctx.tools) or bool(current.get("requires_approval"))
+            requires = server_requires_approval(name, self.ctx.tools, arguments)
             if requires:
                 current["status"] = "waiting_approval"
                 remaining = [
@@ -1415,7 +1467,7 @@ class KryptonAgent:
             subgoal["status"] = "blocked"
             subgoal["rationale"] = f"capability `{name}` is not registered"
             return
-        subgoal["requires_approval"] = server_requires_approval(name, self.ctx.tools)
+        subgoal["requires_approval"] = server_requires_approval(name, self.ctx.tools, subgoal.get("arguments") or {})
         subgoal["risk"] = classify_tool(name) if name else "READ_ONLY"
 
     def _dependency_state(self, subgoal: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> str:

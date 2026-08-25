@@ -104,7 +104,7 @@ def make_subgoal(
     capability_name = capability or ""
     registered = bool(capability_name) and capability_name in names
     risk = classify_tool(capability_name) if capability_name else "READ_ONLY"
-    gated = server_requires_approval(capability_name, tools) if capability_name else False
+    gated = server_requires_approval(capability_name, tools, arguments) if capability_name else False
     if requires_approval is False and gated:
         requires_approval = True
     elif gated:

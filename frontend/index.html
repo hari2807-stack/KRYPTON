@@ -6,7 +6,7 @@
     <meta name="description" content="KRYPTON personal AI assistant" />
     <title>KRYPTON</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/assets/styles.css?v=27.0.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=28.0.0" />
   </head>
   <body>
     <div id="startup" class="startup" role="dialog" aria-label="KRYPTON startup">
@@ -31,32 +31,37 @@
     </div>
     <div id="api-setup" class="modal" hidden>
       <div class="modal-card glass api-setup-card">
-        <h2>Cloud AI is not configured</h2>
-        <p class="muted">Enter your provider, API key and model to activate it. The key stays on this device and is never packed into the APK.</p>
+        <h2>KRYPTON AI Configuration</h2>
+        <p class="muted">Enter your provider, API key and model to activate Cloud AI. The key stays on this device and is never packed into the APK.</p>
         <form id="api-setup-form" class="api-form" autocomplete="off">
           <label class="field">AI Provider
             <select name="preset" id="api-setup-preset">
+              <option value="gemini" selected>Google Gemini</option>
               <option value="openai">OpenAI</option>
               <option value="groq">Groq</option>
               <option value="openrouter">OpenRouter</option>
-              <option value="gemini">Google Gemini</option>
               <option value="custom">Custom OpenAI-compatible</option>
               <option value="local">Skip / Local</option>
             </select>
           </label>
           <label class="field">API Key
-            <input name="llm_api_key" id="api-setup-key" type="password" placeholder="Paste API key" autocomplete="off" />
+            <input name="llm_api_key" id="api-setup-key" type="password" placeholder="Paste API Key" autocomplete="off" />
           </label>
           <label class="field">Model
-            <input name="llm_model" id="api-setup-model" placeholder="Model name" />
+            <select name="llm_model" id="api-setup-model">
+              <option value="gemini-3.5-flash" selected>gemini-3.5-flash</option>
+              <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
+              <option value="gemini-3-flash-preview">gemini-3-flash-preview</option>
+              <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+            </select>
           </label>
           <label class="field">Base URL
-            <input name="llm_base_url" id="api-setup-url" placeholder="Optional base URL" />
+            <input name="llm_base_url" id="api-setup-url" placeholder="Automatic / Optional" value="https://generativelanguage.googleapis.com/v1beta" />
           </label>
           <p id="api-setup-status" class="api-status" role="status">Cloud AI is not configured.</p>
           <div class="modal-actions api-actions">
-            <button id="api-setup-skip" type="button">Skip / Local</button>
-            <button id="api-setup-test" type="button">Test connection</button>
+            <button id="api-setup-skip" type="button">Use Local Mode</button>
+            <button id="api-setup-test" type="button">Test Connection</button>
             <button id="api-setup-save" class="primary-btn" type="submit">Save &amp; Activate</button>
           </div>
         </form>
@@ -150,9 +155,9 @@
                   <span id="jarvis-avatar-state" class="avatar-state-text">ready</span>
                 </div>
                 <aside class="version-card glass">
-                  <div>VERSION 27.0.0</div>
+                  <div>VERSION 28.0.0</div>
                   <div>MODEL: <span id="model-name">KRYPTON CORE</span></div>
-                  <div>STATUS: <b id="ai-status">LOCAL</b></div>
+                  <div>STATUS: <b id="ai-status">NOT CONFIGURED</b></div>
                 </aside>
               </div>
               <div id="cloud-banner" class="cloud-banner" hidden>
@@ -183,33 +188,37 @@
             </section>
 
             <section id="view-signal" class="view" data-view="signal">
-              <div class="studio-toolbar">
-                <button data-scene="reset" type="button">Reset</button>
-                <button data-scene="clear" type="button">Clear</button>
-                <button data-scene="camera" type="button">Camera</button>
-                <button id="hand-toggle" type="button">Hand Control</button>
-                <button data-scene="add" type="button">Add</button>
-                <button data-scene="edit" type="button">Edit</button>
+              <div class="studio-head">
+                <h2>KRYPTON 3D</h2>
+                <p class="muted">Ask KRYPTON to create a model, then use the tools below.</p>
+              </div>
+              <div class="studio-toolbar compact">
+                <button data-scene="create" type="button">Create</button>
+                <button data-scene="select" type="button">Select</button>
+                <button data-scene="move" type="button">Move</button>
+                <button data-scene="rotate" type="button">Rotate</button>
+                <button data-scene="scale" type="button">Scale</button>
                 <button data-scene="duplicate" type="button">Duplicate</button>
-                <button data-scene="materials" type="button">Materials</button>
+                <button data-scene="delete" type="button">Delete</button>
+                <button data-scene="reset" type="button">Reset</button>
+                <button data-scene="materials" type="button">Material</button>
                 <button data-scene="lighting" type="button">Lighting</button>
-                <button data-scene="environment" type="button">Environment</button>
                 <button data-scene="animation" type="button">Animation</button>
-                <button id="effects-toggle" type="button">Effects Off</button>
+                <button id="hand-toggle" type="button">Hand Control</button>
               </div>
               <div class="signal-frame">
-                <canvas id="signal-canvas" aria-label="KRYPTON 3D studio"></canvas>
+                <canvas id="signal-canvas" aria-label="KRYPTON 3D viewport"></canvas>
                 <video id="hand-video" class="hand-video" playsinline muted hidden></video>
-                <aside id="scene-inspector" class="scene-inspector glass">
-                  <h3>3D Studio</h3>
-                  <div id="scene-inspector-body">Ask KRYPTON to create a hologram, then rotate, scale, or edit it.</div>
+                <aside id="scene-inspector" class="scene-inspector glass collapsed">
+                  <h3>Selected</h3>
+                  <div id="scene-inspector-body">No object yet. Tap Create or ask KRYPTON for a rocket, car, Earth, or any model.</div>
                   <p id="hand-status" class="muted">Hand control is off.</p>
                   <form id="scene-command" class="scene-command">
-                    <input id="scene-command-input" placeholder="Ask KRYPTON to edit this scene…" />
+                    <input id="scene-command-input" placeholder="Create a rocket…" />
                     <button type="submit">Go</button>
                   </form>
                 </aside>
-                <div id="signal-hud" class="signal-hud">Drag to orbit. Pinch to zoom. Two fingers pan.</div>
+                <div id="signal-hud" class="signal-hud">Drag to orbit. Pinch to zoom.</div>
               </div>
             </section>
 
@@ -254,25 +263,30 @@
               <form id="settings-form" class="settings-form api-form" autocomplete="off">
                 <section class="api-panel panel">
                   <h2>AI / API</h2>
-                  <p class="muted">Cloud AI is not configured. Enter your provider, API key and model to activate it.</p>
+                  <p class="muted">Cloud AI is not configured until you save a key. Distinct states: not configured, connecting, connected, degraded, failed, local.</p>
                   <label class="field">AI Provider
                     <select name="preset" id="settings-preset">
+                      <option value="gemini" selected>Google Gemini</option>
                       <option value="openai">OpenAI</option>
                       <option value="groq">Groq</option>
                       <option value="openrouter">OpenRouter</option>
-                      <option value="gemini">Google Gemini</option>
                       <option value="custom">Custom OpenAI-compatible</option>
-                      <option value="local">Skip / Local</option>
+                      <option value="local">Use Local Mode</option>
                     </select>
                   </label>
                   <label class="field">API Key
-                    <input name="llm_api_key" id="settings-key" type="password" placeholder="Paste API key" autocomplete="off" />
+                    <input name="llm_api_key" id="settings-key" type="password" placeholder="Paste API Key" autocomplete="off" />
                   </label>
                   <label class="field">Model
-                    <input name="llm_model" id="settings-model" placeholder="Model name" />
+                    <select name="llm_model" id="settings-model">
+                      <option value="gemini-3.5-flash" selected>gemini-3.5-flash</option>
+                      <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
+                      <option value="gemini-3-flash-preview">gemini-3-flash-preview</option>
+                      <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+                    </select>
                   </label>
                   <label class="field">Base URL
-                    <input name="llm_base_url" id="settings-url" placeholder="Optional base URL" />
+                    <input name="llm_base_url" id="settings-url" placeholder="Automatic / Optional" value="https://generativelanguage.googleapis.com/v1beta" />
                   </label>
                   <p id="test-provider-out" class="api-status" role="status"></p>
                   <div class="row api-actions">
@@ -300,7 +314,7 @@
                 <h2>Appearance</h2>
                 <label class="field check"><input name="reduce_motion" type="checkbox" /> Reduce motion</label>
                 <h2>About</h2>
-                <p class="muted">KRYPTON 27.0.0. API keys stay in Android Keystore-backed storage and are never packed into the APK.</p>
+                <p class="muted">KRYPTON 28.0.0. API keys stay in Android Keystore-backed storage and are never packed into the APK.</p>
                 <h2>Developer</h2>
                 <label class="field check"><input name="developer_mode" type="checkbox" /> Developer Mode (diagnostics)</label>
                 <div id="developer-extra" hidden>
@@ -368,8 +382,8 @@
     <button id="voice-input-btn" type="button" hidden>Voice</button>
     <button id="voice-output-btn" type="button" hidden>TTS</button>
 
-    <script src="/assets/js/signal.js?v=27.0.0"></script>
-    <script src="/assets/js/hands.js?v=27.0.0"></script>
-    <script src="/assets/app.js?v=27.0.0"></script>
+    <script src="/assets/js/signal.js?v=28.0.0"></script>
+    <script src="/assets/js/hands.js?v=28.0.0"></script>
+    <script src="/assets/app.js?v=28.0.0"></script>
   </body>
 </html>

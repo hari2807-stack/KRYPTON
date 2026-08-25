@@ -300,9 +300,8 @@ def analyze_bytes(filename: str, payload: bytes, mime: str = "") -> dict[str, An
         dim_text = f"{dims[0]}×{dims[1]}" if dims else "unknown size"
         kb = max(1, round(size / 1024)) if size else 0
         summary = (
-            f"I processed `{name}` as a {dim_text} {fmt} ({kb} KB). "
-            "I can describe format, dimensions, and file size on-device. "
-            "I will not invent objects in the photo unless a vision-capable cloud model is configured."
+            f"I loaded `{name}` as a {dim_text} {fmt} ({kb} KB). "
+            "On-device I can report format, dimensions, and file size only."
         )
         return {
             "status": "ok",
@@ -381,6 +380,52 @@ def analyze_bytes(filename: str, payload: bytes, mime: str = "") -> dict[str, An
         "kind": "text",
         "text": text[:MAX_TEXT_CHARS],
         "summary": summarize_text(text),
+    }
+
+
+def describe_image_with_cloud(ctx: Any, filename: str, payload: bytes, mime: str = "") -> dict[str, Any] | None:
+    """Send actual image bytes to the configured cloud model. Never invent a description."""
+    if not payload:
+        return None
+    settings = getattr(ctx, "settings", None)
+    if settings is None or not getattr(settings, "llm_configured", False):
+        return None
+    try:
+        from .llm import LLMClient
+    except Exception:
+        return None
+    client = LLMClient(settings)
+    if not client.available:
+        return None
+    import base64
+
+    kind = (mime or "image/jpeg").split(";")[0] or "image/jpeg"
+    b64 = base64.b64encode(payload[:4_000_000]).decode("ascii")
+    content = [
+        {
+            "type": "text",
+            "text": (
+                f"Describe the attached image `{filename}` accurately. "
+                "If you cannot see the pixels, say so. Do not invent objects."
+            ),
+        },
+        {"inlineData": {"mimeType": kind, "data": b64}},
+        {"type": "image_url", "image_url": {"url": f"data:{kind};base64,{b64}"}},
+    ]
+    try:
+        result = client.chat([{"role": "user", "content": content}], [])
+    except Exception:
+        return None
+    text = str(result.get("content") or "").strip()
+    if not text:
+        return None
+    return {
+        "status": "ok",
+        "vision": "cloud",
+        "description": text,
+        "summary": text,
+        "provider": result.get("provider"),
+        "model": result.get("model"),
     }
 
 

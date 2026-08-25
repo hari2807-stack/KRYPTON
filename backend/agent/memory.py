@@ -20,6 +20,34 @@ class MemoryValidationError(ValueError):
 
 VALID_SCOPES = {"user", "project", "session"}
 VALID_SOURCES = {"user", "agent", "system", "workspace", "import"}
+GENERIC_SESSION_TITLES = {
+    "hey",
+    "hi",
+    "hello",
+    "yo",
+    "sup",
+    "hola",
+    "namaste",
+    "ok",
+    "okay",
+    "yes",
+    "no",
+    "hii",
+    "heyy",
+    "hello!",
+    "hey!",
+    "hi!",
+}
+
+
+def _session_title_from_message(content: str) -> str | None:
+    title = (content or "").strip().splitlines()[0][:72].strip()
+    if not title:
+        return None
+    key = title.lower().rstrip(".!?")
+    if key in GENERIC_SESSION_TITLES:
+        return None
+    return title
 
 
 def validate_memory_record(
@@ -294,11 +322,12 @@ class MemoryStore:
                 (now, session_id),
             )
             if role == "user":
-                title = content.strip().splitlines()[0][:72] or "New session"
-                conn.execute(
-                    "UPDATE sessions SET title = ? WHERE id = ? AND (title = 'New session' OR title = '')",
-                    (title, session_id),
-                )
+                title = _session_title_from_message(content)
+                if title:
+                    conn.execute(
+                        "UPDATE sessions SET title = ? WHERE id = ? AND (title = 'New session' OR title = '')",
+                        (title, session_id),
+                    )
             conn.commit()
         return {
             "id": message_id,

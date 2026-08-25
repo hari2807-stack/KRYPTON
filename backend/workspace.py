@@ -4,9 +4,13 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
+
+from .runtime import UNAVAILABLE as PYTHON_UNAVAILABLE
+from .runtime import embedded_android, execute_python_file, which_python
 
 ALLOWED_BINARIES = {
     "ls",
@@ -141,6 +145,20 @@ class Workspace:
         binary = Path(parts[0]).name
         if binary not in ALLOWED_BINARIES:
             raise WorkspaceError(f"Binary not allowed: {binary}")
+        if binary in {"python", "python3"}:
+            resolved = which_python()
+            if resolved:
+                parts = [resolved, *parts[1:]]
+            elif embedded_android() or not shutil.which(binary):
+                rel = parts[1] if len(parts) > 1 else "main.py"
+                extra = parts[2:]
+                result = execute_python_file(self.root, rel, extra, timeout=timeout)
+                result["command"] = command
+                if result.get("binary") is None and not result.get("executed"):
+                    result["stderr"] = result.get("stderr") or PYTHON_UNAVAILABLE
+                return result
+            else:
+                raise WorkspaceError(PYTHON_UNAVAILABLE)
         try:
             completed = subprocess.run(
                 parts,
@@ -151,6 +169,14 @@ class Workspace:
                 check=False,
                 env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
             )
+        except FileNotFoundError as exc:
+            if binary in {"python", "python3"}:
+                rel = parts[1] if len(parts) > 1 else "main.py"
+                extra = parts[2:]
+                result = execute_python_file(self.root, rel, extra, timeout=timeout)
+                result["command"] = command
+                return result
+            raise WorkspaceError(f"{binary} is unavailable on this build.") from exc
         except subprocess.TimeoutExpired as exc:
             raise WorkspaceError("Command timed out") from exc
         return {

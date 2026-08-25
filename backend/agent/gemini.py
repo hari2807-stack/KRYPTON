@@ -217,6 +217,19 @@ def _parts_from_content(content: Any) -> list[dict[str, Any]]:
                     parts.append({"text": str(item["text"])})
                 elif item.get("inline_data") or item.get("inlineData"):
                     parts.append({"inlineData": item.get("inlineData") or item.get("inline_data")})
+                elif item.get("type") == "image_url":
+                    url = ""
+                    image = item.get("image_url")
+                    if isinstance(image, dict):
+                        url = str(image.get("url") or "")
+                    elif isinstance(image, str):
+                        url = image
+                    if url.startswith("data:") and "," in url:
+                        header, data = url.split(",", 1)
+                        mime = "image/jpeg"
+                        if "image/" in header:
+                            mime = header.split(":", 1)[1].split(";", 1)[0] or mime
+                        parts.append({"inlineData": {"mimeType": mime, "data": data}})
         return parts
     text = str(content)
     return [{"text": text}] if text else []
@@ -404,6 +417,11 @@ class GeminiProvider:
             result["streamed"] = False
             result["stream_fallback"] = True
             return result
+        except Exception:
+            result = self.complete(messages, tools)
+            result["streamed"] = False
+            result["stream_fallback"] = True
+            return result
 
     def _complete_with_fallback(
         self,
@@ -534,6 +552,8 @@ class GeminiProvider:
             raise
         except httpx.HTTPError as exc:
             raise LLMError(f"Gemini stream failed: {exc}", kind="network") from exc
+        except RuntimeError as exc:
+            raise LLMError(f"Gemini stream failed: {exc}", kind="error", retryable_model=True) from exc
         if not pieces and not tool_calls:
             raise LLMError("Gemini stream returned no content", kind="error", retryable_model=True)
         return {

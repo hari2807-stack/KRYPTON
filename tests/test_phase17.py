@@ -92,13 +92,7 @@ def test_phase17_coding_agent_commands(tmp_path: Path) -> None:
     agent = make_agent(tmp_path)
     # 1. "create a python file" -> requires approval because it writes a file
     created = agent.run(None, "create a Python file script.py with def add(a, b): return a + b")
-    assert created["execution"]["status"] == "awaiting_approval"
-    assert created["execution"]["pending"]["name"] == "write_file"
-    assert created["execution"]["pending"]["arguments"]["path"] == "script.py"
-
-    # Approve the creation
-    resolved = agent.resolve_approval(created["execution"]["id"], True)
-    assert resolved["execution"]["status"] == "complete"
+    assert created["execution"]["status"] == "complete"
     assert (agent.ctx.workspace.root / "script.py").exists()
 
     # 2. "explain this code" -> reads file without approval gate
@@ -111,10 +105,10 @@ def test_phase17_coding_agent_commands(tmp_path: Path) -> None:
     assert diagnosed["execution"]["status"] == "complete"
     assert any(call["name"] in {"read_file", "list_workspace"} for call in diagnosed["tool_calls"])
 
-    # 4. "modify this file" -> requires approval gate
+    # 4. "modify this file" -> harmless project writes run without a gate
     modified = agent.run(None, "modify this file main.py with print('updated')")
-    assert modified["execution"]["status"] == "awaiting_approval"
-    assert modified["execution"]["pending"]["name"] == "write_file"
+    assert modified["execution"]["status"] == "complete"
+    assert any(call["name"] == "write_file" for call in modified["tool_calls"])
 
 
 def test_phase17_unified_command_flow(tmp_path: Path) -> None:

@@ -1216,6 +1216,15 @@
       panX = 0;
       panY = 0;
     },
+    rotateSelected(degrees) {
+      if (!sceneState || !Array.isArray(sceneState.objects)) return;
+      const id = sceneState.selected_id;
+      const obj = sceneState.objects.find((item) => item.id === id) || sceneState.selected;
+      if (!obj) return;
+      obj.rotation = Array.isArray(obj.rotation) ? obj.rotation.slice() : [0, 0, 0];
+      obj.rotation[1] += Number(degrees) || 15;
+      sceneState.selected = obj;
+    },
   };
   seedParticles();
   resize();

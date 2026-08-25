@@ -335,6 +335,9 @@ class _Handler(BaseHTTPRequestHandler):
         if method == "POST" and path == "/api/scene/select":
             self._send_json(200, api.scene_select(self._read_json().get("target") or ""))
             return True
+        if method == "POST" and path == "/api/scene/edit":
+            self._send_json(200, api.scene_edit(self._read_json()))
+            return True
         if method == "POST" and path == "/api/chat":
             body = self._read_json()
             self._send_json(

@@ -54,10 +54,25 @@ def file_kind(path: str) -> str:
         return "pdf"
     if lower.endswith(".html") or lower.endswith(".htm"):
         return "web"
+    if lower.endswith((".glb", ".gltf", ".obj", ".fbx")):
+        return "model"
     for ext in CODE_EXT:
         if lower.endswith(ext):
             return "code"
     return "other"
+
+
+INTERNAL_FILES = {"readme.md", "notes/inbox.md"}
+INTERNAL_PREFIXES = ("notes/", ".krypton", "tool_meta")
+
+
+def is_internal_path(path: str) -> bool:
+    rel = (path or "").strip().lstrip("/").replace("\\", "/").lower()
+    if not rel:
+        return False
+    if rel in INTERNAL_FILES:
+        return True
+    return any(rel.startswith(prefix) for prefix in INTERNAL_PREFIXES)
 
 
 def exclusive_device_steps(message: str) -> list[dict[str, Any]] | None:

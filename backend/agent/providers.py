@@ -67,10 +67,21 @@ def infer_llm_error_kind(message: str, status_code: int | None = None) -> tuple[
     return "error", False
 
 
+def consume_http_body(response: Any) -> None:
+    """httpx streaming responses raise if .json()/.text are used before read()."""
+    try:
+        consumed = getattr(response, "is_stream_consumed", True)
+        if consumed is False and hasattr(response, "read"):
+            response.read()
+    except Exception:
+        return
+
+
 def raise_for_llm_response(response: Any, *, provider: str) -> None:
     status = int(getattr(response, "status_code", 200) or 200)
     if status < 400:
         return
+    consume_http_body(response)
     body = ""
     try:
         data = response.json()
@@ -84,8 +95,17 @@ def raise_for_llm_response(response: Any, *, provider: str) -> None:
                 body = str(data)[:400]
         else:
             body = str(data)[:400]
+    except RuntimeError:
+        consume_http_body(response)
+        try:
+            body = str(getattr(response, "text", "") or "")[:400]
+        except Exception:
+            body = ""
     except Exception:
-        body = str(getattr(response, "text", "") or "")[:400]
+        try:
+            body = str(getattr(response, "text", "") or "")[:400]
+        except Exception:
+            body = ""
     kind, retryable = infer_llm_error_kind(body or str(status), status)
     detail = body or getattr(response, "reason_phrase", "") or "request failed"
     raise LLMError(
@@ -341,7 +361,7 @@ class OpenAICompatibleProvider:
                 "model": self.settings.llm_model,
                 "streamed": True,
             }
-        except (LLMError, httpx.HTTPError, json.JSONDecodeError):
+        except Exception:
             result = self.complete(messages, tools)
             result["streamed"] = False
             result["stream_fallback"] = True

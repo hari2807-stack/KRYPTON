@@ -107,7 +107,7 @@ def test_phase18_unified_dispatch_text_voice_code_news_3d(tmp_path: Path) -> Non
     code = client.post("/api/chat", json={"message": "create a Python file script.py with def add(a, b): return a + b"})
     assert code.status_code == 200
     assert code.json()["dispatch"]["modality"] == "code"
-    assert code.json()["execution"]["status"] == "awaiting_approval"
+    assert code.json()["execution"]["status"] == "complete"
 
     listed = client.get("/api/dispatch")
     assert listed.status_code == 200

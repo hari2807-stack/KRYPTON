@@ -20,11 +20,11 @@ def make_client(tmp_path: Path) -> TestClient:
 def test_phase26_version(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "27.0.0"
+    assert health["version"] == "28.0.0"
     assert health["version"] == __version__
     gradle = (ROOT / "android/app/build.gradle.kts").read_text(encoding="utf-8")
-    assert "versionCode = 27" in gradle
-    assert 'versionName = "27.0.0"' in gradle
+    assert "versionCode = 28" in gradle
+    assert 'versionName = "28.0.0"' in gradle
 
 
 def test_phase26_api_onboarding_ui_is_in_the_apk_html() -> None:
@@ -35,9 +35,9 @@ def test_phase26_api_onboarding_ui_is_in_the_apk_html() -> None:
     assert 'id="api-setup"' in html
     assert 'id="api-setup-form"' in html
     assert 'name="llm_api_key"' in html
-    assert "Paste API key" in html
+    assert "Paste API Key" in html
     assert "Save &amp; Activate" in html
-    assert "Skip / Local" in html
+    assert "Use Local Mode" in html
     assert 'id="cloud-banner"' in html
     assert "Cloud AI is not configured" in html
     assert 'id="settings-form"' in html
@@ -87,7 +87,7 @@ def test_phase26_invalid_api_is_disabled(tmp_path: Path, monkeypatch) -> None:
         },
     ).json()
     assert failed["ok"] is False
-    assert failed["state"] == "failed"
+    assert failed["state"] == "FAILED"
     assert "401" in failed["message"] or "unauthorized" in failed["message"].lower()
     assert "API is not working. Please provide another API." != failed["message"]
     settings = client.get("/api/settings").json()
