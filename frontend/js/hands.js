@@ -14,6 +14,7 @@
   let pinchActive = false;
   let lastPinch = null;
   let lastTwoHand = null;
+  let lastTwoAngle = null;
   let lastAngle = null;
 
   function dist(a, b) {
@@ -107,6 +108,7 @@
       lastPinch = null;
       lastAngle = null;
       lastTwoHand = null;
+      lastTwoAngle = null;
       emit({ type: "none" });
       return;
     }
@@ -118,13 +120,22 @@
         const a = { x: (left[4].x + left[8].x) / 2, y: (left[4].y + left[8].y) / 2 };
         const b = { x: (right[4].x + right[8].x) / 2, y: (right[4].y + right[8].y) / 2 };
         const gap = dist(a, b);
+        const angle = Math.atan2(b.y - a.y, b.x - a.x);
         if (lastTwoHand != null) {
-          const delta = (lastTwoHand - gap) * 2.4;
+          const delta = (gap - lastTwoHand) * 2.4;
           if (Math.abs(delta) > 0.008) emit({ type: "scale", delta });
         }
+        if (lastTwoAngle != null) {
+          let degrees = ((angle - lastTwoAngle) * 180) / Math.PI;
+          if (degrees > 180) degrees -= 360;
+          if (degrees < -180) degrees += 360;
+          if (Math.abs(degrees) > 6) emit({ type: "rotate", degrees });
+        }
         lastTwoHand = gap;
+        lastTwoAngle = angle;
       } else {
         lastTwoHand = null;
+        lastTwoAngle = null;
       }
       pinchActive = false;
       lastPinch = null;
@@ -132,6 +143,7 @@
       return;
     }
     lastTwoHand = null;
+    lastTwoAngle = null;
     const lm = list[0];
     const pinchDist = dist(lm[4], lm[8]);
     if (pinchDist < PINCH_ON) {
@@ -237,6 +249,7 @@
     pinchActive = false;
     lastPinch = null;
     lastTwoHand = null;
+    lastTwoAngle = null;
     lastAngle = null;
     loop();
   }
@@ -261,6 +274,7 @@
     pinchActive = false;
     lastPinch = null;
     lastTwoHand = null;
+    lastTwoAngle = null;
     lastAngle = null;
   }
 

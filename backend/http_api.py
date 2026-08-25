@@ -98,6 +98,16 @@ class KryptonApi:
             "embedded_runtime": self.embedded,
         }
 
+    def _display_model(self) -> str:
+        settings = self.settings
+        if not settings.llm_configured:
+            return "krypton-local-reasoner"
+        from .agent.gemini import canonicalize_gemini_model, is_gemini_settings
+
+        if is_gemini_settings(settings):
+            return canonicalize_gemini_model(settings.llm_model)
+        return settings.llm_model or "krypton-local-reasoner"
+
     def health(self) -> dict[str, Any]:
         settings = self.settings
         ctx = self.ctx
@@ -107,7 +117,7 @@ class KryptonApi:
             "llm_configured": settings.llm_configured,
             "cloud_state": self._cloud_state(),
             "cloud_state_label": state_label(self._cloud_state()),
-            "model": settings.llm_model if settings.llm_configured else "krypton-local-reasoner",
+            "model": self._display_model(),
             "search_enabled": settings.search_enabled,
             "tools": [tool.name for tool in ctx.tools.list()],
             "streaming": "sse",
@@ -147,7 +157,7 @@ class KryptonApi:
             "name": "KRYPTON",
             "version": __version__,
             "mode": "llm" if settings.llm_configured else "local",
-            "model": settings.llm_model if settings.llm_configured else "krypton-local-reasoner",
+            "model": self._display_model(),
             "search_enabled": settings.search_enabled,
             **self.android_health_flags(),
             "local_inference": local_inference_status(settings),
@@ -166,7 +176,7 @@ class KryptonApi:
         return {
             "version": __version__,
             "mode": "llm" if settings.llm_configured else "local",
-            "model": settings.llm_model if settings.llm_configured else "krypton-local-reasoner",
+            "model": self._display_model(),
             "search_enabled": settings.search_enabled,
             "current_session": sessions[0] if sessions else None,
             "active_task": open_tasks[0] if open_tasks else None,

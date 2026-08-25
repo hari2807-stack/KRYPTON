@@ -13,7 +13,9 @@ from .routing import exclusive_device_steps, remap_planned_steps, remap_step
 from .context_engine import build_operator_context, compact_context_for_llm, context_event_payload
 from .decompose import PlanError, make_subgoal, registered_capabilities, subgoals_from_steps, topological_order
 from .events import make_event, redact, summarize_tool
+from .api_config import friendly_provider_message, state_for_error_kind
 from .llm import LLMClient, LLMError
+from .providers import infer_llm_error_kind
 from .operator import (
     DEFAULT_POLICY,
     action_fingerprint,
@@ -34,6 +36,12 @@ from .verify import verify_subgoal
 
 
 def _friendly_runtime_error(exc: BaseException) -> str:
+    kind = getattr(exc, "kind", None)
+    status = getattr(exc, "status_code", None)
+    if not kind:
+        kind, _retry = infer_llm_error_kind(str(exc), status)
+    if kind in {"quota", "auth", "not_found", "network", "invalid_url", "server"}:
+        return friendly_provider_message(kind, status)
     text = str(exc)
     if "without having called" in text or "streaming response content" in text:
         return (
@@ -41,6 +49,8 @@ def _friendly_runtime_error(exc: BaseException) -> str:
             "Try again, or open Settings and tap Test Connection."
         )
     cleaned = text.replace("KRYPTON hit an unexpected error: ", "").strip()
+    if "HTTP 429" in cleaned or "resource_exhausted" in cleaned.lower() or "quota" in cleaned.lower():
+        return friendly_provider_message("quota", 429)
     if len(cleaned) > 180:
         cleaned = cleaned[:177] + "..."
     return f"I could not complete that request. {cleaned}" if cleaned else "I could not complete that request."
@@ -103,6 +113,27 @@ class KryptonAgent:
                 status=status,
                 execution_id=execution.get("id"),
             )
+
+    def _persist_cloud_state(self, state: str, *, disable: bool = False) -> None:
+        try:
+            saved = self.ctx.settings_file.load()
+            saved["cloud_last_state"] = state
+            if disable:
+                self.ctx.settings.cloud_ai_enabled = False
+                saved["cloud_ai_enabled"] = False
+            self.ctx.settings_file.save(saved)
+        except Exception:
+            return
+
+    def _remember_cloud_failure(self, exc: BaseException) -> None:
+        kind = getattr(exc, "kind", None)
+        status = getattr(exc, "status_code", None)
+        if not kind:
+            kind, _retry = infer_llm_error_kind(str(exc), status)
+        self._persist_cloud_state(state_for_error_kind(kind), disable=kind == "auth")
+
+    def _remember_cloud_success(self) -> None:
+        self._persist_cloud_state("CONNECTED")
 
     def _cancel_requested(self, execution: dict[str, Any]) -> bool:
         execution_id = execution.get("id") or ""
@@ -729,7 +760,8 @@ class KryptonAgent:
                     on_delta=on_delta,
                 )
             except LLMError as exc:
-                last_error = str(exc)
+                last_error = _friendly_runtime_error(exc)
+                self._remember_cloud_failure(exc)
                 self._emit("error", reason=last_error, status="failed")
                 break
             if response.get("stream_fallback"):
@@ -744,6 +776,7 @@ class KryptonAgent:
                 execution["reply"] = content or "I have no additional output."
                 self._set_status(execution, "complete")
                 execution["steps"].append({"stage": "verify", "status": "complete"})
+                self._remember_cloud_success()
                 return {
                     "reply": execution["reply"],
                     "mode": "llm",
@@ -991,7 +1024,8 @@ class KryptonAgent:
         fallback["tool_calls"] = tool_trace + fallback.get("tool_calls", [])
         if last_error:
             fallback["error"] = last_error
-            fallback["reply"] = f"{fallback['reply']}\n\n(LLM unavailable: {last_error})"
+            fallback["reply"] = f"{fallback['reply']}\n\n({last_error})"
+            fallback["cloud_error"] = True
         return fallback
 
     def _execute_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -2056,13 +2090,19 @@ class LocalReasoner:
             elif name == "get_news":
                 items = result.get("items") or []
                 if not items:
-                    result_lines.append(f"- No news articles found for `{result.get('query')}`.")
+                    errors = result.get("errors") or []
+                    extra = f" Trusted feeds could not be reached: {errors[0]}." if errors else " No verified publisher items were returned."
+                    result_lines.append(f"- No verified news articles found for `{result.get('query')}`.{extra}")
                 else:
-                    result_lines.append(f"- News for {result.get('query')}:")
+                    result_lines.append(f"- Official news for {result.get('query')}:")
                     for item in items[:5]:
                         pub = (item.get("published_at") or "").replace("T", " ")[:16]
                         src = item.get("source") or "News"
-                        result_lines.append(f"  • [{src} | {pub}] {item.get('title')} — {item.get('url')}")
+                        snippet = (item.get("snippet") or "").strip()
+                        line = f"  • [{src} | {pub}] {item.get('title')} — {item.get('url')}"
+                        if snippet:
+                            line += f" — {snippet[:160]}"
+                        result_lines.append(line)
             elif name == "display_3d_object":
                 origin = "imported GLB/GLTF" if result.get("imported") else "procedural holographic model"
                 extra = ""
