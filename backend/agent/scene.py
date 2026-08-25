@@ -172,12 +172,12 @@ PART_NAMES = (
 )
 
 CAMERA_VIEWS = {
-    "front": {"yaw": 0.0, "pitch": 0.05, "distance": 3.1},
-    "back": {"yaw": 3.1416, "pitch": 0.05, "distance": 3.1},
-    "side": {"yaw": 1.5708, "pitch": 0.08, "distance": 3.2},
-    "left": {"yaw": -1.5708, "pitch": 0.08, "distance": 3.2},
-    "top": {"yaw": 0.55, "pitch": -1.05, "distance": 4.0},
-    "orbit": {"yaw": 0.55, "pitch": 0.32, "distance": 3.15},
+    "front": {"yaw": 0.0, "pitch": 0.12, "distance": 2.35},
+    "back": {"yaw": 3.1416, "pitch": 0.12, "distance": 2.35},
+    "side": {"yaw": 1.5708, "pitch": 0.14, "distance": 2.45},
+    "left": {"yaw": -1.5708, "pitch": 0.14, "distance": 2.45},
+    "top": {"yaw": 0.55, "pitch": -1.05, "distance": 3.1},
+    "orbit": {"yaw": 0.62, "pitch": 0.28, "distance": 2.4},
 }
 
 DIRECTIONS = {

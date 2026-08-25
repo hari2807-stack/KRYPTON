@@ -214,6 +214,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "apk_foundation": True,
         }
 
+    def display_model() -> str:
+        if not settings.llm_configured:
+            return "krypton-local-reasoner"
+        from .agent.gemini import canonicalize_gemini_model, is_gemini_settings
+
+        if is_gemini_settings(settings):
+            return canonicalize_gemini_model(settings.llm_model)
+        return settings.llm_model or "krypton-local-reasoner"
+
     @app.get("/health")
     def health() -> dict[str, Any]:
         last_state = None
@@ -228,7 +237,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "llm_configured": settings.llm_configured,
             "cloud_state": state,
             "cloud_state_label": state_label(state),
-            "model": settings.llm_model if settings.llm_configured else "krypton-local-reasoner",
+            "model": display_model(),
             "search_enabled": settings.search_enabled,
             "tools": [tool.name for tool in ctx.tools.list()],
             "streaming": "sse",
@@ -268,7 +277,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "name": "KRYPTON",
             "version": __version__,
             "mode": "llm" if settings.llm_configured else "local",
-            "model": settings.llm_model if settings.llm_configured else "krypton-local-reasoner",
+            "model": display_model(),
             "search_enabled": settings.search_enabled,
             **android_health_flags(),
             "local_inference": local_inference_status(settings),
@@ -286,7 +295,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "version": __version__,
             "mode": "llm" if settings.llm_configured else "local",
-            "model": settings.llm_model if settings.llm_configured else "krypton-local-reasoner",
+            "model": display_model(),
             "search_enabled": settings.search_enabled,
             "current_session": sessions[0] if sessions else None,
             "active_task": open_tasks[0] if open_tasks else None,

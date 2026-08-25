@@ -27,13 +27,13 @@ def make_client(tmp_path: Path) -> TestClient:
 def test_phase25_version(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "30.0.0"
+    assert health["version"] == "31.0.0"
     assert health["version"] == __version__
     gradle = (ROOT / "android/app/build.gradle.kts").read_text(encoding="utf-8")
-    assert "versionCode = 30" in gradle
-    assert 'versionName = "30.0.0"' in gradle
+    assert "versionCode = 31" in gradle
+    assert 'versionName = "31.0.0"' in gradle
     workflow = (ROOT / ".github/workflows/build-apk.yml").read_text(encoding="utf-8")
-    assert "krypton-30.0.0-debug.apk" in workflow
+    assert "krypton-31.0.0-debug.apk" in workflow
 
 
 def test_phase25_kind_tokens_do_not_collide() -> None:
@@ -105,5 +105,5 @@ def test_phase25_audio_keystore_and_avatar() -> None:
     assert 'typeHas("car", "vehicle")' in signal
     assert 'typeHas("satellite")' in signal
     assert "nudgeSelected" in signal
-    assert "VERSION 30.0.0" in html
+    assert "VERSION 31.0.0" in html
     assert plan_scene_steps("Create a spacecraft hologram.")[0]["arguments"]["name"] in {"spaceship", "spacecraft"}

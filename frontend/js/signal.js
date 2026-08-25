@@ -100,8 +100,60 @@
     return out;
   }
 
+  function pushCylinder(tri, r, y0, y1, ox = 0, oz = 0, slices = 10) {
+    for (let j = 0; j < slices; j += 1) {
+      const a1 = (j / slices) * Math.PI * 2;
+      const a2 = ((j + 1) / slices) * Math.PI * 2;
+      const x1 = Math.cos(a1) * r + ox;
+      const z1 = Math.sin(a1) * r + oz;
+      const x2 = Math.cos(a2) * r + ox;
+      const z2 = Math.sin(a2) * r + oz;
+      pushTri(tri, x1, y0, z1, x2, y0, z2, x2, y1, z2);
+      pushTri(tri, x1, y0, z1, x2, y1, z2, x1, y1, z1);
+    }
+  }
+
+  function pushCylinderX(tri, r, x0, x1, oy = 0, oz = 0, slices = 12) {
+    for (let j = 0; j < slices; j += 1) {
+      const a1 = (j / slices) * Math.PI * 2;
+      const a2 = ((j + 1) / slices) * Math.PI * 2;
+      const y1 = Math.cos(a1) * r + oy;
+      const z1 = Math.sin(a1) * r + oz;
+      const y2 = Math.cos(a2) * r + oy;
+      const z2 = Math.sin(a2) * r + oz;
+      pushTri(tri, x0, y1, z1, x1, y1, z1, x1, y2, z2);
+      pushTri(tri, x0, y1, z1, x1, y2, z2, x0, y2, z2);
+    }
+  }
+
+  function pushCylinderZ(tri, r, z0, z1, ox = 0, oy = 0, slices = 12) {
+    for (let j = 0; j < slices; j += 1) {
+      const a1 = (j / slices) * Math.PI * 2;
+      const a2 = ((j + 1) / slices) * Math.PI * 2;
+      const x1 = Math.cos(a1) * r + ox;
+      const y1 = Math.sin(a1) * r + oy;
+      const x2 = Math.cos(a2) * r + ox;
+      const y2 = Math.sin(a2) * r + oy;
+      pushTri(tri, x1, y1, z0, x2, y2, z0, x2, y2, z1);
+      pushTri(tri, x1, y1, z0, x2, y2, z1, x1, y1, z1);
+    }
+  }
+
+  function pushConeY(tri, r, y0, y1, ox = 0, oz = 0, slices = 12) {
+    for (let j = 0; j < slices; j += 1) {
+      const a1 = (j / slices) * Math.PI * 2;
+      const a2 = ((j + 1) / slices) * Math.PI * 2;
+      pushTri(
+        tri,
+        ox + Math.cos(a1) * r, y0, oz + Math.sin(a1) * r,
+        ox + Math.cos(a2) * r, y0, oz + Math.sin(a2) * r,
+        ox, y1, oz,
+      );
+    }
+  }
+
   function getProceduralModelGeometry(type, scale = 1.0, color = [0.37, 0.95, 0.66], options = {}) {
-    const s = 0.35 * scale;
+    const s = 1.08 * scale;
     const lines = [];
     const triangles = [];
     const t = type.toLowerCase();
@@ -124,7 +176,6 @@
     }
 
     if (typeHas("train", "locomotive")) {
-      const parts = options.parts || {};
       const isolate = options.isolate;
       const enginePart = parts.engine || {};
       const engineScale = Number(enginePart.scale || 1);
@@ -133,85 +184,66 @@
       const showEngine = (!isolate || isolate === "engine") && (enginePart.visible !== false);
       const showWheels = (!isolate || isolate === "wheels") && (parts.wheels ? parts.wheels.visible !== false : true);
       const showFrontWheels = showWheels && (parts.front_wheels ? parts.front_wheels.visible !== false : true);
-      const cabEdges = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
+      const boilerY = s * 0.1;
       if (showCabin && isolate !== "engine") {
-        const cab = [
-          [-s * 0.8, -s * 0.2, -s * 0.4], [s * 0.2, -s * 0.2, -s * 0.4], [s * 0.2, s * 0.6, -s * 0.4], [-s * 0.8, s * 0.6, -s * 0.4],
-          [-s * 0.8, -s * 0.2, s * 0.4], [s * 0.2, -s * 0.2, s * 0.4], [s * 0.2, s * 0.6, s * 0.4], [-s * 0.8, s * 0.6, s * 0.4],
-        ];
-        cabEdges.forEach(([a, b]) => lines.push(...cab[a], ...cab[b]));
-        pushBox(triangles, -s * 0.8, -s * 0.2, -s * 0.4, s * 0.2, s * 0.6, s * 0.4);
+        pushBox(triangles, -s * 0.68, -s * 0.16, -s * 0.3, s * 0.08, s * 0.58, s * 0.3);
+        pushBoxEdges(lines, -s * 0.68, -s * 0.16, -s * 0.3, s * 0.08, s * 0.58, s * 0.3);
+        pushBox(triangles, -s * 0.72, s * 0.52, -s * 0.34, s * 0.12, s * 0.66, s * 0.34);
+        pushBox(triangles, -s * 0.42, s * 0.2, s * 0.3, -s * 0.12, s * 0.44, s * 0.34);
       }
       if (showEngine) {
         const es = s * engineScale;
-        const nose = futuristic ? 1.55 : 1.2;
-        const boiler = [
-          [s * 0.2, -es * 0.2, -es * 0.35], [s * nose, -es * 0.2, -es * 0.35], [s * nose, es * 0.35, -es * 0.35], [s * 0.2, es * 0.35, -es * 0.35],
-          [s * 0.2, -es * 0.2, es * 0.35], [s * nose, -es * 0.2, es * 0.35], [s * nose, es * 0.35, es * 0.35], [s * 0.2, es * 0.35, es * 0.35],
-        ];
-        cabEdges.forEach(([a, b]) => lines.push(...boiler[a], ...boiler[b]));
-        pushBox(triangles, s * 0.2, -es * 0.2, -es * 0.35, s * nose, es * 0.35, es * 0.35);
+        const nose = futuristic ? s * 1.35 : s * 1.18;
+        pushCylinderX(triangles, es * 0.26, s * 0.04, nose, boilerY, 0, 14);
+        pushSphere(triangles, es * 0.26, nose, boilerY, 0, 7, 9);
+        pushCylinder(triangles, es * 0.07, boilerY + es * 0.22, boilerY + es * 0.62, s * 0.72, 0, 10);
+        pushSphere(triangles, es * 0.1, s * 0.38, boilerY + es * 0.28, 0, 6, 8);
+        pushTri(triangles, nose, -es * 0.08, -es * 0.16, nose + es * 0.28, -es * 0.28, 0, nose, -es * 0.08, es * 0.16);
         if (futuristic) {
-          lines.push(s * nose, es * 0.1, -es * 0.2, s * (nose + 0.35), es * 0.0, 0);
-          lines.push(s * nose, es * 0.1, es * 0.2, s * (nose + 0.35), es * 0.0, 0);
-          lines.push(s * 0.5, es * 0.35, 0, s * 0.5, es * 0.7, 0);
-        } else {
-          lines.push(s * 0.9, es * 0.35, 0, s * 0.9, es * 0.75, 0);
-          lines.push(s * 0.8, es * 0.75, 0, s * 1.0, es * 0.75, 0);
-          lines.push(s * nose, -es * 0.2, -es * 0.35, s * (nose + 0.3), -es * 0.3, 0);
-          lines.push(s * nose, -es * 0.2, es * 0.35, s * (nose + 0.3), -es * 0.3, 0);
+          pushBox(triangles, s * 0.2, boilerY + es * 0.18, -es * 0.08, s * 0.7, boilerY + es * 0.32, es * 0.08);
         }
       }
       const carriages = Number(parts.carriages || 1);
       if (isolate !== "engine") {
         for (let c = 1; c < carriages; c += 1) {
-          const ox = -s * (1.1 * c + 0.9);
-          const box = [
-            [ox - s * 0.5, -s * 0.2, -s * 0.38], [ox + s * 0.5, -s * 0.2, -s * 0.38], [ox + s * 0.5, s * 0.35, -s * 0.38], [ox - s * 0.5, s * 0.35, -s * 0.38],
-            [ox - s * 0.5, -s * 0.2, s * 0.38], [ox + s * 0.5, -s * 0.2, s * 0.38], [ox + s * 0.5, s * 0.35, s * 0.38], [ox - s * 0.5, s * 0.35, s * 0.38],
-          ];
-          cabEdges.forEach(([a, b]) => lines.push(...box[a], ...box[b]));
-          pushBox(triangles, ox - s * 0.5, -s * 0.2, -s * 0.38, ox + s * 0.5, s * 0.35, s * 0.38);
+          const ox = -s * (1.05 * c + 0.85);
+          pushBox(triangles, ox - s * 0.48, -s * 0.16, -s * 0.28, ox + s * 0.48, s * 0.32, s * 0.28);
+          pushBoxEdges(lines, ox - s * 0.48, -s * 0.16, -s * 0.28, ox + s * 0.48, s * 0.32, s * 0.28);
         }
       }
       if (showWheels) {
-        const spin = options.wheelSpin || 0;
-        const xs = showFrontWheels ? [-0.5, 0, 0.6, 1.0] : [-0.5, 0];
+        const wr = s * 0.17;
+        const wy = -s * 0.32;
+        const xs = showFrontWheels ? [-0.42, 0.02, 0.58, 0.98] : [-0.42, 0.02];
         xs.forEach((wx) => {
-          const wr = s * 0.18;
-          const wy = -s * 0.25;
-          [-s * 0.42, s * 0.42].forEach((wz) => {
-            for (let i = 0; i < 6; i++) {
-              const a1 = (i * Math.PI) / 3 + spin;
-              const a2 = ((i + 1) * Math.PI) / 3 + spin;
-              lines.push(wx * s + Math.cos(a1) * wr, wy + Math.sin(a1) * wr, wz, wx * s + Math.cos(a2) * wr, wy + Math.sin(a2) * wr, wz);
-            }
+          [-s * 0.34, s * 0.34].forEach((wz) => {
+            pushCylinderZ(triangles, wr, wz - s * 0.05, wz + s * 0.05, wx * s, wy, 12);
           });
         });
       }
     } else if (typeHas("car", "vehicle")) {
+      const sport = typeHas("sports", "supercar") || /\bsport/.test(t);
       if (partOn("body")) {
-        pushBox(triangles, -s * 0.9, -s * 0.2, -s * 0.45, s * 0.9, s * 0.1, s * 0.45);
-        pushBoxEdges(lines, -s * 0.9, -s * 0.2, -s * 0.45, s * 0.9, s * 0.1, s * 0.45);
+        const top = sport ? s * 0.06 : s * 0.12;
+        pushBox(triangles, -s * 0.95, -s * 0.16, -s * 0.42, s * 0.95, top, s * 0.42);
+        pushBoxEdges(lines, -s * 0.95, -s * 0.16, -s * 0.42, s * 0.95, top, s * 0.42);
+        pushBox(triangles, s * 0.55, -s * 0.12, -s * 0.36, s * 0.98, s * 0.02, s * 0.36);
       }
       if (partOn("roof")) {
         const rs = s * partScale("roof");
-        pushBox(triangles, -s * 0.4, s * 0.1, -s * 0.35, s * 0.3, s * 0.1 + rs * 0.35, s * 0.35);
-        pushBoxEdges(lines, -s * 0.4, s * 0.1, -s * 0.35, s * 0.3, s * 0.1 + rs * 0.35, s * 0.35);
+        const roofH = sport ? rs * 0.2 : rs * 0.34;
+        pushBox(triangles, -s * 0.38, s * 0.08, -s * 0.32, s * 0.28, s * 0.08 + roofH, s * 0.32);
+        pushBoxEdges(lines, -s * 0.38, s * 0.08, -s * 0.32, s * 0.28, s * 0.08 + roofH, s * 0.32);
       }
       if (partOn("engine")) {
-        pushBox(triangles, s * 0.55, -s * 0.18, -s * 0.22, s * 0.88, s * 0.08, s * 0.22);
+        pushBox(triangles, s * 0.58, -s * 0.14, -s * 0.18, s * 0.9, s * 0.04, s * 0.18);
       }
       if (partOn("wheels")) {
-        [-0.55, 0.55].forEach((wx) => {
-          const wr = s * 0.16;
-          const wy = -s * 0.22;
-          [-s * 0.48, s * 0.48].forEach((wz) => {
-            for (let i = 0; i < 6; i++) {
-              const a1 = (i * Math.PI) / 3;
-              const a2 = ((i + 1) * Math.PI) / 3;
-              lines.push(wx * s + Math.cos(a1) * wr, wy + Math.sin(a1) * wr, wz, wx * s + Math.cos(a2) * wr, wy + Math.sin(a2) * wr, wz);
-            }
+        const wr = s * 0.16;
+        const wy = -s * 0.28;
+        [-0.58, 0.58].forEach((wx) => {
+          [-s * 0.44, s * 0.44].forEach((wz) => {
+            pushCylinderZ(triangles, wr, wz - s * 0.05, wz + s * 0.05, wx * s, wy, 12);
           });
         });
       }
@@ -418,25 +450,21 @@
       pushBox(triangles, -s * 0.45, -s * 0.55, -s * 0.45, s * 0.45, s * 0.55, s * 0.45);
     } else if (typeHas("rocket", "missile")) {
       if (partOn("body")) {
-        pushBox(triangles, -s * 0.22, -s * 0.7, -s * 0.22, s * 0.22, s * 0.45, s * 0.22);
-        pushBoxEdges(lines, -s * 0.22, -s * 0.7, -s * 0.22, s * 0.22, s * 0.45, s * 0.22);
+        pushCylinder(triangles, s * 0.18, -s * 0.72, s * 0.4, 0, 0, 14);
       }
       if (partOn("nose")) {
-        lines.push(0, s * 0.45, 0, 0, s * 1.05, 0);
-        lines.push(-s * 0.22, s * 0.45, 0, 0, s * 1.05, 0);
-        lines.push(s * 0.22, s * 0.45, 0, 0, s * 1.05, 0);
-        lines.push(0, s * 0.45, -s * 0.22, 0, s * 1.05, 0);
-        lines.push(0, s * 0.45, s * 0.22, 0, s * 1.05, 0);
-        triangles.push(-s * 0.22, s * 0.45, 0, s * 0.22, s * 0.45, 0, 0, s * 1.05, 0);
-        triangles.push(0, s * 0.45, -s * 0.22, 0, s * 0.45, s * 0.22, 0, s * 1.05, 0);
+        pushConeY(triangles, s * 0.18, s * 0.4, s * 1.08, 0, 0, 12);
       }
       if (partOn("fins") || partOn("wings")) {
         const fs = s * partScale("wings") * partScale("fins");
-        pushBox(triangles, -fs * 0.7, -s * 0.65, -s * 0.04, fs * 0.7, -s * 0.2, s * 0.04);
-        pushBoxEdges(lines, -fs * 0.7, -s * 0.65, -s * 0.04, fs * 0.7, -s * 0.2, s * 0.04);
+        pushTri(triangles, 0, -s * 0.62, 0, -fs * 0.55, -s * 0.72, 0, -fs * 0.12, -s * 0.18, 0);
+        pushTri(triangles, 0, -s * 0.62, 0, fs * 0.55, -s * 0.72, 0, fs * 0.12, -s * 0.18, 0);
+        pushTri(triangles, 0, -s * 0.62, 0, 0, -s * 0.72, -fs * 0.55, 0, -s * 0.18, -fs * 0.12);
+        pushTri(triangles, 0, -s * 0.62, 0, 0, -s * 0.72, fs * 0.55, 0, -s * 0.18, fs * 0.12);
       }
       if (partOn("engine")) {
-        pushBox(triangles, -s * 0.16, -s * 0.95, -s * 0.16, s * 0.16, -s * 0.7, s * 0.16);
+        pushCylinder(triangles, s * 0.14, -s * 0.92, -s * 0.72);
+        pushSphere(triangles, s * 0.1, 0, -s * 0.96, 0, 5, 7);
       }
     } else if (typeHas("house", "home", "cottage")) {
       if (partOn("walls")) {
@@ -521,6 +549,17 @@
         pushSphere(triangles, s * 0.1, p[0] * s, p[1] * s, p[2] * s, 5, 7);
         lines.push(0, 0, 0, p[0] * s, p[1] * s, p[2] * s);
       });
+    } else if (typeHas("drone", "quadcopter", "uav")) {
+      pushBox(triangles, -s * 0.28, -s * 0.06, -s * 0.18, s * 0.28, s * 0.12, s * 0.18);
+      pushBoxEdges(lines, -s * 0.28, -s * 0.06, -s * 0.18, s * 0.28, s * 0.12, s * 0.18);
+      pushSphere(triangles, s * 0.08, 0, s * 0.16, s * 0.12, 5, 7);
+      [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([sx, sz]) => {
+        const ax = sx * s * 0.55;
+        const az = sz * s * 0.55;
+        pushBox(triangles, ax - s * 0.04, s * 0.02, az - s * 0.04, ax + s * 0.04, s * 0.08, az + s * 0.04);
+        pushCylinder(triangles, s * 0.22, s * 0.08, s * 0.1, ax, az, 10);
+        lines.push(0, s * 0.04, 0, ax, s * 0.06, az);
+      });
     } else if (typeHas("satellite")) {
       pushBox(triangles, -s * 0.22, -s * 0.18, -s * 0.18, s * 0.22, s * 0.18, s * 0.18);
       pushBoxEdges(lines, -s * 0.22, -s * 0.18, -s * 0.18, s * 0.22, s * 0.18, s * 0.18);
@@ -583,11 +622,22 @@
   }
 
   function applyScene(snapshot) {
+    const keep = handLock && sceneState ? sceneState.objects : null;
+    const selectedId = handLock && sceneState ? sceneState.selected_id : null;
     sceneState = snapshot && typeof snapshot === "object" ? snapshot : null;
-    if (sceneState && sceneState.camera) {
+    if (keep && sceneState && Array.isArray(sceneState.objects)) {
+      sceneState.objects = sceneState.objects.map((obj) => {
+        const local = keep.find((item) => item.id === obj.id);
+        if (!local) return obj;
+        return { ...obj, position: local.position, rotation: local.rotation, scale: local.scale };
+      });
+      if (selectedId) sceneState.selected_id = selectedId;
+    }
+    if (!handLock && sceneState && sceneState.camera) {
       if (typeof sceneState.camera.yaw === "number") yaw = sceneState.camera.yaw;
       if (typeof sceneState.camera.pitch === "number") pitch = sceneState.camera.pitch;
       if (typeof sceneState.camera.distance === "number") distance = sceneState.camera.distance;
+      fitCameraToScene();
     }
     if (sceneState && sceneState.selected) {
       const sel = sceneState.selected;
@@ -604,9 +654,9 @@
   let particles = [];
   let nodes = [];
   let selected = 0;
-  let yaw = 0.55;
-  let pitch = 0.32;
-  let distance = 3.15;
+  let yaw = 0.62;
+  let pitch = 0.28;
+  let distance = 2.4;
   let dragging = false;
   let lastX = 0;
   let lastY = 0;
@@ -614,10 +664,12 @@
   let pulse = 0;
   let activityLevel = 0.25;
   let panX = 0;
-  let panY = 0;
+  let panY = 0.08;
   let panning = false;
   let downX = 0;
   let downY = 0;
+  let handLock = false;
+  let lastFitKey = "";
   const mobile = Math.min(window.innerWidth, window.innerHeight) < 720 || window.matchMedia("(pointer: coarse)").matches;
   function detectQuality() {
     const mem = Number(navigator.deviceMemory || (mobile ? 3 : 8));
@@ -907,15 +959,17 @@
       const lx = (dir[0] / llen) * 1.65;
       const ly = (dir[1] / llen) * 1.65;
       const lz = (dir[2] / llen) * 1.65;
-      const grid = 1.05;
-      if (effectsEnabled) {
-      for (let g = -1; g <= 1; g += 1) {
-        const t = g * 0.52;
-        linePos.push(-grid, -0.72, t, grid, -0.72, t);
-        lineCol.push(0.06, 0.14, 0.18, 0.06, 0.14, 0.18);
-        linePos.push(t, -0.72, -grid, t, -0.72, grid);
-        lineCol.push(0.06, 0.14, 0.18, 0.06, 0.14, 0.18);
+      const grid = 2.6;
+      const gy = -0.52;
+      for (let g = -4; g <= 4; g += 1) {
+        const t = g * 0.58;
+        const fade = 0.06 + (1 - Math.abs(g) / 4) * 0.1;
+        linePos.push(-grid, gy, t, grid, gy, t);
+        lineCol.push(fade, fade * 1.6, fade * 2, fade, fade * 1.6, fade * 2);
+        linePos.push(t, gy, -grid, t, gy, grid);
+        lineCol.push(fade, fade * 1.6, fade * 2, fade, fade * 1.6, fade * 2);
       }
+      if (effectsEnabled) {
       linePos.push(lx, ly, lz, 0, 0.2, 0);
       lineCol.push(1, 0.92, 0.62, 0.35, 0.28, 0.12);
       linePos.push(lx - 0.08, ly, lz, lx + 0.08, ly, lz, lx, ly - 0.08, lz, lx, ly + 0.08, lz);
@@ -1210,11 +1264,13 @@
       distance = Math.min(7.5, Math.max(1.7, distance + delta));
     },
     resetView() {
-      yaw = 0.55;
-      pitch = 0.32;
-      distance = 3.15;
+      yaw = 0.62;
+      pitch = 0.28;
+      distance = 2.4;
       panX = 0;
-      panY = 0;
+      panY = 0.08;
+      lastFitKey = "";
+      fitCameraToScene();
     },
     rotateSelected(degrees) {
       if (!sceneState || !Array.isArray(sceneState.objects)) return;
@@ -1225,7 +1281,37 @@
       obj.rotation[1] += Number(degrees) || 15;
       sceneState.selected = obj;
     },
+    setHandLock(on) {
+      handLock = !!on;
+    },
+    getSelectedPose() {
+      if (!sceneState || !Array.isArray(sceneState.objects)) return null;
+      const obj = sceneState.objects.find((item) => item.id === sceneState.selected_id) || sceneState.selected;
+      if (!obj) return null;
+      return {
+        id: obj.id,
+        position: Array.isArray(obj.position) ? obj.position.slice() : [0, 0, 0],
+        rotation: Array.isArray(obj.rotation) ? obj.rotation.slice() : [0, 0, 0],
+        scale: Array.isArray(obj.scale) ? obj.scale.slice() : [1, 1, 1],
+      };
+    },
   };
+  function fitCameraToScene() {
+    const objects = (sceneState && sceneState.objects) || [];
+    if (!objects.length) {
+      distance = 2.25;
+      panY = 0.06;
+      return;
+    }
+    const key = `${sceneState.selected_id || ""}:${objects.length}:${sceneState.revision || 0}`;
+    if (key === lastFitKey) return;
+    lastFitKey = key;
+    const obj = objects.find((item) => item.id === sceneState.selected_id) || objects[0];
+    const sc = Array.isArray(obj.scale) ? Math.max(...obj.scale.map((n) => Math.abs(Number(n) || 1))) : Number(obj.scale) || 1;
+    distance = Math.min(4.8, Math.max(1.85, 2.05 * sc + 0.35));
+    panY = 0.08;
+    panX = 0;
+  }
   seedParticles();
   resize();
   updateHud();

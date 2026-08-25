@@ -467,7 +467,7 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             )
         return {"status": "ok", "query": query, "results": results}
 
-    def get_news(query: str = "artificial intelligence", limit: int = 5) -> dict[str, Any]:
+    def get_news(query: str = "top stories", limit: int = 5) -> dict[str, Any]:
         data = fetch_research(query, timeout=ctx.settings.request_timeout_seconds)
         items = data.get("items") or []
         limit = max(1, min(int(limit or 5), 10))
@@ -477,6 +477,7 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             "items": items[:limit],
             "count": len(items[:limit]),
             "errors": data.get("errors", []),
+            "source_kind": data.get("source_kind") or "trusted-rss",
         }
 
     def read_webpage(url: str) -> dict[str, Any]:

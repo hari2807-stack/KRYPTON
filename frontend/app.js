@@ -485,12 +485,12 @@ function setAvatarState(st) {
   if (stage) stage.className = `avatar-stage avatar-${st}`;
   if (els.avatarState) els.avatarState.textContent = st === "idle" ? "ready" : st;
   const map = {
-    idle: "Ready",
+    idle: "READY",
     thinking: "WORKING",
-    listening: "Listening",
-    speaking: "Speaking",
+    listening: "LISTENING",
+    speaking: "SPEAKING",
     working: "WORKING",
-    error: "Ready",
+    error: "ERROR",
     searching: "SEARCHING",
     generating: "GENERATING",
     building: "BUILDING",
@@ -503,23 +503,29 @@ function setAvatarState(st) {
 
 function setAiChrome(label) {
   const listen = document.getElementById("state-listening");
-  const think = document.getElementById("state-thinking");
+  const ready = document.getElementById("state-ready");
+  const working = document.getElementById("state-working") || document.getElementById("state-thinking");
   const speak = document.getElementById("state-speaking");
-  [listen, think, speak].forEach((el) => el && el.classList.remove("active"));
-  if (label === "Listening" && listen) {
-    listen.classList.add("active");
+  const error = document.getElementById("state-error");
+  const detail = document.getElementById("state-detail");
+  [listen, ready, working, speak, error].forEach((el) => el && el.classList.remove("active"));
+  const workLabels = ["WORKING", "SEARCHING", "GENERATING", "BUILDING", "WRITING", "RUNNING", "READING", "PREVIEW", "OPENING", "CALCULATING"];
+  const text = String(label || "READY").toUpperCase();
+  if (detail) {
+    const cloud = state.cloudState;
+    const cloudBit = cloud === "CONNECTED" ? "CLOUD AI CONNECTED" : (cloud === "RATE_LIMITED" ? "RATE LIMITED" : (cloud === "AUTH_ERROR" ? "AUTH ERROR" : (cloud === "NETWORK_ERROR" ? "NETWORK ERROR" : (cloud === "MODEL_ERROR" ? "MODEL ERROR" : "LOCAL"))));
+    detail.textContent = text === "READY" || text === "LISTENING" || text === "SPEAKING" ? cloudBit : text;
+  }
+  if ((text === "LISTENING") && listen) { listen.classList.add("active"); return; }
+  if (text === "SPEAKING" && speak) { speak.classList.add("active"); return; }
+  if (text === "ERROR" && error) { error.classList.add("active"); return; }
+  if (workLabels.includes(text) && working) {
+    working.classList.add("active");
+    working.textContent = text === "WORKING" ? "WORKING" : text;
     return;
   }
-  if (label === "Speaking" && speak) {
-    speak.classList.add("active");
-    return;
-  }
-  if (think) {
-    think.classList.add("active");
-    const keep = ["Ready", "WORKING", "SEARCHING", "GENERATING", "BUILDING", "WRITING", "RUNNING", "READING", "PREVIEW", "OPENING", "CALCULATING"];
-    if (keep.includes(label)) think.textContent = label;
-    else think.textContent = label === "Thinking" ? "WORKING" : (label || "Ready");
-  }
+  if (working) working.textContent = "WORKING";
+  if (ready) ready.classList.add("active");
 }
 
 const TITLES = {
@@ -598,6 +604,9 @@ function setView(name, fromHash) {
   const widget = document.getElementById("system-widget");
   if (widget) widget.hidden = true;
   closeRail();
+  if (name !== "signal" && state.handOn) {
+    toggleHandControl();
+  }
   const loaders = {
     command: renderCommand,
     workspace: renderWorkspace,
@@ -1479,6 +1488,7 @@ async function loadHealth() {
     }
     if (sysAi) sysAi.textContent = labels[state.cloudState] || "";
     setCloudBanner(state.cloudState !== "NOT_CONFIGURED");
+    setAiChrome((document.getElementById("jarvis-avatar-state") || {}).textContent === "ready" ? "READY" : (state.avatarState || "READY").toUpperCase());
     if (state.cloudState === "CONNECTED") showApiSetup(false);
     updateSystemWidget();
     els.tools.innerHTML = "";
@@ -2278,23 +2288,35 @@ async function renderCode() {
     ? (isPdfPath(state.filePath)
       ? `<iframe class="file-viewer" title="Document" src="${mediaSrc}"></iframe>`
       : `<img class="file-viewer" alt="" src="${mediaSrc}" />`)
-    : `<textarea id="editor" class="editor" spellcheck="false"></textarea>`;
+    : `<div class="editor-wrap"><pre id="line-gutter" class="line-gutter" aria-hidden="true">1</pre><textarea id="editor" class="editor" spellcheck="false"></textarea></div>`;
   root.innerHTML = `
     <div class="code-workspace">
+      <div class="code-toolbar">
+        <div class="code-tabs">${(state.tabs || [state.filePath]).map((path) => `<button class="code-tab${path === state.filePath ? " active" : ""}" data-tab="${escapeHtml(path)}" type="button">${escapeHtml((path || "").split("/").pop())}</button>`).join("")}</div>
+        <div class="code-actions">
+          <button id="run-file" type="button">Run</button>
+          <button id="test-file" type="button">Test</button>
+          <button id="preview-file" type="button">Preview</button>
+          <button id="save-file" type="button">Save</button>
+          <button id="format-file" type="button">Format</button>
+          <button id="find-file" type="button">Find</button>
+          <button id="stop-preview" type="button">Stop</button>
+          <button id="export-file" type="button">Export</button>
+          <button id="delete-file" type="button">Delete</button>
+        </div>
+      </div>
       <div class="code-instruction">
-        <label class="field">AI instruction
-          <textarea id="code-ask" placeholder="Create a Python calculator."></textarea>
-        </label>
+        <input id="code-ask" placeholder="Create a Python calculator." />
         <button id="ai-file" type="button">Ask KRYPTON</button>
       </div>
       <div id="code-status" class="code-status"${state.codingStatus ? "" : " hidden"}>${escapeHtml(state.codingStatus || "")}</div>
       <div class="code-layout ${showPreview ? "has-preview" : "no-preview"}">
         <div class="file-list">
-          <h2>Project</h2>
+          <h2>Explorer</h2>
           ${codeFiles.map((file) => `<div class="file-item${file.path === state.filePath ? " active" : ""}" data-path="${escapeHtml(file.path)}" data-kind="${file.kind}">${escapeHtml(file.name || file.path.split("/").pop())}</div>`).join("") || '<p class="muted">Ask KRYPTON to create a project.</p>'}
           <form id="new-file" class="split-form">
             <input id="new-path" placeholder="new file.py" />
-            <button type="submit">Create</button>
+            <button type="submit">New</button>
           </form>
         </div>
         <div class="editor-pane">
@@ -2306,31 +2328,50 @@ async function renderCode() {
           <iframe id="live-preview" title="Live preview" sandbox="allow-scripts allow-same-origin"></iframe>
         </div>
       </div>
-      <div class="code-actions">
-        <button id="run-file" type="button">Run</button>
-        <button id="test-file" type="button">Test</button>
-        <button id="preview-file" type="button">Preview</button>
-        <button id="save-file" type="button">Save</button>
-        <button id="stop-preview" type="button">Stop</button>
-        <button id="export-file" type="button">Export</button>
-        <button id="delete-file" type="button">Delete</button>
-      </div>
       <pre id="term-out" class="term" hidden></pre>
     </div>`;
   const editor = document.getElementById("editor");
+  const gutter = document.getElementById("line-gutter");
+  const syncGutter = () => {
+    if (!editor || !gutter) return;
+    const count = Math.max(1, String(editor.value || "").split("\n").length);
+    gutter.textContent = Array.from({ length: count }, (_, i) => String(i + 1)).join("\n");
+    gutter.scrollTop = editor.scrollTop;
+  };
   if (editor) {
     editor.value = content || "";
+    syncGutter();
+    let autosaveTimer = 0;
     editor.oninput = () => {
       state.dirty[state.filePath] = true;
       state.buffers[state.filePath] = editor.value;
       const meta = root.querySelector(".editor-meta");
       if (meta) meta.textContent = `${state.filePath} · unsaved`;
+      syncGutter();
+      window.clearTimeout(autosaveTimer);
+      autosaveTimer = window.setTimeout(async () => {
+        try {
+          await api("/api/workspace/file", { method: "PUT", body: JSON.stringify({ path: state.filePath, content: editor.value }) });
+          state.dirty[state.filePath] = false;
+          if (meta) meta.textContent = `${state.filePath} · saved`;
+        } catch (_err) {}
+      }, 1400);
+    };
+    editor.onscroll = syncGutter;
+    editor.onkeydown = (event) => {
+      if (event.key === "Tab") {
+        event.preventDefault();
+        const start = editor.selectionStart;
+        const end = editor.selectionEnd;
+        editor.setRangeText("    ", start, end, "end");
+        editor.dispatchEvent(new Event("input"));
+      }
     };
   }
   root.querySelectorAll(".file-item").forEach((item) => {
     item.onclick = () => openFile(item.dataset.path, item.dataset.kind);
   });
-  root.querySelectorAll(".tab").forEach((tab) => {
+  root.querySelectorAll(".code-tab").forEach((tab) => {
     tab.onclick = (event) => {
       if (event.target.dataset.close) return;
       openFile(tab.dataset.tab, "file");
@@ -2407,8 +2448,30 @@ async function renderCode() {
     const frame = document.getElementById("live-preview");
     if (frame) frame.srcdoc = "<p style='padding:16px;font-family:sans-serif'>Preview stopped.</p>";
   };
+  const formatBtn = document.getElementById("format-file");
+  if (formatBtn) formatBtn.onclick = () => {
+    if (!editor) return;
+    const formatted = editor.value.replace(/\t/g, "    ").replace(/[ \t]+$/gm, "").replace(/\s*$/, "\n");
+    editor.value = formatted;
+    editor.dispatchEvent(new Event("input"));
+  };
+  const findBtn = document.getElementById("find-file");
+  if (findBtn) findBtn.onclick = () => {
+    if (!editor) return;
+    const query = window.prompt("Find in file");
+    if (!query) return;
+    const idx = editor.value.indexOf(query);
+    if (idx < 0) {
+      setCodingStatus("No match.");
+      return;
+    }
+    editor.focus();
+    editor.setSelectionRange(idx, idx + query.length);
+    setCodingStatus("");
+  };
   const exportBtn = document.getElementById("export-file");
   if (exportBtn) exportBtn.onclick = () => {
+    if (!editor) return;
     const blob = new Blob([editor.value], { type: "text/plain" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
@@ -2510,14 +2573,14 @@ function updateLivePreview(files) {
   frame.srcdoc = doc;
 }
 
-async function renderPulse(query = "artificial intelligence") {
+async function renderPulse(query = "top stories") {
   const root = document.getElementById("view-pulse");
   root.innerHTML = `<p class="muted">Loading live sources…</p>`;
   try {
     const data = await api(`/api/news?q=${encodeURIComponent(query)}`);
     const items = data.items || [];
     root.innerHTML = `
-      <div class="panel-head"><h2>Pulse</h2><span class="muted">${escapeHtml(data.status)}${(data.errors || []).length ? " · fallback used" : ""}</span></div>
+      <div class="panel-head"><h2>Official news</h2><span class="muted">${escapeHtml(data.status)}${(data.errors || []).length ? " · some feeds unreachable" : " · BBC / NPR / NASA / Guardian / Reuters / GOV.UK"}</span></div>
       <form id="pulse-form" class="split-form">
         <input id="pulse-q" value="${escapeHtml(query)}" />
         <button type="submit">Search</button>
@@ -2594,7 +2657,7 @@ async function renderPulse(query = "artificial intelligence") {
     };
     document.getElementById("pulse-refresh").onclick = () => renderPulse(document.getElementById("pulse-q").value.trim());
   } catch (error) {
-    root.innerHTML = `<div class="panel"><h2>Pulse unavailable</h2><p class="muted">Research feed failed: ${escapeHtml(error.message)}. Check network access to Hacker News / Wikipedia.</p></div>`;
+    root.innerHTML = `<div class="panel"><h2>Official news unavailable</h2><p class="muted">Trusted feeds could not be reached: ${escapeHtml(error.message)}. No headlines were invented.</p></div>`;
   }
 }
 
@@ -3427,10 +3490,13 @@ function bindProductionChrome() {
     if (state.handOn && window.KryptonHands) {
       window.KryptonHands.stop();
       state.handOn = false;
+      if (window.KryptonSignal && window.KryptonSignal.setHandLock) window.KryptonSignal.setHandLock(false);
       const video = document.getElementById("hand-video");
       if (video) video.hidden = true;
       const btn = document.getElementById("hand-toggle");
       if (btn) btn.textContent = "Hand Control";
+      const status = document.getElementById("hand-status");
+      if (status) status.textContent = "HAND TRACKING: OFF";
     }
     if (VoiceProvider && VoiceProvider.stopSpeaking) VoiceProvider.stopSpeaking();
   };
@@ -3526,7 +3592,8 @@ async function toggleHandControl() {
     state.handOn = false;
     if (window.KryptonHands) window.KryptonHands.stop();
     if (video) video.hidden = true;
-    if (status) status.textContent = "Hand control is off.";
+    if (status) status.textContent = "HAND TRACKING: OFF";
+    if (window.KryptonSignal && window.KryptonSignal.setHandLock) window.KryptonSignal.setHandLock(false);
     if (btn) btn.textContent = "Hand Control";
     return;
   }
@@ -3535,27 +3602,51 @@ async function toggleHandControl() {
     return;
   }
   if (status) status.textContent = "Requesting camera permission for hand tracking…";
+  let lastPersist = 0;
+  const persistPose = async () => {
+    if (!window.KryptonSignal || !window.KryptonSignal.getSelectedPose) return;
+    const pose = window.KryptonSignal.getSelectedPose();
+    if (!pose) return;
+    try {
+      await api("/api/scene/edit", { method: "POST", body: JSON.stringify({ op: "transform", target: pose.id, position: pose.position, rotation: pose.rotation, scale: pose.scale }) });
+    } catch (_err) {}
+  };
+  const setHandHud = (gesture) => {
+    if (!status) return;
+    status.textContent = `HAND TRACKING: ON · GESTURE: ${gesture}`;
+  };
   try {
     await window.KryptonHands.start({
       video,
       onGesture(gesture) {
         if (!window.KryptonSignal) return;
+        if (window.KryptonSignal.setHandLock) window.KryptonSignal.setHandLock(true);
         if (gesture.type === "pinch-drag") {
           if (window.KryptonSignal.nudgeSelected) window.KryptonSignal.nudgeSelected(gesture.dx || 0, gesture.dy || 0);
-          else window.KryptonSignal.orbit(gesture.dx || 0, gesture.dy || 0);
-        }
-        if (gesture.type === "scale") {
+          setHandHud("MOVE");
+        } else if (gesture.type === "scale") {
           if (window.KryptonSignal.scaleSelected) window.KryptonSignal.scaleSelected(gesture.delta || 0);
-          else window.KryptonSignal.zoom(gesture.delta || 0);
-        }
-        if (gesture.type === "pinch" && window.KryptonSignal.onPickObject) {
-          /* pinch starts a grab; selection happens on pick */
-        }
-        if (gesture.type === "rotate" && window.KryptonSignal.rotateSelected) {
+          setHandHud("SCALE");
+        } else if (gesture.type === "pinch") {
+          setHandHud("PINCH");
+        } else if (gesture.type === "rotate" && window.KryptonSignal.rotateSelected) {
           window.KryptonSignal.rotateSelected(gesture.degrees || 0);
+          setHandHud("ROTATE");
+        } else if (gesture.type === "open") {
+          setHandHud("NONE");
+        } else if (gesture.type === "release") {
+          setHandHud("NONE");
+          persistPose().then(() => {
+            if (window.KryptonSignal.setHandLock) window.KryptonSignal.setHandLock(false);
+          });
+          return;
         }
-        if (gesture.type === "release") {
-          /* grab ended */
+        if (gesture.type === "pinch-drag" || gesture.type === "scale" || gesture.type === "rotate") {
+          const now = Date.now();
+          if (now - lastPersist > 280) {
+            lastPersist = now;
+            persistPose();
+          }
         }
       },
       onError(message) {
@@ -3565,7 +3656,7 @@ async function toggleHandControl() {
     });
     state.handOn = true;
     if (video) video.hidden = false;
-    if (status) status.textContent = "Hand control is on. Pinch to grab, pinch+move to move, two-hand pinch to scale, twist to rotate.";
+    if (status) status.textContent = "HAND TRACKING: ON · GESTURE: NONE";
     if (btn) btn.textContent = "Hand Control On";
   } catch (error) {
     if (status) status.textContent = error.message || "Hand tracking could not start.";

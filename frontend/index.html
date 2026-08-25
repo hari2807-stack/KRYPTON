@@ -6,7 +6,7 @@
     <meta name="description" content="KRYPTON personal AI assistant" />
     <title>KRYPTON</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/assets/styles.css?v=30.0.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=31.0.0" />
   </head>
   <body>
     <div id="startup" class="startup" role="dialog" aria-label="KRYPTON startup">
@@ -126,10 +126,15 @@
       <div class="shell">
         <header class="statebar">
           <button id="menu-toggle" class="icon-btn" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="rail">☰</button>
-          <div class="ai-states" aria-live="polite">
-            <span id="state-listening">Listening</span>
-            <span id="state-thinking" class="active">Ready</span>
-            <span id="state-speaking">Speaking</span>
+          <div class="ai-state-wrap">
+          <div class="ai-states" id="krypton-states" aria-live="polite">
+            <span id="state-listening">LISTENING</span>
+            <span id="state-ready" class="active">READY</span>
+            <span id="state-working">WORKING</span>
+            <span id="state-speaking">SPEAKING</span>
+            <span id="state-error">ERROR</span>
+          </div>
+          <div id="state-detail" class="state-detail">LOCAL</div>
           </div>
           <div class="top-meta">
             <span id="health-dot" class="dot">connecting</span>
@@ -157,7 +162,7 @@
                   <span id="jarvis-avatar-state" class="avatar-state-text">ready</span>
                 </div>
                 <aside class="version-card glass">
-                  <div>VERSION 30.0.0</div>
+                  <div>VERSION 31.0.0</div>
                   <div>MODEL: <span id="model-name">KRYPTON CORE</span></div>
                   <div>STATUS: <b id="ai-status">NOT CONFIGURED</b></div>
                 </aside>
@@ -192,7 +197,7 @@
             <section id="view-signal" class="view" data-view="signal">
               <div class="studio-head">
                 <h2>KRYPTON 3D</h2>
-                <p class="muted">Ask KRYPTON to create a model, then use the tools below.</p>
+                <p class="muted">Large viewport · orbit/pan/zoom · pinch to grab the selected hologram.</p>
               </div>
               <div class="studio-toolbar compact">
                 <button data-scene="create" type="button">Create</button>
@@ -319,7 +324,7 @@
                 <h2>Appearance</h2>
                 <label class="field check"><input name="reduce_motion" type="checkbox" /> Reduce motion</label>
                 <h2>About</h2>
-                <p class="muted">KRYPTON 30.0.0. API keys stay in Android Keystore-backed storage and are never packed into the APK.</p>
+                <p class="muted">KRYPTON 31.0.0. API keys stay in Android Keystore-backed storage and are never packed into the APK.</p>
                 <h2>Developer</h2>
                 <label class="field check"><input name="developer_mode" type="checkbox" /> Developer Mode (diagnostics)</label>
                 <div id="developer-extra" hidden>
@@ -387,8 +392,8 @@
     <button id="voice-input-btn" type="button" hidden>Voice</button>
     <button id="voice-output-btn" type="button" hidden>TTS</button>
 
-    <script src="/assets/js/signal.js?v=30.0.0"></script>
-    <script src="/assets/js/hands.js?v=30.0.0"></script>
-    <script src="/assets/app.js?v=30.0.0"></script>
+    <script src="/assets/js/signal.js?v=31.0.0"></script>
+    <script src="/assets/js/hands.js?v=31.0.0"></script>
+    <script src="/assets/app.js?v=31.0.0"></script>
   </body>
 </html>
