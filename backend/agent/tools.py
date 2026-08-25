@@ -531,7 +531,7 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
 
         from pathlib import Path
 
-        from ..runtime import PYTHON_UNAVAILABLE, execute_python_file, which_python
+        from ..runtime import PYTHON_UNAVAILABLE, embedded_android, execute_python_file, which_python
 
         rel = (path or "main.py").strip().lstrip("/")
         extra: list[str] = []
@@ -541,7 +541,7 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
                 extra = shlex.split(raw_args)
             except ValueError:
                 extra = [raw_args]
-        binary = which_python()
+        binary = None if embedded_android() else which_python()
         if binary:
             tokens = [rel, *extra]
             command = " ".join(shlex.quote(token) for token in tokens)

@@ -190,6 +190,10 @@
         pushBoxEdges(lines, -s * 0.68, -s * 0.16, -s * 0.3, s * 0.08, s * 0.58, s * 0.3);
         pushBox(triangles, -s * 0.72, s * 0.52, -s * 0.34, s * 0.12, s * 0.66, s * 0.34);
         pushBox(triangles, -s * 0.42, s * 0.2, s * 0.3, -s * 0.12, s * 0.44, s * 0.34);
+        [[-0.52, 0.08], [-0.32, 0.28], [-0.12, 0.08]].forEach(([x0, x1]) => {
+          pushBox(triangles, x0 * s, s * 0.18, s * 0.3, x1 * s, s * 0.42, s * 0.33);
+        });
+        pushBox(triangles, -s * 0.55, -s * 0.02, s * 0.3, -s * 0.38, s * 0.14, s * 0.33);
       }
       if (showEngine) {
         const es = s * engineScale;
@@ -228,12 +232,20 @@
         pushBox(triangles, -s * 0.95, -s * 0.16, -s * 0.42, s * 0.95, top, s * 0.42);
         pushBoxEdges(lines, -s * 0.95, -s * 0.16, -s * 0.42, s * 0.95, top, s * 0.42);
         pushBox(triangles, s * 0.55, -s * 0.12, -s * 0.36, s * 0.98, s * 0.02, s * 0.36);
+        pushBox(triangles, s * 0.78, -s * 0.08, -s * 0.28, s * 1.02, s * 0.0, -s * 0.12);
+        pushBox(triangles, s * 0.78, -s * 0.08, s * 0.12, s * 1.02, s * 0.0, s * 0.28);
+        pushBox(triangles, -s * 0.98, -s * 0.04, -s * 0.22, -s * 0.88, s * 0.04, -s * 0.12);
+        pushBox(triangles, -s * 0.98, -s * 0.04, s * 0.12, -s * 0.88, s * 0.04, s * 0.22);
       }
-      if (partOn("roof")) {
+      if (partOn("roof") || partOn("windows")) {
         const rs = s * partScale("roof");
         const roofH = sport ? rs * 0.2 : rs * 0.34;
         pushBox(triangles, -s * 0.38, s * 0.08, -s * 0.32, s * 0.28, s * 0.08 + roofH, s * 0.32);
         pushBoxEdges(lines, -s * 0.38, s * 0.08, -s * 0.32, s * 0.28, s * 0.08 + roofH, s * 0.32);
+        pushTri(triangles, s * 0.28, s * 0.08, -s * 0.32, s * 0.62, s * 0.08, -s * 0.28, s * 0.28, s * 0.08 + roofH, -s * 0.28);
+        pushTri(triangles, s * 0.28, s * 0.08, s * 0.32, s * 0.28, s * 0.08 + roofH, s * 0.28, s * 0.62, s * 0.08, s * 0.28);
+        pushBox(triangles, -s * 0.28, s * 0.16, s * 0.32, s * 0.18, s * 0.08 + roofH * 0.78, s * 0.35);
+        pushBox(triangles, -s * 0.28, s * 0.16, -s * 0.35, s * 0.18, s * 0.08 + roofH * 0.78, -s * 0.32);
       }
       if (partOn("engine")) {
         pushBox(triangles, s * 0.58, -s * 0.14, -s * 0.18, s * 0.9, s * 0.04, s * 0.18);
@@ -266,17 +278,30 @@
         pushBox(triangles, s * 0.12, -s * 0.7, -s * 0.1, s * 0.28, -s * 0.2, s * 0.1);
       }
       lines.push(0, s * 0.7, 0, 0, s * 0.9, 0);
-    } else if (typeHas("phone", "smartphone")) {
+    } else if (typeHas("phone", "smartphone", "mobile", "cellphone")) {
+      const w = s * 0.30;
+      const h = s * 0.64;
+      const d = s * 0.055;
       if (partOn("body")) {
-        pushBox(triangles, -s * 0.28, -s * 0.55, -s * 0.05, s * 0.28, s * 0.55, s * 0.05);
-        pushBoxEdges(lines, -s * 0.28, -s * 0.55, -s * 0.05, s * 0.28, s * 0.55, s * 0.05);
+        pushBox(triangles, -w, -h, -d, w, h, d);
+        pushBoxEdges(lines, -w, -h, -d, w, h, d);
+        pushBox(triangles, -w * 0.92, -h, -d * 0.72, w * 0.92, -h - s * 0.02, d * 0.72);
+        pushBox(triangles, -s * 0.055, -h - s * 0.012, -s * 0.012, s * 0.055, -h, s * 0.012);
+        pushBox(triangles, w, s * 0.12, -s * 0.018, w + s * 0.02, s * 0.34, s * 0.018);
+        pushBox(triangles, w, -s * 0.08, -s * 0.014, w + s * 0.016, s * 0.06, s * 0.014);
+        pushBox(triangles, -w - s * 0.018, s * 0.16, -s * 0.014, -w, s * 0.3, s * 0.014);
       }
       if (partOn("screen")) {
         const ss = s * partScale("screen");
-        pushBox(triangles, -ss * 0.22, -ss * 0.42, s * 0.05, ss * 0.22, ss * 0.42, s * 0.07);
+        pushBox(triangles, -w * 0.84, -h * 0.78, d, w * 0.84, h * 0.74, d + ss * 0.018);
+        pushBox(triangles, -s * 0.09, h * 0.78, d, s * 0.09, h * 0.84, d + s * 0.01);
+        pushCylinderZ(triangles, s * 0.028, d + s * 0.008, d + s * 0.022, 0, h * 0.58, 10);
       }
       if (partOn("camera")) {
-        pushBox(triangles, s * 0.12, s * 0.42, -s * 0.07, s * 0.2, s * 0.5, -s * 0.02);
+        pushBox(triangles, w * 0.08, h * 0.28, -d - s * 0.035, w * 0.82, h * 0.78, -d);
+        pushCylinderZ(triangles, s * 0.055, -d - s * 0.045, -d - s * 0.008, w * 0.32, h * 0.62, 10);
+        pushCylinderZ(triangles, s * 0.042, -d - s * 0.04, -d - s * 0.008, w * 0.58, h * 0.46, 8);
+        pushSphere(triangles, s * 0.018, w * 0.58, h * 0.66, -d - s * 0.02, 4, 6);
       }
     } else if (typeHas("chair", "seat")) {
       if (partOn("seat")) {
@@ -450,21 +475,35 @@
       pushBox(triangles, -s * 0.45, -s * 0.55, -s * 0.45, s * 0.45, s * 0.55, s * 0.45);
     } else if (typeHas("rocket", "missile")) {
       if (partOn("body")) {
-        pushCylinder(triangles, s * 0.18, -s * 0.72, s * 0.4, 0, 0, 14);
+        pushCylinder(triangles, s * 0.2, -s * 0.72, s * 0.42, 0, 0, 16);
+        pushCylinder(triangles, s * 0.22, -s * 0.08, s * 0.08, 0, 0, 12);
+        pushBox(triangles, -s * 0.08, s * 0.08, s * 0.16, s * 0.08, s * 0.28, s * 0.22);
       }
       if (partOn("nose")) {
-        pushConeY(triangles, s * 0.18, s * 0.4, s * 1.08, 0, 0, 12);
+        pushConeY(triangles, s * 0.2, s * 0.42, s * 1.12, 0, 0, 14);
       }
       if (partOn("fins") || partOn("wings")) {
         const fs = s * partScale("wings") * partScale("fins");
-        pushTri(triangles, 0, -s * 0.62, 0, -fs * 0.55, -s * 0.72, 0, -fs * 0.12, -s * 0.18, 0);
-        pushTri(triangles, 0, -s * 0.62, 0, fs * 0.55, -s * 0.72, 0, fs * 0.12, -s * 0.18, 0);
-        pushTri(triangles, 0, -s * 0.62, 0, 0, -s * 0.72, -fs * 0.55, 0, -s * 0.18, -fs * 0.12);
-        pushTri(triangles, 0, -s * 0.62, 0, 0, -s * 0.72, fs * 0.55, 0, -s * 0.18, fs * 0.12);
+        [[-1, 0], [1, 0], [0, -1], [0, 1]].forEach(([fx, fz]) => {
+          const x0 = 0;
+          const z0 = 0;
+          const x1 = fx * fs * 0.58;
+          const z1 = fz * fs * 0.58;
+          pushBox(
+            triangles,
+            Math.min(x0, x1) - s * 0.02,
+            -s * 0.72,
+            Math.min(z0, z1) - s * 0.02,
+            Math.max(x0, x1) + s * 0.02,
+            -s * 0.22,
+            Math.max(z0, z1) + s * 0.02,
+          );
+        });
       }
       if (partOn("engine")) {
-        pushCylinder(triangles, s * 0.14, -s * 0.92, -s * 0.72);
-        pushSphere(triangles, s * 0.1, 0, -s * 0.96, 0, 5, 7);
+        pushCylinder(triangles, s * 0.16, -s * 0.88, -s * 0.72);
+        pushConeY(triangles, s * 0.22, -s * 0.88, -s * 1.08, 0, 0, 12);
+        pushSphere(triangles, s * 0.08, 0, -s * 1.02, 0, 5, 7);
       }
     } else if (typeHas("house", "home", "cottage")) {
       if (partOn("walls")) {
@@ -550,15 +589,26 @@
         lines.push(0, 0, 0, p[0] * s, p[1] * s, p[2] * s);
       });
     } else if (typeHas("drone", "quadcopter", "uav")) {
-      pushBox(triangles, -s * 0.28, -s * 0.06, -s * 0.18, s * 0.28, s * 0.12, s * 0.18);
-      pushBoxEdges(lines, -s * 0.28, -s * 0.06, -s * 0.18, s * 0.28, s * 0.12, s * 0.18);
-      pushSphere(triangles, s * 0.08, 0, s * 0.16, s * 0.12, 5, 7);
+      pushCylinder(triangles, s * 0.22, -s * 0.04, s * 0.1, 0, 0, 12);
+      pushBox(triangles, -s * 0.2, -s * 0.02, -s * 0.14, s * 0.2, s * 0.12, s * 0.14);
+      pushBoxEdges(lines, -s * 0.2, -s * 0.02, -s * 0.14, s * 0.2, s * 0.12, s * 0.14);
+      pushSphere(triangles, s * 0.07, 0, s * 0.16, s * 0.1, 5, 7);
+      pushSphere(triangles, s * 0.05, 0, -s * 0.08, s * 0.12, 5, 6);
       [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([sx, sz]) => {
-        const ax = sx * s * 0.55;
-        const az = sz * s * 0.55;
-        pushBox(triangles, ax - s * 0.04, s * 0.02, az - s * 0.04, ax + s * 0.04, s * 0.08, az + s * 0.04);
-        pushCylinder(triangles, s * 0.22, s * 0.08, s * 0.1, ax, az, 10);
-        lines.push(0, s * 0.04, 0, ax, s * 0.06, az);
+        const ax = sx * s * 0.58;
+        const az = sz * s * 0.58;
+        pushCylinderX(triangles, s * 0.03, sx < 0 ? ax : 0, sx < 0 ? 0 : ax, s * 0.05, az * 0.15, 8);
+        pushCylinderZ(triangles, s * 0.03, sz < 0 ? az : 0, sz < 0 ? 0 : az, ax * 0.15, s * 0.05, 8);
+        pushCylinder(triangles, s * 0.06, s * 0.02, s * 0.12, ax, az, 8);
+        pushCylinder(triangles, s * 0.24, s * 0.12, s * 0.14, ax, az, 12);
+        const spin = options.wheelSpin || 0;
+        for (let blade = 0; blade < 2; blade += 1) {
+          const a = spin + blade * Math.PI;
+          const dx = Math.cos(a) * s * 0.22;
+          const dz = Math.sin(a) * s * 0.22;
+          pushBox(triangles, ax - dx, s * 0.13, az - dz, ax + dx, s * 0.145, az + dz);
+        }
+        pushBox(triangles, ax - s * 0.02, -s * 0.16, az - s * 0.02, ax + s * 0.02, s * 0.02, az + s * 0.02);
       });
     } else if (typeHas("satellite")) {
       pushBox(triangles, -s * 0.22, -s * 0.18, -s * 0.18, s * 0.22, s * 0.18, s * 0.18);

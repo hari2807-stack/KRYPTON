@@ -34,13 +34,13 @@ def make_client(tmp_path: Path) -> TestClient:
 def test_phase23_version_and_run_python_tool(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "31.0.0"
+    assert health["version"] == "32.0.0"
     assert health["version"] == __version__
     assert "run_python" in health["tools"]
     assert "scaffold_project" in health["tools"]
     gradle = (ROOT / "android/app/build.gradle.kts").read_text(encoding="utf-8")
-    assert "versionCode = 31" in gradle
-    assert 'versionName = "31.0.0"' in gradle
+    assert "versionCode = 32" in gradle
+    assert 'versionName = "32.0.0"' in gradle
 
 
 def test_phase23_python_calculator_is_real_project(tmp_path: Path) -> None:
@@ -128,4 +128,4 @@ def test_phase23_frontend_voice_layout_and_camera() -> None:
     assert "onShowFileChooser" in activity
     assert "ACTION_OPEN_DOCUMENT" in activity
     assert "setTtsEnabled" in voice
-    assert "ttsEnabled && !voiceMode" in voice or "!ttsEnabled && !voiceMode" in voice
+    assert "(!ttsEnabled && !force)" in voice or "!ttsEnabled && !voiceMode" in voice

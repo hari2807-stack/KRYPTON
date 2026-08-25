@@ -486,8 +486,13 @@ def calculate(expr: str) -> float:
 
 
 def main() -> None:
-    expr = " ".join(sys.argv[1:]) or "12 * 8 + 3"
-    print(f"{expr} = {calculate(expr)}")
+    expr = " ".join(sys.argv[1:]).strip() or "12*8"
+    try:
+        result = calculate(expr)
+    except Exception as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    print(f"{expr} = {result:g}")
 
 
 if __name__ == "__main__":

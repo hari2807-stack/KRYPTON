@@ -438,18 +438,21 @@ class SceneGraph:
         asset: dict[str, Any] | None = None,
         **extra: Any,
     ) -> dict[str, Any]:
-        obj = default_object(
-            name=name,
-            kind=kind,
-            category=category,
-            scale=scale,
-            color=color,
-            holographic=holographic,
-            source=source,
-            asset=asset,
-            **extra,
-        )
         with self._lock:
+            extra_local = dict(extra)
+            if extra_local.get("position") is None and self.order:
+                extra_local["position"] = [0.95 * len(self.order), 0.0, 0.0]
+            obj = default_object(
+                name=name,
+                kind=kind,
+                category=category,
+                scale=scale,
+                color=color,
+                holographic=holographic,
+                source=source,
+                asset=asset,
+                **extra_local,
+            )
             previous = self.selected_id
             self.objects[obj["id"]] = obj
             self.order.append(obj["id"])
@@ -1517,22 +1520,23 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
         steps.append({"name": "edit_3d_scene", "arguments": {"op": "glow", "glow": 1.0}})
         return steps
 
-    spawn_match = _spawn_request(lower)
-    if spawn_match and re.search(r"\b(put|place|move)\s+(?:the )?[a-z0-9_\-]+\s+(?:beside|next to|alongside|behind|in front)", lower):
-        kind = spawn_match[1]
+    spawn_kinds = _requested_spawn_kinds(lower)
+    if spawn_kinds and re.search(r"\b(put|place|move)\s+(?:the )?[a-z0-9_\-]+\s+(?:beside|next to|alongside|behind|in front)", lower):
+        kind = spawn_kinds[0]
         if scene is not None and any(item.get("kind") == kind or item.get("name") == kind for item in scene.objects.values()):
-            spawn_match = None
-    if spawn_match:
-        name, kind = spawn_match
-        args = {"name": name, "category": "model", "scale": 1.0, "color": _color_from_text(lower) or "#5fe0a5"}
+            spawn_kinds = []
+    if spawn_kinds:
         hologram_create = bool(re.search(r"\b(hologram|holographic)\b", lower) or re.search(r"\bbring\b", lower))
-        steps.append({"name": "display_3d_object", "arguments": args})
-        if hologram_create or re.search(r"\bhologram|holographic\b", lower):
-            steps[-1]["arguments"]["category"] = "hologram"
+        for index, kind in enumerate(spawn_kinds):
+            args = {"name": kind, "category": "model", "scale": 1.0, "color": _color_from_text(lower) or "#5fe0a5"}
+            if hologram_create or re.search(r"\bhologram|holographic\b", lower):
+                args["category"] = "hologram"
+            steps.append({"name": "display_3d_object", "arguments": args})
+        last_kind = spawn_kinds[-1]
         if re.search(r"\brotat", lower) and not re.search(r"\b(beside|next to|behind|in front)\b", lower):
-            steps.append({"name": "edit_3d_scene", "arguments": {"op": "animate", "animation": "rotate"}})
+            steps.append({"name": "edit_3d_scene", "arguments": {"op": "animate", "animation": "rotate", "target": last_kind}})
         if hologram_create or re.search(r"\bhologram|holographic\b", lower):
-            steps.append({"name": "edit_3d_scene", "arguments": {"op": "glow", "glow": 0.9}})
+            steps.append({"name": "edit_3d_scene", "arguments": {"op": "glow", "glow": 0.9, "target": last_kind}})
         relation = None
         if re.search(r"\b(beside|next to|alongside)\b", lower):
             relation = "beside"
@@ -1557,7 +1561,15 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
                 steps.append(
                     {
                         "name": "edit_3d_scene",
-                        "arguments": {"op": "place", "target": kind, "beside": anchor, "relation": relation},
+                        "arguments": {"op": "place", "target": last_kind, "beside": anchor, "relation": relation},
+                    }
+                )
+        elif len(spawn_kinds) > 1:
+            for kind in spawn_kinds[1:]:
+                steps.append(
+                    {
+                        "name": "edit_3d_scene",
+                        "arguments": {"op": "place", "target": kind, "beside": spawn_kinds[0], "relation": "beside"},
                     }
                 )
         return steps
@@ -1717,6 +1729,10 @@ def plan_scene_steps(message: str, scene: SceneGraph | None = None) -> list[dict
     if re.search(r"\bselect (the )?(previous|new)( object| one)?\b", lower):
         which = "previous" if "previous" in lower else "new"
         steps.append(edit_step("select", target=which))
+    elif re.search(r"\bselect (?:the |this |that )?([a-z0-9_\-]+)\b", lower):
+        token = re.search(r"\bselect (?:the |this |that )?([a-z0-9_\-]+)\b", lower).group(1)
+        if token not in {"it", "this", "that", "object", "one"}:
+            steps.append(edit_step("select", target=named or token))
     if re.search(r"\bduplicate\b", lower):
         steps.append(edit_step("duplicate"))
     if re.search(r"\bgroup\b", lower):
@@ -1747,8 +1763,9 @@ _KIND_TOKEN_RE = re.compile(
     r"\b(train|locomotive|engine|earth|globe|planet|dna|helix|galaxy|solar(?:\s+system)?|"
     r"particle(?:s|\s+galaxy)?|rocket|house|home|motorcycle|motorbike|bike|turbine|"
     r"car|cube|sphere|pyramid|cylinder|torus|robot|building|tree|airplane|boat|model|mesh|object|"
-    r"phone|smartphone|chair|heart|molecule|satellite|human|person|dinosaur|dino|spaceship|starship|spacecraft|machine|"
-    r"pen|pencil|moon|brain|atom|saturn)\b"
+    r"phone|smartphone|mobile|cellphone|chair|heart|molecule|satellite|human|person|dinosaur|dino|"
+    r"spaceship|starship|spacecraft|machine|pen|pencil|moon|brain|atom|saturn|"
+    r"drone|quadcopter|uav)\b"
 )
 _GENERIC_KINDS = {"model", "mesh", "object"}
 _SUBJECT_STOPWORDS = {
@@ -1838,6 +1855,25 @@ def _mentioned_target(lower: str, scene: SceneGraph | None) -> str:
             best_score = score
             best_id = str(obj.get("id") or "")
     return best_id if best_score else ""
+
+
+def _requested_spawn_kinds(lower: str) -> list[str]:
+    if _spawn_request(lower) is None:
+        return []
+    kinds: list[str] = []
+    seen: set[str] = set()
+    for kind in _kind_tokens(lower):
+        if kind in _GENERIC_KINDS:
+            continue
+        if kind in seen:
+            continue
+        seen.add(kind)
+        kinds.append(kind)
+    if not kinds:
+        subject = _extract_subject(lower)
+        if subject:
+            kinds.append(subject)
+    return kinds
 
 
 def _spawn_request(lower: str) -> tuple[str, str] | None:
