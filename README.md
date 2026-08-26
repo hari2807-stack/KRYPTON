@@ -27,3 +27,7 @@ pytest
 ```
 
 The APK is the on-device execution layer: CameraManager torch, AudioManager media volume, Settings.System brightness (after WRITE_SETTINGS), launcher/VIEW intents, and official Settings panels. JARVIS commands still go through the existing local agent. Wi-Fi, Bluetooth, and hotspot open Android Settings for user confirmation. Desktop tests keep the labeled host simulator and do not claim it as a real device.
+
+## OPEN CAFE
+
+The immersive 3D restaurant platform lives in [`open-cafe/`](open-cafe/README.md). It is a separate Vite app with Supabase auth, a persistent Three.js café, and a 3D admin control room.
