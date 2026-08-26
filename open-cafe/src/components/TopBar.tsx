@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom'
 import { getOpenStatus } from '../lib/hours'
 import { useCafeData } from '../database/cafeStore'
 import { useAuth } from '../auth/AuthProvider'
+import { CartButton } from './Cart'
 
 export function TopBar() {
   const settings = useCafeData((s) => s.settings)
@@ -15,11 +16,12 @@ export function TopBar() {
         <span aria-hidden>◎</span>
         <b>{name}</b>
       </Link>
-      <div className="row">
+      <div className="row top-actions">
         <div className={`status-chip ${status.isOpen ? '' : 'closed'}`}>
           <span className="dot" />
           {status.label}
         </div>
+        <CartButton />
         <Link className="admin-link glass" to={isStaff ? '/admin/dashboard' : '/admin/login'}>
           {isStaff ? 'Control room' : 'Staff'}
         </Link>

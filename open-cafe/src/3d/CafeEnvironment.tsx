@@ -12,6 +12,10 @@ export function CafeShell() {
         <planeGeometry args={[18, 20]} />
         <meshStandardMaterial color="#4a2f20" roughness={0.92} />
       </mesh>
+      <mesh position={[0, 0.025, 1.4]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+        <planeGeometry args={[2.4, 10.5]} />
+        <meshStandardMaterial color="#6a3f28" roughness={0.85} />
+      </mesh>
       {Array.from({ length: 18 }).map((_, i) => (
         <mesh key={i} position={[-8.2 + i * 0.96, 0.02, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
           <planeGeometry args={[0.9, 19.4]} />
@@ -238,6 +242,18 @@ function Counter() {
         <boxGeometry args={[1.8, 0.9, 0.08]} />
         <meshStandardMaterial color="#2a1c14" roughness={0.55} />
       </mesh>
+      {[-2.4, -0.8, 0.8, 2.4].map((x) => (
+        <group key={x} position={[x, 0, 0.72]}>
+          <mesh position={[0, 0.58, 0]} castShadow>
+            <cylinderGeometry args={[0.18, 0.16, 0.06, 16]} />
+            <meshStandardMaterial color="#3d2418" roughness={0.55} />
+          </mesh>
+          <mesh position={[0, 0.28, 0]} castShadow>
+            <cylinderGeometry args={[0.04, 0.04, 0.56, 10]} />
+            <meshStandardMaterial color="#c9a86c" metalness={0.7} roughness={0.3} />
+          </mesh>
+        </group>
+      ))}
     </group>
   )
 }

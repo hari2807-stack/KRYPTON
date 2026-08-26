@@ -1,4 +1,4 @@
-import { NavLink } from 'react-router-dom'
+import { NavLink, useLocation } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import { useScene } from '../3d/sceneStore'
 
@@ -12,7 +12,8 @@ const items = [
 
 export function SpatialNavigation() {
   const section = useScene((s) => s.section)
-  if (section.startsWith('admin')) return null
+  const location = useLocation()
+  if (section.startsWith('admin') || location.pathname.startsWith('/admin')) return null
 
   return (
     <motion.nav

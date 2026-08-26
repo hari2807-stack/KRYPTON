@@ -3,7 +3,6 @@ import { Outlet, useLocation } from 'react-router-dom'
 import { ThreeScene } from '../3d/ThreeScene'
 import { ROUTE_TO_SECTION } from '../3d/cameraPresets'
 import { useScene } from '../3d/sceneStore'
-import { CartFab } from '../components/Cart'
 import { LoadingScreen } from '../components/LoadingScreen'
 import { SpatialNavigation } from '../components/SpatialNavigation'
 import { TopBar } from '../components/TopBar'
@@ -64,7 +63,6 @@ export function CafeExperience() {
       <div className="world-ui">
         <LoadingScreen />
         {!isAdmin && location.pathname !== '/admin/login' ? <TopBar /> : null}
-        {!isAdmin && location.pathname !== '/admin/login' ? <CartFab /> : null}
         <Outlet />
         <SpatialNavigation />
       </div>

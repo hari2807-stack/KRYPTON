@@ -4,17 +4,21 @@ import { formatInr } from '../lib/format'
 import { getSupabase, isSupabaseConfigured } from '../lib/supabase'
 import { useCafeData } from '../database/cafeStore'
 
-export function CartFab() {
+export function CartButton() {
   const count = useCart((s) => s.lines.reduce((n, l) => n + l.quantity, 0))
   const [open, setOpen] = useState(false)
   return (
     <>
-      <button className="cart-fab btn glass" type="button" onClick={() => setOpen((v) => !v)}>
+      <button className="btn glass" type="button" onClick={() => setOpen((v) => !v)}>
         Order · {count}
       </button>
       {open ? <CartDrawer onClose={() => setOpen(false)} /> : null}
     </>
   )
+}
+
+export function CartFab() {
+  return <CartButton />
 }
 
 function CartDrawer({ onClose }: { onClose: () => void }) {
