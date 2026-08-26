@@ -1,0 +1,6 @@
+export { AdminMenu as DishManager } from './AdminMenu'
+export { AdminOffers as OfferManager } from './AdminOffers'
+export { AdminOrders as OrderManager } from './AdminOrders'
+export { AdminReviews as ReviewManager } from './AdminReviews'
+export { AdminMedia as MediaManager } from './AdminMedia'
+export { AdminSidebar } from './AdminLayout'
