@@ -34,13 +34,13 @@ def make_client(tmp_path: Path) -> TestClient:
 def test_phase23_version_and_run_python_tool(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "32.0.0"
+    assert health["version"] == "33.0.0"
     assert health["version"] == __version__
     assert "run_python" in health["tools"]
     assert "scaffold_project" in health["tools"]
     gradle = (ROOT / "android/app/build.gradle.kts").read_text(encoding="utf-8")
-    assert "versionCode = 32" in gradle
-    assert 'versionName = "32.0.0"' in gradle
+    assert "versionCode = 33" in gradle
+    assert 'versionName = "33.0.0"' in gradle
 
 
 def test_phase23_python_calculator_is_real_project(tmp_path: Path) -> None:

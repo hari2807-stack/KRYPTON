@@ -268,7 +268,10 @@ window.KryptonNativeVoice = {
       setAvatarState("idle");
     } else if (name === "IDLE") {
       state.listening = false;
-      if (!state.speaking && !state.sending) setAvatarState(state.voiceMode ? "idle" : "idle");
+      if (state.speaking && !state.sending) {
+        state.speaking = false;
+      }
+      if (!state.speaking && !state.sending) setAvatarState("idle");
       setVoiceChrome();
     }
   },
@@ -340,28 +343,35 @@ function handleHeardTranscript(text, source) {
 }
 
 function jarvisSpeakText(reply) {
-  const text = String(reply || "")
-    .replace(/```[\s\S]*?```/g, " code block omitted ")
+  let text = String(reply || "")
+    .replace(/```[\s\S]*?```/g, " ")
     .replace(/`([^`]+)`/g, "$1")
     .replace(/https?:\/\/\S+/g, "")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/^\s*[-*•]\s+/gm, "")
+    .replace(/\*\*/g, "")
     .replace(/[-*•#]/g, " ")
     .trim();
   const cut = text.search(/\n(?:UNDERSTOOD:|PLAN:|ACTION:|RESULT:|NEXT:|POLICY:)/);
-  let spoken = (cut >= 0 ? text.slice(0, cut) : text.split("\n")[0] || text).replace(/\s+/g, " ").trim();
-  if (spoken.length > 420) spoken = spoken.slice(0, 420).replace(/\s+\S*$/, "");
+  if (cut >= 0) text = text.slice(0, cut);
+  let spoken = text.replace(/\s+/g, " ").trim();
+  if (spoken.length > 800) spoken = spoken.slice(0, 800).replace(/\s+\S*$/, "");
   return spoken;
 }
 
 function speakAssistantReply(reply, source) {
-  if (!state.voiceOutput) {
+  const micTurn = source === "voice" && state.voiceMode;
+  if (!state.voiceOutput && !micTurn) {
     setAvatarState(state.sending ? "working" : "idle");
+    onVoiceTurnComplete();
     return;
   }
   if (nativeVoiceActive()) {
     state.nativeVoice = true;
     state.speaking = true;
     setAvatarState("speaking");
-    NativeVoice.speak(jarvisSpeakText(reply));
+    if (micTurn && !state.voiceOutput && NativeVoice.speakForced) NativeVoice.speakForced(jarvisSpeakText(reply));
+    else NativeVoice.speak(jarvisSpeakText(reply));
     return;
   }
   VoiceProvider.speak(
@@ -567,6 +577,7 @@ function errorMessage(data, fallback) {
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
+    cache: "no-store",
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     ...options,
   });
@@ -1329,11 +1340,14 @@ async function readSSE(response, onEvent) {
 
 async function streamRequest(path, payload, live) {
   if (state.streamAbort) {
-    try { state.streamAbort.abort(); } catch (_err) {}
+    try { state.streamAbort.abort("superseded"); } catch (_err) {}
   }
   const abort = new AbortController();
+  abort._kryptonReason = "timeout";
   state.streamAbort = abort;
-  const timer = setTimeout(() => abort.abort(), 45000);
+  const timer = setTimeout(() => {
+    try { abort.abort("timeout"); } catch (_err) {}
+  }, 28000);
   try {
     const response = await fetch(path, {
       method: "POST",
@@ -1375,6 +1389,17 @@ async function streamRequest(path, payload, live) {
     return result;
   } catch (error) {
     if (error && (error.name === "AbortError" || /aborted/i.test(String(error.message || "")))) {
+      const reason = String(abort._kryptonReason || abort.reason || (error.cause && error.cause.message) || error.message || "");
+      if (/superseded/i.test(reason) || (abort.reason && String(abort.reason) === "superseded")) {
+        const skip = new Error("SUPERSEDED");
+        skip.code = "SUPERSEDED";
+        throw skip;
+      }
+      if (/cancel/i.test(reason)) {
+        const cancelled = new Error("CANCELLED");
+        cancelled.code = "CANCELLED";
+        throw cancelled;
+      }
       const timeoutErr = new Error("TIMEOUT");
       timeoutErr.code = "TIMEOUT";
       throw timeoutErr;
@@ -1859,7 +1884,9 @@ async function sendMessage(raw, source = "typed") {
   setSending(true);
   const token = state.sendToken;
   setAvatarState(source === "voice" ? "thinking" : "working");
+  if (nativeVoiceActive()) NativeVoice.stopSpeaking();
   VoiceProvider.stopSpeaking();
+  state.speaking = false;
   els.prompt.value = "";
   addMessage("user", message);
   addThinkingBubble("Working");
@@ -1877,6 +1904,8 @@ async function sendMessage(raw, source = "typed") {
       data = await streamRequest("/api/chat/stream", payload, live);
     } catch (_error) {
       if (state.sendToken !== token) return;
+      if (_error && _error.code === "SUPERSEDED") return;
+      if (_error && (_error.code === "TIMEOUT" || _error.code === "CANCELLED" || _error.code === "ABORTED")) throw _error;
       payload.session_id = state.sessionId || payload.session_id;
       const fallbackAbort = new AbortController();
       const fallbackTimer = setTimeout(() => fallbackAbort.abort(), 12000);
@@ -1959,14 +1988,22 @@ async function sendMessage(raw, source = "typed") {
     if (usedWeb && state.view === "pulse") renderPulse();
   } catch (error) {
     if (state.sendToken !== token) return;
+    if (error && error.code === "SUPERSEDED") return;
     els.prompt.value = message;
+    state.speaking = false;
+    if (nativeVoiceActive()) NativeVoice.stopSpeaking();
+    VoiceProvider.stopSpeaking();
     setAvatarState("error");
     const timedOut = error && (error.code === "TIMEOUT" || String(error.message || "") === "TIMEOUT");
+    const cancelled = error && (error.code === "CANCELLED" || error.code === "ABORTED" || /aborted/i.test(String(error.message || "")));
     const text = timedOut
       ? "That request timed out. I stopped waiting so KRYPTON would not stay in WORKING."
-      : friendlyClientError(error.message);
-    addMessage("assistant", text, [], "error");
+      : cancelled
+        ? "That request was cancelled before it finished."
+        : friendlyClientError(error.message);
+    addMessage("assistant", text, [], timedOut || cancelled ? "info" : "error");
     if (state.voiceMode) scheduleListen(700);
+    else onVoiceTurnComplete();
   } finally {
     if (state.sendToken === token) {
       removeThinkingBubble();
@@ -2440,9 +2477,14 @@ async function renderCode() {
   const runTerm = async (command) => {
     const token = (state.codeRunToken = (state.codeRunToken || 0) + 1);
     state.codingRunSettled = false;
+    if (state.termAbort) {
+      try { state.termAbort.abort("superseded"); } catch (_err) {}
+    }
+    const abort = new AbortController();
+    state.termAbort = abort;
     applyCodingRunStatus("RUNNING", token);
     try {
-      const result = await api("/api/workspace/terminal", { method: "POST", body: JSON.stringify({ command }) });
+      const result = await api("/api/workspace/terminal", { method: "POST", body: JSON.stringify({ command }), signal: abort.signal });
       const chunks = [`$ ${command}`];
       if (result.stdout) chunks.push(String(result.stdout).replace(/\s+$/, ""));
       if (result.stderr) chunks.push(String(result.stderr).replace(/\s+$/, ""));
@@ -2456,12 +2498,16 @@ async function renderCode() {
       applyPythonRunResult(result, token);
       return result;
     } catch (error) {
+      const aborted = error && (error.name === "AbortError" || /aborted/i.test(String(error.message || "")));
+      const cancelled = aborted && /cancel|superseded/i.test(String((abort.reason || error.message || "")));
       const out = document.getElementById("term-out");
       if (out) {
         out.hidden = false;
-        out.textContent = `$ ${command}\n${error.message}\nexit 1`;
+        out.textContent = cancelled
+          ? `$ ${command}\ncancelled\nexit 130`
+          : `$ ${command}\n${error.message}\nexit 1`;
       }
-      applyCodingRunStatus("ERROR", token);
+      applyCodingRunStatus(cancelled ? "CANCELLED" : "ERROR", token);
       return null;
     }
   };
@@ -2474,13 +2520,17 @@ async function renderCode() {
   const testBtn = document.getElementById("test-file");
   if (testBtn) testBtn.onclick = async () => {
     if (state.filePath && state.filePath.endsWith(".py")) {
-      await runTerm(pythonRunCommand(state.filePath));
+      await runTerm(`python -m py_compile ${state.filePath}`);
     } else updateLivePreview(files);
   };
   const previewBtn = document.getElementById("preview-file");
   if (previewBtn) previewBtn.onclick = () => updateLivePreview(files);
   const stopBtn = document.getElementById("stop-preview");
   if (stopBtn) stopBtn.onclick = () => {
+    if (state.termAbort) {
+      try { state.termAbort.abort("cancelled"); } catch (_err) {}
+      applyCodingRunStatus("CANCELLED", state.codeRunToken);
+    }
     const frame = document.getElementById("live-preview");
     if (frame) frame.srcdoc = "<p style='padding:16px;font-family:sans-serif'>Preview stopped.</p>";
   };
@@ -2615,6 +2665,9 @@ async function renderPulse(query = "top stories") {
   try {
     const data = await api(`/api/news?q=${encodeURIComponent(query)}`);
     const items = data.items || [];
+    const emptyNote = (!items.length && (data.message || (data.status === "unavailable" ? "Trusted news feeds are unavailable right now." : "")))
+      ? `<p class="muted">${escapeHtml(data.message || "Trusted news feeds are unavailable right now.")}</p>`
+      : "";
     root.innerHTML = `
       <div class="panel-head"><h2>Official news</h2><span class="muted">${escapeHtml(data.status)}${(data.errors || []).length ? " · some feeds unreachable" : " · BBC / NPR / NASA / Guardian / Reuters / GOV.UK"}</span></div>
       <form id="pulse-form" class="split-form">
@@ -2622,6 +2675,7 @@ async function renderPulse(query = "top stories") {
         <button type="submit">Search</button>
         <button id="pulse-refresh" class="tiny" type="button">Refresh</button>
       </form>
+      ${emptyNote}
       <div class="pulse-layout${items[0] && items[0].snippet ? "" : " no-preview"}">
         <div class="news-grid">
           ${items.map((item, index) => `
@@ -2963,6 +3017,9 @@ function friendlyClientError(message) {
   const text = String(message || "");
   if (/TIMEOUT/i.test(text) || /did not finish responding/i.test(text)) {
     return "That request timed out. I stopped waiting so KRYPTON would not stay in WORKING.";
+  }
+  if (/aborted|AbortError|CANCELLED|ABORTED/i.test(text)) {
+    return "That request was cancelled before it finished.";
   }
   if (/without having called|streaming response content/i.test(text)) {
     return "The cloud model stream failed. Try again, or open Settings and tap Test Connection.";
@@ -3693,6 +3750,10 @@ async function toggleHandControl() {
     if (btn) btn.textContent = "Hand Control";
     return;
   }
+  const settingsForm = document.getElementById("settings-form");
+  if (settingsForm && settingsForm.hand_tracking && !settingsForm.hand_tracking.checked) {
+    settingsForm.hand_tracking.checked = true;
+  }
   if (!window.KryptonHands) {
     if (status) status.textContent = "Hand tracking module is unavailable.";
     return;
@@ -3716,7 +3777,17 @@ async function toggleHandControl() {
       video,
       onGesture(gesture) {
         if (!window.KryptonSignal) return;
+        if (gesture.type === "none" || gesture.type === "open") {
+          setHandHud("NONE");
+          if (window.KryptonSignal.setHandLock) window.KryptonSignal.setHandLock(false);
+          return;
+        }
         if (window.KryptonSignal.setHandLock) window.KryptonSignal.setHandLock(true);
+        if (gesture.type === "point" && window.KryptonSignal.pickAt && gesture.display) {
+          window.KryptonSignal.pickAt(gesture.display.x, gesture.display.y);
+          setHandHud("SELECT");
+          return;
+        }
         if (gesture.type === "pinch-drag") {
           if (window.KryptonSignal.nudgeSelected) window.KryptonSignal.nudgeSelected(gesture.dx || 0, gesture.dy || 0);
           setHandHud("MOVE");
@@ -3746,8 +3817,11 @@ async function toggleHandControl() {
         }
       },
       onError(message) {
-        if (status) status.textContent = message;
+        if (status) status.textContent = message || "HAND TRACKING: OFF";
         state.handOn = false;
+        if (video) video.hidden = true;
+        if (btn) btn.textContent = "Hand Control";
+        if (window.KryptonSignal && window.KryptonSignal.setHandLock) window.KryptonSignal.setHandLock(false);
       },
     });
     state.handOn = true;
@@ -3755,7 +3829,10 @@ async function toggleHandControl() {
     if (status) status.textContent = "HAND TRACKING: ON · GESTURE: NONE";
     if (btn) btn.textContent = "Hand Control On";
   } catch (error) {
-    if (status) status.textContent = error.message || "Hand tracking could not start.";
+    if (status) status.textContent = error.message || "HAND TRACKING: OFF";
+    state.handOn = false;
+    if (video) video.hidden = true;
+    if (btn) btn.textContent = "Hand Control";
   }
 }
 

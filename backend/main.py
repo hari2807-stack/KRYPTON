@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any
 
 from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -36,6 +37,7 @@ class ChatRequest(BaseModel):
     policy: dict[str, Any] | None = None
     source: str | None = None
     modality: str | None = None
+    attachment_path: str | None = None
 
 
 class DispatchRequest(BaseModel):
@@ -661,14 +663,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/news")
-    def news(q: str = "artificial intelligence") -> dict[str, Any]:
-        data = fetch_research(q, timeout=settings.request_timeout_seconds)
+    def news(q: str = "artificial intelligence") -> JSONResponse:
+        from .news import article_identity
+
+        seen = getattr(ctx, "_news_seen", None)
+        if seen is None:
+            seen = deque(maxlen=48)
+            ctx._news_seen = seen
+        data = fetch_research(q, timeout=settings.request_timeout_seconds, exclude_seen=list(seen))
         if data.get("errors"):
             ctx.resilience.record_failure("news", "; ".join(str(item) for item in data["errors"][:3]))
         elif data.get("items"):
             ctx.resilience.record_success("news")
+            for item in data["items"]:
+                key = article_identity(item)
+                if key:
+                    seen.append(key)
         ctx.telemetry.record("news_fetch", query=q, status=data.get("status"), count=len(data.get("items") or []))
-        return data
+        if not data.get("items") and data.get("errors"):
+            data["status"] = "unavailable"
+            data["message"] = data.get("message") or "Trusted news feeds are unavailable right now."
+        return JSONResponse(content=data, headers={"Cache-Control": "no-store, max-age=0"})
 
     def _api() -> KryptonApi:
         wrapper = KryptonApi.__new__(KryptonApi)
@@ -760,11 +775,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except ApiError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
+    def _remember_chat_attachment(path: str | None) -> None:
+        text = (path or "").strip()
+        if not text:
+            return
+        ctx.memory.remember("last_attachment_path", text, category="session", source="system", scope="session")
+
     @app.post("/api/chat")
     def chat(body: ChatRequest) -> dict[str, Any]:
         message = body.message.strip()
         if not message:
             raise HTTPException(status_code=400, detail="Message is required")
+        _remember_chat_attachment(body.attachment_path)
         try:
             return agent.dispatcher.dispatch(
                 message,
@@ -781,6 +803,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         message = body.message.strip()
         if not message:
             raise HTTPException(status_code=400, detail="Message is required")
+        _remember_chat_attachment(body.attachment_path)
         return sse_response(
             lambda emit: agent.dispatcher.dispatch(
                 message,

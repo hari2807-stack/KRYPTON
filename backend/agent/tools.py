@@ -15,7 +15,7 @@ from urllib.parse import unquote
 
 import httpx
 
-from ..news import fetch_article, fetch_research
+from ..news import article_identity, fetch_article, fetch_research
 from .events import sanitize_secret_content
 from .intel import analyze_bytes, describe_image_with_cloud, fetch_webpage
 from .projects import apply_dark_mode, scaffold_project as build_project
@@ -470,16 +470,25 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
         return {"status": "ok", "query": query, "results": results}
 
     def get_news(query: str = "top stories", limit: int = 5) -> dict[str, Any]:
-        data = fetch_research(query, timeout=ctx.settings.request_timeout_seconds)
+        seen = list(getattr(ctx, "news_seen", []) or [])
+        data = fetch_research(query, timeout=ctx.settings.request_timeout_seconds, exclude_seen=seen)
         items = data.get("items") or []
         limit = max(1, min(int(limit or 5), 10))
+        chosen = items[:limit]
+        news_seen = getattr(ctx, "news_seen", None)
+        if news_seen is not None:
+            for item in chosen:
+                key = article_identity(item)
+                if key:
+                    news_seen.append(key)
         return {
             "query": query,
             "status": data.get("status", "ok"),
-            "items": items[:limit],
-            "count": len(items[:limit]),
+            "items": chosen,
+            "count": len(chosen),
             "errors": data.get("errors", []),
             "source_kind": data.get("source_kind") or "trusted-rss",
+            "message": data.get("message") or "",
         }
 
     def read_webpage(url: str) -> dict[str, Any]:
@@ -489,14 +498,34 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
         return fetch_article(url, timeout=ctx.settings.request_timeout_seconds)
 
     def analyze_file(path: str = "", filename: str = "", content: str = "") -> dict[str, Any]:
+        from .routing import is_internal_path
+
+        rel = (path or "").strip().lstrip("/")
+        if rel and (is_internal_path(rel) or rel.endswith("notes/inbox.md")):
+            return {
+                "status": "error",
+                "path": rel,
+                "vision": "missing",
+                "error": "That path is not a user attachment. Attach an image and ask about that file.",
+                "summary": "No attached image was provided.",
+            }
         if path:
             try:
                 info = ctx.workspace.read_bytes(path)
             except Exception as exc:
+                lower = path.lower()
+                if lower.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
+                    return {
+                        "status": "error",
+                        "path": path,
+                        "vision": "missing",
+                        "error": f"Image file is missing: {exc}",
+                        "summary": "The attached image could not be opened.",
+                    }
                 try:
                     file_info = ctx.workspace.read_file(path)
                 except Exception:
-                    return {"status": "error", "path": path, "error": str(exc)}
+                    return {"status": "error", "path": path, "error": str(exc), "summary": "The attached file could not be opened."}
                 payload = (file_info.get("content") or "").encode("utf-8", errors="ignore")
                 result = analyze_bytes(file_info.get("path") or path, payload, "text/plain")
                 result["path"] = path
@@ -505,10 +534,20 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             lower = path.lower()
             if lower.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
                 mime = "image/" + ("jpeg" if lower.endswith((".jpg", ".jpeg")) else lower.rsplit(".", 1)[-1])
-            result = analyze_bytes(filename or path, info.get("bytes") or b"", mime)
+            payload = info.get("bytes") or b""
+            if lower.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")) and not payload:
+                return {
+                    "status": "error",
+                    "path": path,
+                    "vision": "invalid",
+                    "error": "The image file is empty.",
+                    "summary": "The attached image could not be decoded.",
+                }
+            result = analyze_bytes(filename or path, payload, mime)
             result["path"] = path
+            result["attachment_id"] = rel
             if result.get("kind") == "image":
-                vision = describe_image_with_cloud(ctx, filename or path, info.get("bytes") or b"", mime)
+                vision = describe_image_with_cloud(ctx, filename or path, payload, mime)
                 if vision:
                     result.update(vision)
                 elif not getattr(ctx.settings, "llm_configured", False):
@@ -525,6 +564,13 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
                         "Current Gemini model does not support image understanding."
                     )
             return result
+        if not (content or "").strip():
+            return {
+                "status": "error",
+                "vision": "missing",
+                "error": "No file was attached.",
+                "summary": "Attach an image or file first, then ask about it.",
+            }
         raw = (content or "").encode("utf-8", errors="ignore")
         return analyze_bytes(filename or "attachment.txt", raw, "")
 
@@ -591,8 +637,11 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             ctx.record_memory_audit("memory_cleared", {"scope": scope or "all", "deleted": deleted})
         return {"status": "cleared", "deleted": deleted, "scope": scope or "all"}
 
-    def display_3d_object(name: str, category: str = "model", scale: float = 1.0, color: str = "#5fe0a5") -> dict[str, Any]:
+    def display_3d_object(name: str, category: str = "model", scale: float = 1.0, color: str = "#5fe0a5", kind: str = "") -> dict[str, Any]:
         clean_name = (name or "object").strip().lower()
+        kind_name = (kind or clean_name).strip().lower()
+        if " and " in kind_name:
+            kind_name = kind_name.split(" and ", 1)[0].strip()
         scene = getattr(ctx, "scene", None)
         if scene is None:
             return {
@@ -605,7 +654,7 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
             }
         spawned = scene.spawn(
             name=clean_name,
-            kind=clean_name,
+            kind=kind_name,
             category=category or "model",
             scale=scale,
             color=color or "#5fe0a5",
@@ -757,6 +806,7 @@ def default_tools(registry: ToolRegistry, ctx: AgentContext) -> None:
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "description": "Name or type of 3D object (e.g. train, robot, cube, sphere, car, tree, building)"},
+                    "kind": {"type": "string", "description": "Canonical object kind. Use a single kind, never a compound name."},
                     "category": {"type": "string", "description": "Category or kind of model"},
                     "scale": {"type": "number", "description": "Scale of the object"},
                     "color": {"type": "string", "description": "Hex color code"},

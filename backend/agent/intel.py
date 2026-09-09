@@ -297,11 +297,27 @@ def _image_dimensions(payload: bytes) -> tuple[int, int] | None:
 
 def analyze_bytes(filename: str, payload: bytes, mime: str = "") -> dict[str, Any]:
     name = (filename or "attachment").strip() or "attachment"
-    kind = (mime or "").lower()
+    kind = (mime or "").lower().split(";")[0].strip()
     lower_name = name.lower()
-    if kind.startswith("image/") or lower_name.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
+    image_name = lower_name.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif"))
+    if kind.startswith("image/") and kind not in {"image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"}:
+        return {
+            "status": "unsupported",
+            "filename": name,
+            "kind": "binary",
+            "summary": f"Unsupported image type `{kind}`. Use PNG, JPEG, WebP, or GIF.",
+        }
+    if kind.startswith("image/") or image_name:
         dims = _image_dimensions(payload)
         size = len(payload or b"")
+        if size and not dims and payload[:2] != b"\xff\xd8" and payload[:8] != b"\x89PNG\r\n\x1a\n" and payload[:6] not in {b"GIF87a", b"GIF89a"} and payload[8:12] != b"WEBP":
+            return {
+                "status": "error",
+                "filename": name,
+                "kind": "image",
+                "vision": "invalid",
+                "summary": f"`{name}` could not be decoded as an image.",
+            }
         fmt = "JPEG" if payload[:2] == b"\xff\xd8" or lower_name.endswith((".jpg", ".jpeg")) else (
             "PNG" if payload[:8] == b"\x89PNG\r\n\x1a\n" or lower_name.endswith(".png") else (
             "GIF" if payload[:6] in {b"GIF87a", b"GIF89a"} else (
@@ -402,6 +418,22 @@ def describe_image_with_cloud(ctx: Any, filename: str, payload: bytes, mime: str
     settings = getattr(ctx, "settings", None)
     if settings is None or not getattr(settings, "llm_configured", False):
         return None
+    last_state = ""
+    try:
+        last_state = str(ctx.settings_file.load().get("cloud_last_state") or "")
+    except Exception:
+        last_state = ""
+    if last_state in {"RATE_LIMITED", "AUTH_ERROR", "NETWORK_ERROR", "MODEL_ERROR"}:
+        return {
+            "status": "error",
+            "vision": "quota" if last_state == "RATE_LIMITED" else "unavailable",
+            "description": (
+                "Image understanding is temporarily unavailable because Cloud AI is rate limited."
+                if last_state == "RATE_LIMITED"
+                else "Image understanding is unavailable until Cloud AI recovers."
+            ),
+            "summary": "Vision is temporarily unavailable.",
+        }
     try:
         from .llm import LLMClient
     except Exception:
@@ -445,6 +477,13 @@ def describe_image_with_cloud(ctx: Any, filename: str, payload: bytes, mime: str
                 "vision": "unsupported",
                 "description": "Current Gemini model does not support image understanding.",
                 "summary": "Current Gemini model does not support image understanding.",
+            }
+        if "429" in text or "quota" in text or "resource_exhausted" in text:
+            return {
+                "status": "error",
+                "vision": "quota",
+                "description": "Image understanding is temporarily unavailable because Cloud AI is rate limited.",
+                "summary": "Vision is temporarily unavailable.",
             }
         return None
     text = str(result.get("content") or "").strip()
