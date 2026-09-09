@@ -5,7 +5,7 @@ import re
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse
 from xml.etree import ElementTree as ET
 
 import httpx
@@ -85,6 +85,39 @@ def _host(url: str) -> str:
     return host
 
 
+def normalize_news_url(url: str) -> str:
+    parsed = urlparse((url or "").strip())
+    host = (parsed.netloc or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    path = re.sub(r"/+", "/", parsed.path or "")
+    if path.endswith("/") and len(path) > 1:
+        path = path[:-1]
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parsed.query, keep_blank_values=False)
+        if not key.lower().startswith("utm_") and key.lower() not in {"fbclid", "gclid", "ref"}
+    ]
+    suffix = f"?{urlencode(query)}" if query else ""
+    return f"{host}{path}{suffix}"
+
+
+def normalize_news_title(title: str) -> str:
+    text = re.sub(r"[^a-z0-9]+", " ", (title or "").lower())
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def article_identity(item: dict[str, str]) -> str:
+    url_key = normalize_news_url(item.get("url") or "")
+    if url_key:
+        return f"url:{url_key}"
+    title_key = normalize_news_title(item.get("title") or "")
+    source = (item.get("source") or "").strip().lower()
+    if title_key:
+        return f"title:{source}:{title_key}"
+    return ""
+
+
 def is_trusted_news_url(url: str) -> bool:
     host = _host(url)
     if not host:
@@ -149,7 +182,7 @@ def _matches_topic(item: dict[str, str], query: str) -> bool:
     return any(token in blob for token in tokens)
 
 
-def fetch_research(query: str, timeout: float = 12.0) -> dict[str, Any]:
+def fetch_research(query: str, timeout: float = 12.0, exclude_seen: list[str] | None = None) -> dict[str, Any]:
     raw_query = (query or "").strip()
     general = raw_query.lower() in _GENERAL
     query = raw_query or "top stories"
@@ -172,27 +205,54 @@ def fetch_research(query: str, timeout: float = 12.0) -> dict[str, Any]:
     except Exception as exc:
         errors.append(f"news: {exc}")
 
+    fetched_any = bool(items)
     if not general:
         filtered = [item for item in items if _matches_topic(item, query)]
-        if filtered:
-            items = filtered
+        items = filtered
 
     seen: set[str] = set()
     unique: list[dict[str, str]] = []
+    titles: set[str] = set()
     for item in items:
-        key = item.get("url") or item.get("title") or ""
-        if key in seen:
+        key = article_identity(item)
+        title_key = normalize_news_title(item.get("title") or "")
+        if not key or key in seen:
+            continue
+        if title_key and title_key in titles:
             continue
         seen.add(key)
+        if title_key:
+            titles.add(title_key)
         unique.append(item)
     unique.sort(key=lambda item: item.get("published_at") or "", reverse=True)
-    unique = unique[:8]
+    exclude = {str(key) for key in (exclude_seen or []) if key}
+    fresh = [item for item in unique if article_identity(item) not in exclude]
+    if exclude and unique and not fresh:
+        return {
+            "query": query,
+            "items": [],
+            "status": "no_new",
+            "errors": errors,
+            "source_kind": "trusted-rss",
+            "message": "No new trusted articles since the last refresh.",
+        }
+    unique = fresh[:8] if exclude else unique[:8]
+    if unique:
+        status = "ok"
+        message = ""
+    elif errors and not fetched_any:
+        status = "unavailable"
+        message = "Trusted news feeds are unavailable right now."
+    else:
+        status = "empty"
+        message = "No trusted headlines matched that request."
     return {
         "query": query,
         "items": unique,
-        "status": "ok" if unique else "empty",
+        "status": status,
         "errors": errors,
         "source_kind": "trusted-rss",
+        "message": message,
     }
 
 

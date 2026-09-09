@@ -6,7 +6,7 @@
     <meta name="description" content="KRYPTON personal AI assistant" />
     <title>KRYPTON</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/assets/styles.css?v=32.0.0" />
+    <link rel="stylesheet" href="/assets/styles.css?v=34.0.0" />
   </head>
   <body>
     <div id="startup" class="startup" role="dialog" aria-label="KRYPTON startup">
@@ -133,6 +133,7 @@
             <span id="state-working">WORKING</span>
             <span id="state-speaking">SPEAKING</span>
             <span id="state-error">ERROR</span>
+            <span id="state-rate-limited">RATE LIMITED</span>
           </div>
           <div id="state-detail" class="state-detail">LOCAL</div>
           </div>
@@ -162,7 +163,7 @@
                   <span id="jarvis-avatar-state" class="avatar-state-text">ready</span>
                 </div>
                 <aside class="version-card glass">
-                  <div>VERSION 32.0.0</div>
+                  <div>VERSION 34.0.0</div>
                   <div>MODEL: <span id="model-name">KRYPTON CORE</span></div>
                   <div>STATUS: <b id="ai-status">NOT CONFIGURED</b></div>
                 </aside>
@@ -324,7 +325,7 @@
                 <h2>Appearance</h2>
                 <label class="field check"><input name="reduce_motion" type="checkbox" /> Reduce motion</label>
                 <h2>About</h2>
-                <p class="muted">KRYPTON 32.0.0. API keys stay in Android Keystore-backed storage and are never packed into the APK.</p>
+                <p class="muted">KRYPTON 34.0.0. API keys stay in Android Keystore-backed storage and are never packed into the APK.</p>
                 <h2>Developer</h2>
                 <label class="field check"><input name="developer_mode" type="checkbox" /> Developer Mode (diagnostics)</label>
                 <div id="developer-extra" hidden>
@@ -392,8 +393,8 @@
     <button id="voice-input-btn" type="button" hidden>Voice</button>
     <button id="voice-output-btn" type="button" hidden>TTS</button>
 
-    <script src="/assets/js/signal.js?v=32.0.0"></script>
-    <script src="/assets/js/hands.js?v=32.0.0"></script>
-    <script src="/assets/app.js?v=32.0.0"></script>
+    <script src="/assets/js/signal.js?v=34.0.0"></script>
+    <script src="/assets/js/hands.js?v=34.0.0"></script>
+    <script src="/assets/app.js?v=34.0.0"></script>
   </body>
 </html>

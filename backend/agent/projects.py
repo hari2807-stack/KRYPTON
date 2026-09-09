@@ -23,10 +23,20 @@ def detect_project_kind(message: str) -> str | None:
         return "calculator"
     if pythonish and re.search(r"\b(calculating|calculator|calc)\b", lower) and not re.search(r"\b(web|website|html|frontend)\b", lower):
         return "python_calculator"
-    if re.search(r"\b(web app|website|small web app)\b", lower):
+    if re.search(r"\b(web app|website|small web app|make this website interactive|make the website interactive|portfolio website)\b", lower):
+        return "webapp"
+    if re.search(r"\b(react|typescript|tsx)\b", lower) and re.search(r"\b(create|build|make|scaffold|project)\b", lower):
+        return "typescript"
+    if pythonish and re.search(r"\b(html|website|frontend)\b", lower):
         return "webapp"
     if re.search(r"\b(api|backend)\b", lower) and re.search(r"\b(create|build|make|generate|scaffold)\b", lower):
         return "api"
+    if re.search(r"\b(sql|postgres|mysql|sqlite)\b", lower) and re.search(r"\b(create|query|schema|database)\b", lower):
+        return "sql"
+    if re.search(r"\b(bash|shell|zsh)\b", lower) and re.search(r"\b(script|create|write)\b", lower):
+        return "shell"
+    if re.search(r"\bjson\b", lower) and re.search(r"\b(create|config|schema)\b", lower):
+        return "json"
     if re.search(r"\bdark mode\b", lower):
         return "dark_mode"
     return None
@@ -48,7 +58,7 @@ def _calculator() -> dict[str, str]:
     <div class="grid">
       <button data-op="clear">C</button>
       <button data-op="sign">±</button>
-      <button data-op="percent">%</button>
+      <button data-op="mod">%</button>
       <button data-op="div">÷</button>
       <button data-num="7">7</button>
       <button data-num="8">8</button>
@@ -62,8 +72,9 @@ def _calculator() -> dict[str, str]:
       <button data-num="2">2</button>
       <button data-num="3">3</button>
       <button data-op="add">+</button>
-      <button data-num="0" class="wide">0</button>
+      <button data-num="0">0</button>
       <button data-op="dot">.</button>
+      <button data-op="pow">^</button>
       <button data-op="eq">=</button>
     </div>
   </main>
@@ -84,21 +95,34 @@ button[data-op]{background:#123a58;color:#7ad7ff}
 let current="0", stored=null, op=null, fresh=false;
 function show(){display.value=current}
 function num(n){current=fresh||current==="0"?String(n):current+n;fresh=false;show()}
+function apply(a,b,kind){
+  if(kind==="add") return a+b;
+  if(kind==="sub") return a-b;
+  if(kind==="mul") return a*b;
+  if(kind==="div"){ if(b===0) throw new Error("Cannot divide by zero"); return a/b; }
+  if(kind==="pow") return Math.pow(a,b);
+  if(kind==="mod") return a%b;
+  return b;
+}
 function operate(next){
   const value=Number(current);
-  if(stored==null){stored=value}else if(op){
-    if(op==="add")stored+=value; if(op==="sub")stored-=value;
-    if(op==="mul")stored*=value; if(op==="div")stored=value?stored/value:stored;
+  try{
+    if(stored==null){stored=value;}
+    else if(op){stored=apply(stored,value,op);}
+    current=String(stored);
+    op=next==="eq"?null:next;
+    fresh=true;
+    show();
+  }catch(err){
+    current="Error"; stored=null; op=null; fresh=true; show();
   }
-  current=String(stored); op=next==="eq"?null:next; fresh=true; show();
 }
 document.querySelector(".grid").addEventListener("click",(event)=>{
   const btn=event.target.closest("button"); if(!btn)return;
   if(btn.dataset.num!=null) return num(btn.dataset.num);
   const action=btn.dataset.op;
   if(action==="clear"){current="0";stored=null;op=null;fresh=false;show();return}
-  if(action==="sign"){current=String(-Number(current));show();return}
-  if(action==="percent"){current=String(Number(current)/100);show();return}
+  if(action==="sign"){current=String(-Number(current)||0);show();return}
   if(action==="dot"){if(!current.includes(".")){current+=".";show()}return}
   operate(action);
 });
@@ -542,6 +566,133 @@ def apply_dark_mode(workspace: Any) -> dict[str, Any]:
     return {"kind": "dark_mode", "files": written, "entry": entry, "preview": preview, "backend": ""}
 
 
+def calculator_apply(a: float, b: float, kind: str) -> float:
+    if kind == "add":
+        return a + b
+    if kind == "sub":
+        return a - b
+    if kind == "mul":
+        return a * b
+    if kind == "div":
+        if b == 0:
+            raise ZeroDivisionError("Cannot divide by zero")
+        return a / b
+    if kind == "pow":
+        return float(a) ** float(b)
+    if kind == "mod":
+        return float(a) % float(b)
+    return b
+
+
+def _fmt_calc(value: float | int) -> str:
+    number = float(value)
+    if number.is_integer():
+        return str(int(number))
+    return str(number)
+
+
+def simulate_calculator_keys(keys: list[str]) -> str:
+    current = "0"
+    stored: float | None = None
+    op: str | None = None
+    fresh = False
+    for key in keys:
+        if key.isdigit():
+            current = key if (fresh or current == "0") else current + key
+            fresh = False
+            continue
+        if key == "dot":
+            if "." not in current:
+                current += "."
+            continue
+        if key == "clear":
+            current, stored, op, fresh = "0", None, None, False
+            continue
+        if key == "sign":
+            current = _fmt_calc(-(float(current) or 0.0))
+            continue
+        if key == "percent":
+            current = _fmt_calc(float(current) / 100.0)
+            fresh = True
+            continue
+        value = float(current)
+        try:
+            if stored is None:
+                stored = value
+            elif op:
+                stored = calculator_apply(stored, value, op)
+            current = _fmt_calc(stored)
+            op = None if key == "eq" else key
+            fresh = True
+        except ZeroDivisionError:
+            return "Error"
+    return current
+
+
+def _typescript_app() -> dict[str, str]:
+    html = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>KRYPTON TypeScript App</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main>
+    <h1>TypeScript workspace</h1>
+    <button id="go" type="button">Run</button>
+    <p id="out">idle</p>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
+"""
+    css = "body{margin:0;font-family:Arial,sans-serif;background:#070b12;color:#e8f6ff;display:grid;place-items:center;min-height:100vh}button{padding:12px 18px;border:0;border-radius:10px;background:#12b6ff;color:#041018;font-weight:700}"
+    js = 'document.getElementById("go").onclick=function(){document.getElementById("out").textContent="ready";};'
+    ts = """// On-device TypeScript compile is not available. Preview runs app.js.
+const out = document.getElementById("out");
+document.getElementById("go")?.addEventListener("click", () => {
+  if (out) out.textContent = "ready";
+});
+"""
+    return {
+        "projects/typescript_app/index.html": html,
+        "projects/typescript_app/styles.css": css,
+        "projects/typescript_app/app.js": js,
+        "projects/typescript_app/app.ts": ts,
+        "projects/typescript_app/README.md": "# TypeScript app\n\nLive preview runs `app.js`. TypeScript compile is not bundled in the APK, so `app.ts` is source-only.\n",
+    }
+
+
+def _sql_script() -> dict[str, str]:
+    sql = """-- Saved SQL. KRYPTON does not ship a database runtime.
+SELECT 1 AS ok;
+"""
+    return {
+        "projects/sql_query/query.sql": sql,
+        "projects/sql_query/README.md": "# SQL\n\nThis workspace stores SQL source. No database engine is bundled, so Run shows an unsupported-runtime message instead of fake results.\n",
+    }
+
+
+def _shell_script() -> dict[str, str]:
+    script = """#!/usr/bin/env bash
+set -euo pipefail
+echo "KRYPTON shell workspace"
+"""
+    return {
+        "projects/shell/script.sh": script,
+        "projects/shell/README.md": "# Shell\n\nSaved as source. If a local shell exists it can run this file; otherwise Coding Studio reports an unsupported runtime instead of fake success.\n",
+    }
+
+
+def _json_config() -> dict[str, str]:
+    return {
+        "projects/json_config/config.json": '{\n  "name": "krypton",\n  "ok": true\n}\n',
+        "projects/json_config/README.md": "# JSON\n\nConfig is stored in the workspace. JSON is not executed.\n",
+    }
+
+
 TEMPLATES = {
     "python_calculator": _python_calculator,
     "calculator": _calculator,
@@ -549,7 +700,11 @@ TEMPLATES = {
     "portfolio": _portfolio,
     "dashboard": _dashboard,
     "webapp": _webapp,
+    "typescript": _typescript_app,
     "api": _api,
+    "sql": _sql_script,
+    "shell": _shell_script,
+    "json": _json_config,
 }
 
 

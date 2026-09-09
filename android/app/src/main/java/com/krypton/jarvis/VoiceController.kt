@@ -259,7 +259,7 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
     }
 
     fun stopSpeakingFromJs() {
-        main.post { stopSpeakingInternal() }
+        main.post { stopSpeakingInternal(emitDone = true) }
     }
 
     private fun startListeningInternal() {
@@ -336,8 +336,16 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
         requestTransientFocus()
         applyTtsVoice(localeForText(clean))
         val params = Bundle()
+        val chunks = clean.split(Regex("(?<=[.!?।])\\s+")).map { it.trim() }.filter { it.isNotEmpty() }
+        val spokenChunks = if (chunks.size <= 1) listOf(clean) else chunks.take(8)
         val ok = try {
-            engine.speak(clean, TextToSpeech.QUEUE_FLUSH, params, lastUtteranceId)
+            var code = TextToSpeech.ERROR
+            spokenChunks.forEachIndexed { index, chunk ->
+                val id = if (index == spokenChunks.lastIndex) lastUtteranceId else "${lastUtteranceId}-$index"
+                val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                code = engine.speak(chunk, mode, params, id)
+            }
+            code
         } catch (_: Exception) {
             TextToSpeech.ERROR
         }
@@ -358,7 +366,7 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
             tts?.stop()
         } catch (_: Exception) {
         }
-        if (emitDone && (hadPending || wasSpeaking) && (tts == null || !ttsReady)) {
+        if (emitDone && (hadPending || wasSpeaking)) {
             emit("onSpeakDone", "true")
         }
         if (!voiceMode && !listening) abandonAudioFocus()
@@ -702,6 +710,10 @@ class VoiceController(activity: Activity) : TextToSpeech.OnInitListener {
                 if (name.contains("female") || name.contains("woman") || name.contains("zira") || name.contains("samantha") ||
                     name.contains("sfg") || name.contains("tpf") || name.contains("cfn")
                 ) score -= 50
+                try {
+                    if (voice.latency > 0) score -= voice.latency / 50
+                } catch (_: Exception) {
+                }
                 if (voice.isNetworkConnectionRequired) score -= 8
                 score
             }

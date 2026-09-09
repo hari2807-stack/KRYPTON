@@ -279,30 +279,66 @@
       }
       lines.push(0, s * 0.7, 0, 0, s * 0.9, 0);
     } else if (typeHas("phone", "smartphone", "mobile", "cellphone")) {
-      const w = s * 0.30;
-      const h = s * 0.64;
-      const d = s * 0.055;
-      if (partOn("body")) {
-        pushBox(triangles, -w, -h, -d, w, h, d);
+      const w = s * 0.26;
+      const h = s * 0.56;
+      const d = s * 0.032;
+      if (partOn("body") || partOn("bezel")) {
+        pushBox(triangles, -w * 0.82, -h * 0.92, -d, w * 0.82, h * 0.92, d);
         pushBoxEdges(lines, -w, -h, -d, w, h, d);
-        pushBox(triangles, -w * 0.92, -h, -d * 0.72, w * 0.92, -h - s * 0.02, d * 0.72);
-        pushBox(triangles, -s * 0.055, -h - s * 0.012, -s * 0.012, s * 0.055, -h, s * 0.012);
-        pushBox(triangles, w, s * 0.12, -s * 0.018, w + s * 0.02, s * 0.34, s * 0.018);
-        pushBox(triangles, w, -s * 0.08, -s * 0.014, w + s * 0.016, s * 0.06, s * 0.014);
-        pushBox(triangles, -w - s * 0.018, s * 0.16, -s * 0.014, -w, s * 0.3, s * 0.014);
+        pushCylinderZ(triangles, d * 1.35, -d, d, -w * 0.78, h * 0.82, 12);
+        pushCylinderZ(triangles, d * 1.35, -d, d, w * 0.78, h * 0.82, 12);
+        pushCylinderZ(triangles, d * 1.35, -d, d, -w * 0.78, -h * 0.82, 12);
+        pushCylinderZ(triangles, d * 1.35, -d, d, w * 0.78, -h * 0.82, 12);
+        pushBox(triangles, -w, -h * 0.78, -d, -w * 0.82, h * 0.78, d);
+        pushBox(triangles, w * 0.82, -h * 0.78, -d, w, h * 0.78, d);
+        pushBox(triangles, -w * 0.78, h * 0.82, -d, w * 0.78, h, d);
+        pushBox(triangles, -w * 0.78, -h, -d, w * 0.78, -h * 0.82, d);
+      }
+      if (partOn("port")) {
+        pushBox(triangles, -w * 0.9, -h, -d * 0.7, w * 0.9, -h - s * 0.016, d * 0.7);
+        pushBox(triangles, -s * 0.05, -h - s * 0.01, -s * 0.01, s * 0.05, -h, s * 0.01);
+      }
+      if (partOn("buttons")) {
+        pushBox(triangles, w, s * 0.08, -s * 0.012, w + s * 0.016, s * 0.28, s * 0.012);
+        pushBox(triangles, w, -s * 0.06, -s * 0.01, w + s * 0.012, s * 0.04, s * 0.01);
+        pushBox(triangles, -w - s * 0.014, s * 0.12, -s * 0.01, -w, s * 0.26, s * 0.01);
       }
       if (partOn("screen")) {
         const ss = s * partScale("screen");
-        pushBox(triangles, -w * 0.84, -h * 0.78, d, w * 0.84, h * 0.74, d + ss * 0.018);
-        pushBox(triangles, -s * 0.09, h * 0.78, d, s * 0.09, h * 0.84, d + s * 0.01);
-        pushCylinderZ(triangles, s * 0.028, d + s * 0.008, d + s * 0.022, 0, h * 0.58, 10);
+        pushBox(triangles, -w * 0.86, -h * 0.82, d, w * 0.86, h * 0.78, d + ss * 0.014);
+        pushBox(triangles, -s * 0.08, h * 0.8, d, s * 0.08, h * 0.86, d + s * 0.008);
+        pushCylinderZ(triangles, s * 0.022, d + s * 0.006, d + s * 0.016, 0, h * 0.62, 10);
       }
       if (partOn("camera")) {
-        pushBox(triangles, w * 0.08, h * 0.28, -d - s * 0.035, w * 0.82, h * 0.78, -d);
-        pushCylinderZ(triangles, s * 0.055, -d - s * 0.045, -d - s * 0.008, w * 0.32, h * 0.62, 10);
-        pushCylinderZ(triangles, s * 0.042, -d - s * 0.04, -d - s * 0.008, w * 0.58, h * 0.46, 8);
-        pushSphere(triangles, s * 0.018, w * 0.58, h * 0.66, -d - s * 0.02, 4, 6);
+        pushBox(triangles, w * 0.04, h * 0.32, -d - s * 0.028, w * 0.86, h * 0.82, -d);
+        pushCylinderZ(triangles, s * 0.055, -d - s * 0.042, -d - s * 0.006, w * 0.28, h * 0.66, 10);
+        pushCylinderZ(triangles, s * 0.048, -d - s * 0.04, -d - s * 0.006, w * 0.52, h * 0.5, 10);
+        pushCylinderZ(triangles, s * 0.038, -d - s * 0.036, -d - s * 0.006, w * 0.72, h * 0.66, 8);
+        pushCylinderZ(triangles, s * 0.028, -d - s * 0.03, -d - s * 0.006, w * 0.72, h * 0.5, 8);
+        pushSphere(triangles, s * 0.014, w * 0.52, h * 0.7, -d - s * 0.016, 4, 6);
       }
+    } else if (typeHas("headphone", "headphones", "headset", "earphone", "earbuds")) {
+      if (partOn("band")) {
+        pushCylinder(triangles, s * 0.035, s * 0.22, s * 0.58, 0, 0, 12);
+        pushCylinderX(triangles, s * 0.035, -s * 0.42, s * 0.42, s * 0.58, 0, 12);
+      }
+      if (partOn("hinge")) {
+        pushSphere(triangles, s * 0.06, -s * 0.42, s * 0.22, 0, 6, 8);
+        pushSphere(triangles, s * 0.06, s * 0.42, s * 0.22, 0, 6, 8);
+      }
+      if (partOn("left_cup") || partOn("right_cup")) {
+        if (partOn("left_cup")) {
+          pushCylinderZ(triangles, s * 0.18, -s * 0.08, s * 0.08, -s * 0.48, -s * 0.02, 14);
+        }
+        if (partOn("right_cup")) {
+          pushCylinderZ(triangles, s * 0.18, -s * 0.08, s * 0.08, s * 0.48, -s * 0.02, 14);
+        }
+      }
+      if (partOn("cushions")) {
+        pushCylinderZ(triangles, s * 0.22, s * 0.08, s * 0.14, -s * 0.48, -s * 0.02, 12);
+        pushCylinderZ(triangles, s * 0.22, s * 0.08, s * 0.14, s * 0.48, -s * 0.02, 12);
+      }
+      pushBoxEdges(lines, -s * 0.7, -s * 0.28, -s * 0.16, s * 0.7, s * 0.62, s * 0.16);
     } else if (typeHas("chair", "seat")) {
       if (partOn("seat")) {
         pushBox(triangles, -s * 0.4, s * 0.05, -s * 0.4, s * 0.4, s * 0.12, s * 0.4);
@@ -500,7 +536,7 @@
           );
         });
       }
-      if (partOn("engine")) {
+      if (partOn("engine") || partOn("nozzle") || partOn("exhaust")) {
         pushCylinder(triangles, s * 0.16, -s * 0.88, -s * 0.72);
         pushConeY(triangles, s * 0.22, -s * 0.88, -s * 1.08, 0, 0, 12);
         pushSphere(triangles, s * 0.08, 0, -s * 1.02, 0, 5, 7);
@@ -692,11 +728,13 @@
     if (sceneState && sceneState.selected) {
       const sel = sceneState.selected;
       activeModel = {
-        name: sel.name,
+        name: sel.kind || sel.name,
         category: sel.category || "model",
         scale: Array.isArray(sel.scale) ? Number(sel.scale[0]) || 1 : Number(sel.scale) || 1,
         color: hexToRgb(sel.color || "#5fe0a5"),
       };
+    } else if (!sceneState || !Array.isArray(sceneState.objects) || !sceneState.objects.length) {
+      activeModel = null;
     }
     updateHud();
   }
@@ -1077,6 +1115,13 @@
       const modelGeo = getProceduralModelGeometry(activeModel.name, activeModel.scale, activeModel.color);
       linePos.push(...modelGeo.lines);
       lineCol.push(...modelGeo.lineCol);
+      if (modelGeo.triangles && modelGeo.triangles.length) {
+        triPos.push(...modelGeo.triangles);
+        for (let i = 0; i < modelGeo.triangles.length; i += 3) {
+          const lit = lightColor(activeModel.color || [0.37, 0.95, 0.66], modelGeo.triangles[i], modelGeo.triangles[i + 1], modelGeo.triangles[i + 2], 0.8, true);
+          triCol.push(lit[0], lit[1], lit[2]);
+        }
+      }
     }
     return { linePos, lineCol, triPos, triCol };
   }
@@ -1260,6 +1305,14 @@
     set3DObject,
     applyScene,
     onPickObject: null,
+    pickAt(nx, ny) {
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      pick({
+        clientX: rect.left + Number(nx) * rect.width,
+        clientY: rect.top + Number(ny) * rect.height,
+      });
+    },
     quality: RENDER_QUALITY,
     QUALITY_LEVELS: ["HIGH", "MEDIUM", "LOW"],
     setEffects(on) {

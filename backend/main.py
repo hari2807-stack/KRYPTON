@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -23,7 +23,6 @@ from .agent.events import redact
 from .agent.providers import local_inference_status
 from .agent.resilience import SUBSYSTEMS
 from .config import Settings, load_settings
-from .news import fetch_research
 from .workspace import WorkspaceError
 from .http_api import ApiError, KryptonApi, frontend_dir, job_dispatch_message as _shared_job_dispatch_message
 
@@ -36,6 +35,7 @@ class ChatRequest(BaseModel):
     policy: dict[str, Any] | None = None
     source: str | None = None
     modality: str | None = None
+    attachment_path: str | None = None
 
 
 class DispatchRequest(BaseModel):
@@ -661,14 +661,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/news")
-    def news(q: str = "artificial intelligence") -> dict[str, Any]:
-        data = fetch_research(q, timeout=settings.request_timeout_seconds)
-        if data.get("errors"):
-            ctx.resilience.record_failure("news", "; ".join(str(item) for item in data["errors"][:3]))
-        elif data.get("items"):
-            ctx.resilience.record_success("news")
-        ctx.telemetry.record("news_fetch", query=q, status=data.get("status"), count=len(data.get("items") or []))
-        return data
+    def news(q: str = "top stories", refresh: bool = False) -> JSONResponse:
+        wrapper = _api()
+        data = wrapper.news(q, refresh=refresh)
+        return JSONResponse(content=data, headers={"Cache-Control": "no-store, max-age=0"})
 
     def _api() -> KryptonApi:
         wrapper = KryptonApi.__new__(KryptonApi)
@@ -760,11 +756,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except ApiError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
+    def _remember_chat_attachment(path: str | None) -> None:
+        text = (path or "").strip()
+        if not text:
+            return
+        ctx.memory.remember("last_attachment_path", text, category="session", source="system", scope="session")
+
     @app.post("/api/chat")
     def chat(body: ChatRequest) -> dict[str, Any]:
         message = body.message.strip()
         if not message:
             raise HTTPException(status_code=400, detail="Message is required")
+        _remember_chat_attachment(body.attachment_path)
         try:
             return agent.dispatcher.dispatch(
                 message,
@@ -781,6 +784,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         message = body.message.strip()
         if not message:
             raise HTTPException(status_code=400, detail="Message is required")
+        _remember_chat_attachment(body.attachment_path)
         return sse_response(
             lambda emit: agent.dispatcher.dispatch(
                 message,

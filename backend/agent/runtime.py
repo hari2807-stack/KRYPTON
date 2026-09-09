@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from collections import deque
 from typing import Any
 
 from ..config import Settings, load_settings
@@ -31,6 +32,7 @@ class AgentContext:
         self.telemetry = DiagnosticTelemetry()
         self.android = AndroidController(platform=android_platform or select_platform(self.settings))
         self.scene = SceneGraph(persist_path=self.settings.data_dir / "scene.json")
+        self.news_seen: deque[str] = deque(maxlen=48)
         self._apply_saved_settings()
         self.tools = ToolRegistry()
         default_tools(self.tools, self)

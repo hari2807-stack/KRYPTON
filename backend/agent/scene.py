@@ -69,6 +69,11 @@ KIND_ALIASES = {
     "smartphone": "phone",
     "mobile": "phone",
     "cellphone": "phone",
+    "headphone": "headphone",
+    "headphones": "headphone",
+    "headset": "headphone",
+    "earphone": "headphone",
+    "earbuds": "headphone",
     "chair": "chair",
     "seat": "chair",
     "heart": "heart",
@@ -126,6 +131,7 @@ SPAWN_KINDS = {
     "turbine",
     "spaceship",
     "phone",
+    "headphone",
     "chair",
     "heart",
     "molecule",
@@ -169,6 +175,16 @@ PART_NAMES = (
     "back",
     "cockpit",
     "camera",
+    "buttons",
+    "port",
+    "bezel",
+    "band",
+    "left_cup",
+    "right_cup",
+    "cushions",
+    "hinge",
+    "nozzle",
+    "exhaust",
 )
 
 CAMERA_VIEWS = {
@@ -253,6 +269,8 @@ def default_parts(kind: str) -> dict[str, Any]:
             "fins": {"visible": True, "scale": 1.0},
             "wings": {"visible": True, "scale": 1.0},
             "engine": {"visible": True, "scale": 1.0, "style": "classic"},
+            "nozzle": {"visible": True, "scale": 1.0},
+            "exhaust": {"visible": True, "scale": 1.0},
         }
     if kind == "house":
         return {
@@ -305,8 +323,19 @@ def default_parts(kind: str) -> dict[str, Any]:
     if kind == "phone":
         return {
             "body": {"visible": True, "scale": 1.0},
+            "bezel": {"visible": True, "scale": 1.0},
             "screen": {"visible": True, "scale": 1.0},
             "camera": {"visible": True, "scale": 1.0},
+            "buttons": {"visible": True, "scale": 1.0},
+            "port": {"visible": True, "scale": 1.0},
+        }
+    if kind == "headphone":
+        return {
+            "band": {"visible": True, "scale": 1.0},
+            "left_cup": {"visible": True, "scale": 1.0},
+            "right_cup": {"visible": True, "scale": 1.0},
+            "cushions": {"visible": True, "scale": 1.0},
+            "hinge": {"visible": True, "scale": 1.0},
         }
     if kind == "chair":
         return {
@@ -355,8 +384,19 @@ def default_object(name: str, kind: str | None = None, **overrides: Any) -> dict
         scale_vec = [float(scale), float(scale), float(scale)]
     else:
         scale_vec = [float(scale[0]), float(scale[1]), float(scale[2])]
+    obj_id = overrides.get("id") or _new_id()
+    raw_parts = overrides.get("parts") or default_parts(kind)
+    parts: dict[str, Any] = {}
+    for key, value in (raw_parts or {}).items():
+        if isinstance(value, dict):
+            slot = dict(value)
+            slot.setdefault("id", f"{obj_id}:{key}")
+            slot.setdefault("parent_id", obj_id)
+            parts[key] = slot
+        else:
+            parts[key] = value
     obj = {
-        "id": overrides.get("id") or _new_id(),
+        "id": obj_id,
         "name": (name or kind or "model").strip().lower(),
         "kind": kind,
         "category": overrides.get("category") or "model",
@@ -369,7 +409,7 @@ def default_object(name: str, kind: str | None = None, **overrides: Any) -> dict
         "material": overrides.get("material") or "hologram",
         "glow": float(overrides.get("glow", 0.65)),
         "metallic": float(overrides.get("metallic", 0.0)),
-        "parts": overrides.get("parts") or default_parts(kind),
+        "parts": parts,
         "animations": list(overrides.get("animations") or []),
         "source": overrides.get("source") or "procedural",
         "asset": overrides.get("asset"),
@@ -1763,7 +1803,7 @@ _KIND_TOKEN_RE = re.compile(
     r"\b(train|locomotive|engine|earth|globe|planet|dna|helix|galaxy|solar(?:\s+system)?|"
     r"particle(?:s|\s+galaxy)?|rocket|house|home|motorcycle|motorbike|bike|turbine|"
     r"car|cube|sphere|pyramid|cylinder|torus|robot|building|tree|airplane|boat|model|mesh|object|"
-    r"phone|smartphone|mobile|cellphone|chair|heart|molecule|satellite|human|person|dinosaur|dino|"
+    r"phone|smartphone|mobile|cellphone|headphone|headphones|headset|earphone|earbuds|chair|heart|molecule|satellite|human|person|dinosaur|dino|"
     r"spaceship|starship|spacecraft|machine|pen|pencil|moon|brain|atom|saturn|"
     r"drone|quadcopter|uav)\b"
 )

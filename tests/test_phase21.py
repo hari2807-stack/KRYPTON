@@ -41,7 +41,7 @@ def test_phase21_health_and_version(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
     assert health["version"] == __version__
-    assert health["version"] == "32.0.0"
+    assert health["version"] == "34.0.0"
     assert health["android_control"] is True
     assert health["apk_foundation"] is True
     assert health["creator_workspace"] is True

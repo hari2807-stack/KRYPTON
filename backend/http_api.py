@@ -78,6 +78,7 @@ class KryptonApi:
         self.ctx = AgentContext(self.settings)
         self.agent = KryptonAgent(self.ctx)
         self.embedded = os.environ.get("KRYPTON_EMBEDDED", "").strip().lower() in {"1", "true", "yes"}
+        self._news_seen = self.ctx.news_seen
 
     def _remembered_cloud_state(self) -> str | None:
         try:
@@ -505,13 +506,33 @@ class KryptonApi:
         except WorkspaceError as exc:
             raise ApiError(400, str(exc)) from exc
 
-    def news(self, q: str = "artificial intelligence") -> dict[str, Any]:
-        data = fetch_research(q, timeout=self.settings.request_timeout_seconds)
+    def news(self, q: str = "top stories", refresh: bool = False) -> dict[str, Any]:
+        from .news import article_identity, fetch_research
+
+        query = (q or "").strip() or "top stories"
+        seen = getattr(self.ctx, "news_seen", None)
+        if seen is None:
+            from collections import deque
+
+            seen = deque(maxlen=48)
+            self.ctx.news_seen = seen
+        self._news_seen = seen
+        exclude = list(seen) if refresh else None
+        data = fetch_research(query, timeout=self.settings.request_timeout_seconds, exclude_seen=exclude)
         if data.get("errors"):
             self.ctx.resilience.record_failure("news", "; ".join(str(item) for item in data["errors"][:3]))
         elif data.get("items"):
             self.ctx.resilience.record_success("news")
-        self.ctx.telemetry.record("news_fetch", query=q, status=data.get("status"), count=len(data.get("items") or []))
+            for item in data["items"]:
+                key = article_identity(item)
+                if key:
+                    seen.append(key)
+        self.ctx.telemetry.record("news_fetch", query=query, status=data.get("status"), count=len(data.get("items") or []), refresh=bool(refresh))
+        if not data.get("items") and data.get("errors"):
+            data["status"] = data.get("status") if data.get("status") not in {"ok", ""} else "unavailable"
+            data["message"] = data.get("message") or "Live news unavailable. Trusted feeds could not be reached."
+        if data.get("status") == "unavailable":
+            data["message"] = data.get("message") or "Live news unavailable."
         return data
 
     def get_settings(self) -> dict[str, Any]:
@@ -833,6 +854,7 @@ class KryptonApi:
             raise ApiError(400, str(exc)) from exc
         analysis = analyze_bytes(safe_name, payload, mime)
         analysis["path"] = path
+        analysis["attachment_id"] = path
         analysis["stored"] = stored
         try:
             self.ctx.memory.remember("last_attachment_path", path, category="session", source="system", scope="session")
@@ -897,10 +919,12 @@ class KryptonApi:
         snap["edit"] = result
         return snap
 
-    def chat(self, message: str, session_id: str | None = None, policy: dict[str, Any] | None = None, source: str | None = None, modality: str | None = None) -> dict[str, Any]:
+    def chat(self, message: str, session_id: str | None = None, policy: dict[str, Any] | None = None, source: str | None = None, modality: str | None = None, attachment_path: str | None = None) -> dict[str, Any]:
         text = (message or "").strip()
         if not text:
             raise ApiError(400, "Message is required")
+        if attachment_path:
+            self.ctx.memory.remember("last_attachment_path", str(attachment_path).strip(), category="session", source="system", scope="session")
         try:
             return self.agent.dispatcher.dispatch(
                 text,

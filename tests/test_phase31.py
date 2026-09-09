@@ -58,16 +58,16 @@ def make_client(tmp_path: Path, **kwargs) -> TestClient:
 def test_phase31_version_is_consistent(tmp_path: Path) -> None:
     client = make_client(tmp_path)
     health = client.get("/health").json()
-    assert health["version"] == "32.0.0"
+    assert health["version"] == "34.0.0"
     assert health["version"] == __version__
     gradle = (ROOT / "android/app/build.gradle.kts").read_text(encoding="utf-8")
     html = (FRONTEND / "index.html").read_text(encoding="utf-8")
     workflow = (ROOT / ".github/workflows/build-apk.yml").read_text(encoding="utf-8")
-    assert "versionCode = 32" in gradle
-    assert 'versionName = "32.0.0"' in gradle
-    assert "VERSION 32.0.0" in html
-    assert "v=32.0.0" in html
-    assert "krypton-32.0.0-debug.apk" in workflow
+    assert "versionCode = 34" in gradle
+    assert 'versionName = "34.0.0"' in gradle
+    assert "VERSION 34.0.0" in html
+    assert "v=34.0.0" in html
+    assert "krypton-34.0.0-debug.apk" in workflow
     assert 'applicationId = "com.krypton.jarvis"' in gradle
 
 
